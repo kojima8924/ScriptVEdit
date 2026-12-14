@@ -839,13 +839,31 @@ ffp.json（撤廃済み）の罠は「古い永続値が実測より優先され
 これは「実測できない間だけ最後の実測値を使う」逆向きの使い方なので、罠には当たらない。
 **控えを実測より優先する使い方に変えないこと。**
 
-### Object を `__new__` で手組みする箇所は属性を全部揃える
+### Object を `__init__` を通さずに作るときは `Object._bare()` を使い、新しい属性は `_init_fields` に足す
 
-`text.py` の `_new_text_object` と `layercache.py` の `_load_cached_layer` は
-`Object.__init__` を通さず属性を手で置く。**`__init__` が設定する属性は1つ残らず
-同じ初期値で置くこと。** 足りない属性は呼び出し側の `getattr(..., None)` に救われて
-長く潜伏し、誰かが直接属性アクセスを1行足した瞬間に
-その経路（text / progress_bar / キャッシュ再生レイヤー）だけ AttributeError になる。
+`__init__` は media_type の判定・web の検証・現在の Project への自動登録までするので、
+text 系（`text.py` の `_new_text_object`）・キャッシュ再生レイヤー（`layercache.py` の
+`_load_cached_layer`）・フィルタを組む一時 Object（`checkpoint.py` と `objects.py` の
+compute のコマンド）は `__init__` を通さない。これらは
+**`Object._bare(source, media_type, *, has_video, has_audio)` で作る**（Project に登録しない。
+登録は呼ぶ側）。**src の中で `Object.__new__` を呼ぶのは `_bare` の中だけ**にする。
+
+- **Object に属性を足すときは `Object._init_fields()` に足す**（`__init__` と `_bare` の両方が
+  ここを通るので、初期値を書くのは1か所で済む）。**クラス属性の既定は増やさない**
+  （`_audio_source` などの今あるクラス属性は動かさない）。以前は手組みの各所へ `__init__` と
+  同じ初期値を書く約束だった。1か所でも書き漏らすと、足りない属性が呼び出し側の
+  `getattr(..., None)` に救われて長く潜伏し、誰かが直接属性アクセスを1行足した瞬間に
+  その経路（text / progress_bar / キャッシュ再生レイヤー）だけ AttributeError になる。
+- `has_video` / `has_audio` は既定値を持たない keyword 専用（呼ぶ側が必ず決める）。text と
+  レイヤーキャッシュの Object は `has_audio=False` と明示する。未判定の None にすると、
+  `has_audio` を読んだときに素材を probe しに行く（text は合成 ID の probe が失敗して警告が出る。
+  `__cache__` の生成物を source に持つ Object では、未生成の間は probe しないので cold / warm が
+  食い違いうる）。一時 Object のように読まれないものは None（未判定）を渡す。
+- `tests/test_object_bare.py` が、`vars(Object._bare(…))` と `vars(Object(画像))` の属性の
+  名前が同じこと、src の中で `__new__` を参照するのが `_bare` の中だけであること
+  （ソースの走査。Object 以外のクラスが自分の `__new__` の中で呼ぶ `super().__new__`、つまり
+  `expr.py` の str / float の派生は除く）、`has_video` / `has_audio` を省くと TypeError に
+  なることを見張る。
 
 ### text 系（drawtext）は焼けない。文字を画像にするのは `text_image()`（`textimage.py`）
 

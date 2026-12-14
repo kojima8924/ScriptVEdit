@@ -310,17 +310,22 @@ def _text_terminal_effect_message(effect_name):
 
 
 class Object:
+    # 下のクラス属性（_defined_in_layer 〜 _pre_checkpoint_ops）は、__init__ を通さずに
+    # 組み立てた Object にも既定を行き渡らせるために置いたもので、動かさない。
+    # **新しい属性はクラス属性にせず _init_fields() に足す**（__init__ と _bare() の
+    # 両方がそこを通るので、初期値を書くのは1か所で済む）。
+
     # 生成元のレイヤーファイル名（Project._stamp_layer_origin が刻む）。
     # None のままレンダに入ったアイテムは「レイヤーファイルの外で作られた」＝
     # render() のレイヤー再実行で無言破棄される、という意味なので
     # Project._begin_render_pass が ValueError で弾く。
-    # text() 等 __new__ 経由で組み立てるファクトリのためにクラス属性で既定を持つ。
+    # text() 等 _bare() で組み立てるファクトリのためにクラス属性で既定を持つ。
     _defined_in_layer = None
 
     # 音声を取り出す素材パス（None なら source と同じ）。チェックポイントは
     # 映像専用（-an）なので、source が中間物へ差し替わった Object の音声は
     # ここが指す元素材から取る（Project._apply_checkpoint_final_state が刻む）。
-    # __new__ 経由で組み立てる経路（text / from_project / レイヤーキャッシュ）
+    # _bare() で組み立てる経路（text / レイヤーキャッシュ）
     # にも既定を行き渡らせるためクラス属性で持つ。
     _audio_source = None
 
@@ -361,8 +366,13 @@ class Object:
     # 求めるために控える（checkpoint.py の _apply_checkpoint_final_state が刻む）。
     _pre_checkpoint_ops = None
 
-    def __init__(self, source, **kwargs):
-        self.source = source
+    def _init_fields(self):
+        """source・media_type・_has_video・_has_audio 以外の属性に、__init__ の初期値を置く。
+
+        __init__ と _bare() の両方がここを通る（属性の初期値を書くのはここ1か所）。
+        Object に属性を足すときはここに足す（クラス属性の既定は増やさない）。
+        list・dict など可変の値は、呼ぶたびに新しく作る（Object どうしで共有しない）。
+        """
         self.transforms = []
         self.effects = []
         self.audio_effects = []
@@ -370,7 +380,6 @@ class Object:
         self._duration_auto = False
         self.start_time = 0
         self.priority = 0
-        self.media_type = _detect_media_type(source)
         self._until_anchor = None
         self._until_offset = 0.0
         self._anchor_name = None
@@ -380,7 +389,7 @@ class Object:
         self._priority_override = None
         self._video_deleted = False
         self._audio_deleted = False
-        # web専用属性（常に初期化）
+        # web専用属性（常に初期化。web Object は __init__ が引数で上書きする）
         self._web_source = None
         self._web_size = None
         self._web_fps = None
@@ -388,6 +397,38 @@ class Object:
         self._web_name = None
         self._web_debug_frames = False
         self._web_deps = []
+
+    @classmethod
+    def _bare(cls, source, media_type, *, has_video, has_audio):
+        """Project に登録しない素の Object を返す（__init__ を通さずに Object を作る唯一の口）。
+
+        __init__ は media_type の判定・web の検証・現在の Project への自動登録まで
+        するので、text 系（text.py の _new_text_object）・キャッシュ再生レイヤー
+        （layercache.py の _load_cached_layer）・フィルタを組むための一時 Object
+        （チェックポイントと compute のコマンド）はこれで作る。属性の初期値は
+        _init_fields() が __init__ と同じものを置き、Project への登録は呼ぶ側がする。
+        media_type は渡した値をそのまま置く（_detect_media_type は呼ばない）。
+
+        has_video / has_audio は既定値を持たない（keyword 専用。呼ぶ側が必ず決める）。
+        None は未判定の印で、has_video の None は True と同じ扱い、has_audio の None は
+        読んだときに素材を probe して決める（__init__ が動画の _has_audio に置く値）。
+        音声が無いと分かっている Object（text・レイヤーキャッシュ）は has_audio=False と
+        明示する。未判定にすると has_audio を読んだときに素材を probe しに行く（text は
+        合成 ID の probe が失敗して警告が出る。__cache__ の生成物を source に持つ Object
+        では、未生成の間は probe しないので cold / warm が食い違いうる）。
+        """
+        obj = Object.__new__(cls)
+        obj.source = source
+        obj.media_type = media_type
+        obj._init_fields()
+        obj._has_video = has_video
+        obj._has_audio = has_audio
+        return obj
+
+    def __init__(self, source, **kwargs):
+        self.source = source
+        self.media_type = _detect_media_type(source)
+        self._init_fields()
 
         # web Object のバリデーションと属性設定
         if self.media_type == "web":
@@ -1056,10 +1097,11 @@ class Object:
 
     def _build_compute_image_cmd(self, cache_path):
         """compute静止画: Transform適用→PNG"""
-        temp = Object.__new__(Object)
-        temp.source = self.source
+        # 一時 Object は Transform のフィルタを組むためだけに使う（登録しない）。
+        # media_type・has_video・has_audio は置いていなかった（_build_transform_filters は
+        # 読まない）ので、置かない状態と同じ意味の None（未判定）を渡す。
+        temp = Object._bare(self.source, None, has_video=None, has_audio=None)
         temp.transforms = list(self.transforms)
-        temp.effects = []
         filters = _build_transform_filters(temp)
         cmd = ["ffmpeg", "-y"]
         # 動画の先頭フレームにも共通のデコーダ選択を通す（WebM の alpha を保持）。
@@ -1078,11 +1120,12 @@ class Object:
         """compute動画: Transform+Effect適用→FFV1(bgra) mkv（映像専用）"""
         proj = current_project()
         fps = proj.fps if proj else 30
-        temp = Object.__new__(Object)
-        temp.source = self.source
+        # 一時 Object は映像のフィルタを組むためだけに使う（登録しない）。has_video /
+        # has_audio は読まないので、置いていなかった状態と同じ意味の None（未判定）を渡す。
+        temp = Object._bare(self.source, self.media_type,
+                            has_video=None, has_audio=None)
         temp.transforms = list(self.transforms)
         temp.effects = list(self.effects)
-        temp.media_type = self.media_type
         base_dims = _get_base_dimensions(temp)
         filters = _build_transform_filters(temp)
         pre_filters = _build_video_pre_filters(temp)

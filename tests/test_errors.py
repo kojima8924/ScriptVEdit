@@ -5580,8 +5580,10 @@ def check_layer_cache_meta_without_anchors_key():
 def check_cached_layer_object_attrs_match_init():
     """_load_cached_layer が作る Object の属性集合が Object.__init__ と一致する
 
-    __new__ で組み立てるため属性を1つ落としても構築時には気付けず、Project 側が
-    getattr のフォールバックをやめて直接参照した瞬間に AttributeError になる。
+    __init__ を通さず Object._bare() で組み立てるので、_bare の後に置く属性や、
+    _init_fields に入れず __init__ に直接足した属性を取りこぼしても構築の時点では
+    気付けず、Project 側が getattr のフォールバックをやめて直接参照した瞬間に
+    AttributeError になる。
     """
     import warnings as _warnings
     p, art_path, cleanup = _fake_layer_cache({"duration": 2.0, "sources": {}})
@@ -5790,8 +5792,9 @@ def check_audio_viz_color_key_only_for_waves():
 def check_text_factories_produce_standard_objects():
     """text 系ファクトリの Object は通常の Object と同じ属性集合（差分は _text_spec のみ）
 
-    これらは Object.__new__ で組み立てるため、__init__ が増やした属性を
-    取りこぼしても構築時には気付けない。
+    これらは __init__ を通さず Object._bare() で組み立てるので、_bare の後に置く
+    属性や、_init_fields に入れず __init__ に直接足した属性を取りこぼしても、
+    構築の時点では気付けない。
     """
     _mk_project()
     reference = set(vars(Object(_require_asset("images/shape_badge.png"))))

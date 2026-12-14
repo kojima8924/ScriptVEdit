@@ -41,7 +41,7 @@ obj = Object._bare(src, "text", has_video=True, has_audio=False)
 - `fk.cut_path(pts, length)`: 今の `framekit._cut_path` の公開。
 
 **Object**
-- `Object._bare(source, media_type, *, has_video, has_audio)`: 登録しない素の Object。`has_video` / `has_audio` は必須（text とレイヤーキャッシュの Object を False と明示しないと、probe して cold / warm が食い違う）。Project への登録は呼ぶ側。
+- `Object._bare(source, media_type, *, has_video, has_audio)`: 登録しない素の Object。`has_video` / `has_audio` は既定値の無い keyword 専用。text とレイヤーキャッシュの Object は `has_audio=False` と明示する（未判定にすると has_audio を読んだときに素材を probe しに行く。text は合成 ID の probe が失敗して警告が出る。`__cache__` の生成物を source に持つ Object では cold / warm が食い違いうる）。読まれない一時 Object は None＝未判定。Project への登録は呼ぶ側。
 - 新しい属性（`_tag`・`_parts`・`_scene`・`_generated_dims` など）は、足す段が `_init_fields` に足す。クラス属性の既定は増やさない（今あるものは動かさない）。
 - project.py に各領域が足すのは委譲の数行だけ（中身は自由関数）。
 
@@ -102,7 +102,7 @@ obj = Object._bare(src, "text", has_video=True, has_audio=False)
 
 段ごと:
 - M0: describe の差分は `methods` と constraints の追加だけ。
-- M1: src の `Object.__new__(Object)` が `_bare` の中だけ。`vars(Object._bare(…))` と `vars(Object(画像))` のキーが同じ。
+- M1: src の中で `__new__` を参照するのが `_bare` の中だけ（`Object.__new__(Object)` の手組みが残らない。例外は expr.py の str / float の派生の `super().__new__`。`tests/test_object_bare.py` がソースを走査）。`vars(Object._bare(…))` と `vars(Object(画像))` のキーが同じ。
 - M2: `api_surface.txt` の差分が §6 の M2 の行と同じ。fx_* に上の小物の定義が無い。`fk.dur` は 0 で ValueError・`zero=True` で 0.0・負と 3600 超は ValueError。`fk.plate` の Sprite が今の chart の札と画素まで同じ（明るい板・暗い板）。`renderer_draw` は最後のコマの後に `make` を呼び直す。利用側の動画プロジェクトの進行中の1本で、直す前に控えた全章の鍵が直した後も同じ。
 - M3: 消した名前はエラー（`tests/test_errors.py`）。test36 は scale の書き方に直し、スナップショットは変更なし。Effect の件数（CLAUDE.md・test_issue17_docs）を直す。
 - M4: スナップショット全件・並列の控え・音声のテストが変更なしで通る。

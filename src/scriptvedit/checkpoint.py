@@ -41,11 +41,11 @@ def _morph_frame_count(fps, dur):
 
 def _build_checkpoint_image_cmd(source, transforms, cache_path):
     """画像チェックポイント: Transform適用→透過PNG"""
-    # 一時Object経由で _build_transform_filters を再利用
-    temp = Object.__new__(Object)
-    temp.source = source
+    # 一時Object経由で _build_transform_filters を再利用（登録しない）。
+    # media_type・has_video・has_audio は置いていなかった（_build_transform_filters は
+    # 読まない）ので、置かない状態と同じ意味の None（未判定）を渡す。
+    temp = Object._bare(source, None, has_video=None, has_audio=None)
     temp.transforms = list(transforms)
-    temp.effects = []
     filters = _build_transform_filters(temp)
     cmd = ["ffmpeg", "-y", "-i", source]
     if filters:
@@ -60,12 +60,11 @@ def _build_checkpoint_video_cmd(source, media_type, transforms, effects,
     cmd = ["ffmpeg", "-y"]
     cmd.extend(_decoder_input_args(source, media_type, fps))
 
-    # フィルタ構築: 一時Object経由で既存ビルダーを再利用
-    temp = Object.__new__(Object)
-    temp.source = source
+    # フィルタ構築: 一時Object経由で既存ビルダーを再利用（登録しない）。has_video /
+    # has_audio は読まないので、置いていなかった状態と同じ意味の None（未判定）を渡す。
+    temp = Object._bare(source, media_type, has_video=None, has_audio=None)
     temp.transforms = list(transforms)
     temp.effects = list(effects)
-    temp.media_type = media_type
 
     base_dims = _get_base_dimensions(temp)
     filters = _build_transform_filters(temp)

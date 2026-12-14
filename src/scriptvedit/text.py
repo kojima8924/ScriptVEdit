@@ -592,38 +592,12 @@ def _build_counter_filters(spec, start, dur):
 def _new_text_object(spec):
     """media_type=='text' の Object を生成して現在のProjectに登録する。
     実体ファイルを持たず、レンダ時に透明lavfi + drawtext/subtitles で描画する。"""
-    obj = Object.__new__(Object)
-    obj.source = spec["synthetic_source"]
-    obj.transforms = []
-    obj.effects = []
-    obj.audio_effects = []
-    obj.duration = None
-    obj._duration_auto = False
-    obj.start_time = 0
-    obj.priority = 0
-    obj.media_type = "text"
-    obj._until_anchor = None
-    obj._until_offset = 0.0
-    obj._anchor_name = None
-    obj._advance = True
-    # `obj @ t` / `a >> b` の配置属性。Object.__init__ が設定するものと
-    # 同じ初期値を必ず置く（ここだけ欠けていると、Project 側が getattr(...,
-    # None) をやめて直接参照した瞬間に text / progress_bar だけ AttributeError
-    # になる。__new__ で手組みしている以上、__init__ との差分は作らない）。
-    obj._fixed_start = None
-    obj._start_after = None
-    obj._priority_override = None
-    obj._video_deleted = False
-    obj._audio_deleted = False
-    obj._web_source = None
-    obj._web_size = None
-    obj._web_fps = None
-    obj._web_data = {}
-    obj._web_name = None
-    obj._web_debug_frames = False
-    obj._web_deps = []
-    obj._has_video = True
-    obj._has_audio = False
+    # __init__ は通さない（合成ソース ID から media_type を判定させない）。属性の初期値は
+    # Object._bare（_init_fields）が __init__ と同じものを置く。音声は持たないので
+    # has_audio=False を明示する（未判定にすると has_audio を読んだときに合成ソース ID を
+    # probe しに行き、失敗の警告が出る）。
+    obj = Object._bare(spec["synthetic_source"], "text",
+                       has_video=True, has_audio=False)
     obj._text_spec = spec
     if current_project() is not None:
         current_project().objects.append(obj)

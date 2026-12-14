@@ -203,38 +203,14 @@ def _load_cached_layer(project, spec):
     webm_path, json_path = project._layer_cache_paths_for(spec)
     start_idx = len(project.objects)
     # キャッシュwebmをObjectとして生成。
-    # __init__ を通さない（自動登録・media_type 判定・web 検証を避けるため）ので、
-    # **Object.__init__ が設定する属性は1つ残らず同じ初期値で置くこと**。
-    # これはタイムラインに載る本物の Object であり、欠けた属性は Project 側が
-    # getattr(..., None) をやめて直接参照した瞬間に AttributeError になる。
-    cached_obj = Object.__new__(Object)
-    cached_obj.source = webm_path
-    cached_obj.transforms = []
-    cached_obj.effects = []
-    cached_obj.audio_effects = []
-    cached_obj.duration = None
-    cached_obj._duration_auto = False
-    cached_obj.start_time = 0
+    # __init__ を通さない（自動登録・media_type 判定・web 検証を避けるため）ので
+    # Object._bare で作る（属性の初期値は _init_fields が __init__ と同じものを置く）。
+    # これはタイムラインに載る本物の Object。キャッシュの webm は映像だけ
+    # （_build_layer_cache_cmd が映像のラベルだけを -map する）なので has_audio=False を
+    # 明示する（ここへ来るのは webm が在るときだけで、未判定にしても probe の結論は
+    # 同じ False だが、has_audio を読んだときに webm へ ffprobe が余計に走る）。
+    cached_obj = Object._bare(webm_path, "video", has_video=True, has_audio=False)
     cached_obj.priority = spec["priority"]
-    cached_obj.media_type = "video"
-    cached_obj._until_anchor = None
-    cached_obj._until_offset = 0.0
-    cached_obj._anchor_name = None
-    cached_obj._advance = True
-    cached_obj._fixed_start = None
-    cached_obj._start_after = None
-    cached_obj._priority_override = None
-    cached_obj._video_deleted = False
-    cached_obj._audio_deleted = False
-    cached_obj._has_video = True
-    cached_obj._has_audio = False
-    cached_obj._web_source = None
-    cached_obj._web_size = None
-    cached_obj._web_fps = None
-    cached_obj._web_data = {}
-    cached_obj._web_name = None
-    cached_obj._web_debug_frames = False
-    cached_obj._web_deps = []
     # anchors.jsonからduration/anchorsを読み込み
     # （_layer_cache_is_freshでパース済みならそのメタを流用し二重読みを避ける）
     cache_meta = project._layer_meta_cache.get(json_path)
