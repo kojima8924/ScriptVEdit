@@ -1,0 +1,108 @@
+# 領域の方針: 場面（構図の単位）とカメラ
+全体の方針は README.md、領域をまたぐ決まりは README.md の §5 が正。
+
+結論: `scene()` を「1枚の画」に広げ、`sc.zoom()` で寄る・流す・引く・傾ける。場面のメンバーだけを本レンダのグラフの中で透明な world へ重ね、perspective（eval=frame）の4隅で切り出して画面へ重ねる。中間ファイルは作らない。
+
+## 1. ねらい
+- 図・年表・スクリーンショットの組を1つの画として動かす。「止め → 緩急つきの動き → 止め」が1行で書け、動きの終わりを語の X 秒前に置ける。
+- 他の道具に無い点は README §1 の柱 B。加えて、カメラを直してもメンバーのチェックポイントは作り直さない。
+
+## 2. 書き方
+```python
+with scene("資料", 12) as sc:
+    paper = Object(asset("paper.png")).show(12)
+    tl = timeline(...).build().show(12) <= move(x=0.5, y=0.8)
+    say = narrate("売上は十二倍になった。", backend="voicevox")
+    sc.zoom(paper, at=1.5, dur=3)  # 止め → 3秒で寄る → 止め
+    sc.zoom((paper, (200, 300, 1100, 520)), at=5, tilt=(-18, 8))  # 寄りながら傾ける（M6）
+    mv = sc.zoom(None, land=say.at("十二倍") - 0.7, dur=1.2, tilt=(0, 0))  # 語の0.7秒前に引き終える
+    lab = text_image("12倍", size=44).show(3) @ mv.end
+    sc.screen(lab, on=(tl, (900, 40)))
+with scene("年表", 20, size=(5760, 1080)) as sc:  # 横長の world を流す
+    sc.zoom((0, 0, 1920, 1080), dur=0)
+    sc.zoom((3840, 0, 5760, 1080), at=2, dur=14, easing=None)
+```
+
+## 3. ふるまいの決まり
+- 形: `sc.zoom(target, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic", margin=0, tilt=None)`。戻り値の `.start` / `.end` は Cue（M2）。with を出た後も呼べる。
+- メンバー: with の中で作った映像の Object。drawtext 系（text・字幕・counter）と `sc.screen(obj)` した物は画面に固定。zoom も size も無い scene は今と同じグラフ。
+- world: size 省略は画面と同じ。各辺 8192・2000万画素まで。メンバーの move は world への比率。1.5倍を超えて寄る場面だけ大きくし、図を world の px で描く。
+- 的: None（world 全体）／world の矩形 `(x0, y0, x1, y1)`／メンバー／`(メンバー, その px の矩形)`。margin を足し、画面の縦横比でそれを含む最小の範囲を映す。メンバーを的にできるのは、move が定数で、寸法が宣言で決まり（素材・text_image・stills / frames / 図）、式で寸法を変える Effect が無い物（他は ValueError）。
+- 時刻（T19）: at と land は片方でよい（at だけ → [at, at+dur]、land だけ → [land−dur, land]、両方 → dur = land − at で、dur を既定以外にして食い違えば ValueError）。数値は場面の頭からの秒。アンカー名・Cue も受ける。全部省略は直前の動きの直後。dur=0 はカット。重なりは ValueError。1場面32個まで。`_tpad_first_frame` の計算でコマへ丸める。場面の尺を過ぎて映るメンバーには最後の画を保つ。
+- 補間: 幅は等比、中心は幅の変化に比例。幅が同じ（流し）なら線形。最初の画は world 全体・正面。
+- 重なり: 場面の画は一番上のメンバーの重なり順に1枚で入る。with の中の固定の物はその上に作った順。with の外の物がメンバーの間に入れば ValueError。
+- `screen(obj, on=None, anchor="center")`: 画面に固定。on（world の点か `(メンバー, 点)`）があれば、obj の出る時刻にその点が映る位置（整数）へ anchor を合わせる（追従しない。move と併用不可）。
+- 傾き `tilt=(yaw, pitch)`（M6）: 度。None は前の値、(0, 0) は正面。向きは CSS の rotateY / rotateX と同じ（yaw > 0 で右の辺、pitch > 0 で上の辺が奥へ）。
+  - 軸は的の中心を通り、的の中心は画面の中心に映る。見える幅は「的の4隅を写した点が全部画面に入る最小」。
+  - 画角は横30°で固定。上限は |yaw|・|pitch| ≤ 45°、かつ画面の4隅の奥行きが中心の3倍以下。超えたら ValueError。
+  - 動く間の yaw・pitch は進行度に線形。world の外は透明。固定の物は傾かない。`screen(on=)` は傾いた面の点を射影変換で写す。奥の側は縮んで細かい字がちらつく（文書に「実用は30°まで」）。
+- 数秒を超える流しはカメラで書く（annotate の zoom は中間ファイルが大きい）。
+- エラー: blend_mode のメンバー、カメラつき scene の入れ子、world の上限、world ≠ 画面で compute 済みの物の `screen()`、（M4 まで）カメラつきの場面を含むレイヤーの `cache=`。
+- audit: 足すのは `camera-upscale`（warning: world 1px が画面 1.5px を超える。傾きがあれば手前の隅）だけ。
+- 時刻表（T23）: `scenes[]` に world・`zoom: [最小, 最大]`（倍率）・`moves: [[f0, f1], …]`（Project のコマ。カットは f0 = f1）。画面に固定の物は objects の行の `screen` が true。
+
+## 4. 中の作り
+```
+color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
+[scwN][objI]overlay=…:format=gbrp:eof_action=pass:enable=…[vI]  ← メンバーぶん
+[vJ]pad=Ww+4:Hw+4:2:2:color=black@0,premultiply=inplace=1,
+ perspective=x0=…:y3=…:sense=source:interpolation=cubic:eval=frame:enable=…,
+ crop=Ww:Hw:2:2,scale=W:H,unpremultiply=inplace=1[scN]
+[base][scN]overlay=0:0:eof_action=pass:enable=窓[scvN]
+```
+- N は一番上のメンバーの入力番号。pad と crop は見る範囲が world を出る場面だけ（傾きがあれば必ず）、scale は world ≠ 画面のときだけ。範囲の外は縁の画素の複製なので、透明な 2px で外は全部透明になる。
+- 4隅: sense=source は出力の添字 (0,0)・(w,0)・(0,h)・(w,h) を入力の添字 (x0,y0)…(x3,y3) へ写す射影変換。添字 = 連続座標 − 0.5 なので `隅 = S(出力の隅の添字 + 0.5 − pad) − 0.5 + pad`（S: world 寸法の格子の連続座標 → world）。
+- 時刻: perspective に t は無い。場面の頭からのコマ数 `in-1+F`（in は 1 始まりで enable の間も進む。F = 枝の最初のコマ K − 場面の頭のコマ。並列の K はチャンクの頭との大きい方）で、進行度 `clip((in-1+F-k0)/(k1-k0),0,1)` を `expr._UStr` で包む。world 全体を正面から見る止めは enable で切る（恒等は画素一致）。
+- 傾きの計算: 状態は (mx, my, w, yaw, pitch)（mx・my は的の中心）。w は的の中心の奥行きで画面の幅に映る world の幅。F = 1/(2·tan 15°) ≈ 1.866。cy・sy・cp・sp は yaw・pitch の cos・sin。
+  - e1 = (cy, 0, sy)、e2 = (sy·sp, cp, −cy·sp)、n = (−sy·cp, sp, cy·cp)。
+  - 画面 → world: (σu, σv) = (u/W−0.5, (v/H−0.5)·H/W)、t = F·n_z/(n_x·σu+n_y·σv+n_z·F)（奥行きの倍率）、q = (t·σu, t·σv, (t−1)·F)、(X, Y) = (mx+w·q·e1, my+w·q·e2)。
+  - world → 画面: (a, b) = ((X−mx)/w, (Y−my)/w)、P = a·e1+b·e2+(0, 0, F)、画面 = (W/2+W·F·P_x/P_z, H/2+W·F·P_y/P_z)。
+  - 的に合わせる幅: 的の4隅の中心からの差 (a, b) で p = a·e1+b·e2、w = max(2|p_x|−p_z/F, 2·(W/H)·|p_y|−p_z/F)。
+  - 式は st / ld で 進行度 → w・中心・角度 → t の順。先に評価させる形は CLAUDE.md §4.13 の「if の条件に置く」入れ子。傾きの無い場面は M1 と同じ文字列。
+  - FFmpeg 8.0 の試し: 45°/45° までの止めと動く式が上の計算と 0.06px 以内、時間は傾きなしと同じ、world の外は α=0。
+- 新 camera.py（import は expr・state・validate・context・warn だけ。イージングは `state._NAMED_EASINGS`。Project を持たない）: `Camera(world, screen, fps)` の `point_to_screen(x, y, f)`・`rect_to_screen(rect, f)`（傾けば外接矩形）・`moves()`・`min_zoom()` / `max_zoom()`・`filters(F)`。
+- Scene（timeline.py）: base M1 の `proj._scenes` と、base M2 が `_init_fields` で置く `obj._scope`・`obj._scene` を読む（T27）。`project._resolve_scenes()`（`_resolve_anchors` の直後、`_ensure_checkpoints` の前）が `proj._scenes` を回り、数値に場面の頭を足してから `timeline._abs_seconds` で秒へ解き（T28）、`validate._require_span` で at・dur を決め（T19）、箱・挟まりを確かめて Camera へ数値で渡す。`_layer_structure_signature` にカメラの指定を入れる。
+- 合成のループ（T8）: filters/video.py に `_build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0)` → (parts, out_label)。3経路のループの共通部分（尺 → 可視区間（clip との積）→ `_build_video_overlay_parts`）を移し、カメラつきの場面のメンバーは飛ばして、一番上のメンバーの位置で `_scene_branch()` を出す（メンバーの overlay は `overlay_format="gbrp"`）。背景の setpts とチャンクの枝刈りは呼ぶ側に残す。カメラが無ければ3経路ともバイト一致。
+- 配置の計画（T7・T24）: `_build_move_exprs` を `_plan_placement(obj, canvas)` → `_Placement` に替える: `exprs()`（今と同じ文字列）・`constant`・`xy_at(t)`（式と同じ trunc）・`box_at(t)`。寸法は `_placed_dims(obj)`（`_get_base_dimensions` の生成物の枝を `_generated_dims` に替え、`_build_effect_filters` の pad_size / current_dims を読む。式で変わる scale は None。probe しない）。時刻表と点検 M4 もこれを読む。
+- `_canvas_dims(obj)`（メンバーは world、他は画面）を blur_background_fill・プラグインの width / height・粒子の expand_limit へ。
+
+## 5. 鍵・dry_run・キャッシュ・版定数
+- 生成物は増えない。カメラは main のフィルタにだけ現れる（座標は小数3桁、角度はラジアン6桁、時刻は整数のコマ）。
+- 同一出力なら同一鍵: チェックポイント・compute の pctx と粒子の pframe を `_canvas_dims` の値にする。world＝画面なら今の鍵と同じ、違えば分かれる。
+- cold / warm: キャッシュを見る分岐を作らない。箱は素材の probe と `_generated_dims` だけで、焼く前に計算する。
+- CLAUDE.md §4.1・§4.2・§4.10・§4.13 を守る。§4 に「perspective の時刻は in・添字は半画素・範囲外は縁の複製・premultiply・world の中は gbrp」を足す。
+- 段階的な書き出し: 時刻が場面の頭のコマからの数なので、前の場面の尺で区間の鍵が動かない。
+
+## 6. 壊す互換
+- `scene()` に size が増える。カメラなしの出力と鍵は不変。
+- ken_burns は M3 で消す（README §7）。置き換えは `sc.zoom((obj, 矩形), dur=0)` → `sc.zoom((obj, 矩形2), at=…, dur=…)`。消す所は Effect の定義・`_fx_ken_burns`・鍵の分岐（cache.py）・manifest・test47 ほか。図の zoom は残す。
+
+## 7. テストと受け入れ条件
+- 共通: README §6.2 の検査。エラーは `check_scene_*`。
+- M1: スナップショット1件（zoom 2つ・screen・字幕）。cold / warm の dry_run が一致。text_image を的にした main が dry_run と実レンダで同じ。world ≠ 画面で blur_background_fill を焼いたメンバーの鍵が分かれる。実レンダ（PNG 連番）: ①world＝画面の全体の止めが場面なしと各チャンネル差 2 以内 ②2倍の world の2倍寄りで印の重心 ±0.1px ③land 以降は同じ絵・直前は違う ④字幕と screen の物はカメラの有無で同じ画素 ⑤enable の有無で全コマ一致 ⑥白地に白い物の縁が 250 以上 ⑦部分レンダ＝全編の同じコマ ⑧並列＝1本レンダ（既存の画素テストの許し方）。
+- M2: 語りの文を変えると、着地のコマと `@ mv.end` の物が同じだけ動く。
+- M3: `screen(on=)` の基準点が ±0.5px。`camera-upscale` が 1.5倍の前後で出る / 出ない。
+- M6: ①tilt が (0, 0) だけなら M1 とバイト一致 ②(25,0)・(0,30)・(−20,15)・(45,±45) の止めで印3つの重心が `point_to_screen` ±0.1px（world＝画面と2倍）③的の4隅が画面の中で1つは辺から 0.5px 以内、的の中心は画面の中心 ±0.1px ④(0,0) → (30,20) を30コマで動かし7コマで ±0.1px、着地の後は同じ絵 ⑤world いっぱいの白で外は α=0、縁から 3px 内側は α=255・RGB 250 以上 ⑥`screen(on=)` の札が傾いた面の点 ±0.5px、固定の物は傾きの有無で同じ画素 ⑦`rect_to_screen` が外接矩形 ⑧45° 超・奥行き3倍超は ValueError ⑨並列・部分レンダ・cold / warm が一致 ⑩`camera-upscale` が手前の隅で決まる。見本: 原文に線 → 傾けて訳。
+- M4: キャッシュの再生と作り直しで同じコマ。時刻表の moves が再生でも出る。
+- 時間は手元で測る（実測: メンバー3つで場面なし 2.2ms・world＝画面 17ms・4K 62ms / コマ）。
+
+## 8. 段階
+- M1（大。P2。refactor M1・base M1〜M3 の後） world・zoom（`timeline._abs_seconds` を通す）・字幕の自動固定・`screen(obj)`・T7・T8・canvas の鍵・`_generated_dims`（`_init_fields` に足す。T30）・並列 / 部分レンダ。到達点: 年表とスクリーンショットの組を止め → 寄り → 引き、字幕は動かない動画。
+- M2（小。P2） 戻り値の `.start` / `.end`（Cue）と、語への着地の見本。
+- M3（中。P3） `screen(on=)`・`camera-upscale`・ken_burns を消す。
+- M6 tilt（中。P3、M3 の後） `tilt=`・射影の `point_to_screen`・pad と crop。
+- M4（中。P4） レイヤーキャッシュ（場面の枝ごと焼き、再生では掛け直さない。メタに moves を控える）、時刻表へ出す口、段階的な書き出しとのつなぎ。
+- M5（中。P5） `sc.follow(member, fn, at=None, *, until=None)`: 中心が fn（メンバーの頭からの秒 → メンバーの px の (x, y)。chart の `figure.head(t)`・timeline の `figure.cursor(t)`）を追う（T29）。折れ線の式の部品（effects/paths.py）を葉へ出すのもこの段。
+
+## 9. やらないこと・後回し・決めてもらうこと
+- やらない: README §10 のほか、画面の一部に映す場面、画角の引数、Blender の track を追うカメラ（Plan で未生成。札の追従は labels）。
+- 後回し: 動く間も付いて行く札、場面まるごとの fade。
+- 決めてもらうこと（M6 の見本を見てから）: 画角30°・上限45°のままでよいか。
+
+## 10. 採らなかった案と理由
+- annotate の tilt: 動く間の中間ファイルが大きく、透視の実装が2つになる（T9）。
+- 止めは world を通さず直接重ねる: 境目で色がずれうる。
+
+## 11. 他の領域との取り決めと、未解決
+- 取り決め: T1・T2・T12（着地は land。`sc.look`・`sc.box`・`sc.pin` は無い）／T3（場面は1クラス）／T5・T10（moves は時刻表へ。`label-during-move` は点検 M4）／T6〜T8（M1 が入れる。`_on_screen`・`_generated_dims` は M1 が `_init_fields` に足す。`_scope`・`_scene` は base M2 が置く）／T9（doc M4 は M6 の後。立った札は `sc.screen(on=)`）／T19（時刻の決め方）／T23・T24（時刻表の列・配置の計画）／T27・T28（場面の一覧・`_abs_seconds`）。
+- 未解決: 無し（旧1 は T28、旧2 は T30（scene M1 が置き点検 M3 は読む）、旧3 は T23、旧4 は T29 で決着）。

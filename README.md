@@ -21,6 +21,8 @@
 素材は画像・動画・音声のほか、HTML（Playwright 経由）・LaTeX 数式（KaTeX 同梱・オフライン）・TTS 音声も
 同じ Object として扱える。出力は mp4 / gif / webp / 連番PNG / 透過webm。
 
+後方互換は守らない方針で、書き方の直しが要る変更（改名・削除）は [CHANGES.md](CHANGES.md) の表に載せる。
+
 ## 必要なもの
 
 | 必須 | 説明 |

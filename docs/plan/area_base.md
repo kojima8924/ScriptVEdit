@@ -1,0 +1,117 @@
+# 領域の方針: 土台: 語への着地（Cue）・名札と部品・段階的な書き出し
+全体の方針は README.md、領域をまたぐ決まりは README.md の §5 が正。
+
+## 1. ねらい
+結論: 足す公開名は `cue()`（値の型 Cue）・`tag`・`part`・`render(incremental=True)`。時刻表はレビューの領域の W が作り、ここは名札・語・区間の列を決める。
+- **Cue** =「Object・語り・場面・アンカーの頭（終わり）から何秒」という、後で解ける時刻。配置・カメラの着地・無音が同じ値を受け、語りの文を直すと全部が付いて動く。
+- **名札** = Object の `文脈/葉` の ID・作った行・info。アンカー名を兼ね、レビュー・点検・時刻表が同じ ID を引く。**part** は列・図の中の要素の申告。
+- **incremental** = 場面ごとに鍵を取り、変わった場面だけ書き出してつなぐ。
+
+## 2. 書き方
+```python
+with scene("sales", info={"src": "s.md:120"}):
+    say = narrate("売上は三年で十二倍になった。", backend="voicevox")
+    t0, w = say.start - 1.0, say.at("十二倍")  # どちらも Cue
+    doc = annotate(asset("report.png"))
+    doc.zoom(R, land=w - t0 - 0.7, dur=2.5)  # Cue − Cue = 秒。語の 0.7 秒前に着地
+    (doc.build().tag("report") @ t0).until(say.end + 0.8)
+    anchor("十二倍", at=w)  # 他のレイヤーへ
+bgm2 @ (cue("sales.start") - 0.8)  # 別レイヤー
+col = stills(items, total=T).tag("図の列")
+col.part("1-03/表", (120, 200, 900, 640), at=col.starts[3], until=col.starts[4])
+p.render("out.mp4", incremental=True)
+```
+
+## 3. ふるまいの決まり
+**Cue（M1）**
+- 作り方: `X.start`・`X.end`・`X.at(秒)`（X は Object・Narration・Scene。Narration の Cue の持ち主は `say.audio`、T26）、`say.at("語", nth=0)`、`cue("アンカー名")`。別のレイヤーへは名前（`anchor(名前, at=cue)`）でだけ渡る。
+- `Cue ± 秒 → Cue`。`Cue − Cue → float` は同じ持ち主・同じ端だけ（違えば ValueError。`X.duration` を案内）。`float(cue)`・比較は TypeError。
+- 受ける口は T2 の一覧と `show_until`（数値・アンカー名・Cue）。図の中の秒（図の `at=`・`sfx(at=)`）は float だけ。
+- 解くのは `timeline._abs_seconds` だけ。未定義（近い名前の候補つき）・0 秒より前・循環は RuntimeError、型違いは TypeError。
+- `say.at("語")` は `say.audio.at(tts_marks(同じ引数).time_of("語"))` の糖衣（自前の合成音声は後者）。narrate に `backend="voicevox"` を明示したときだけ（自動選択はエンジンの有無で変わる）。時間を変える AudioEffect・スライスつきの音声は、解くときに ValueError。精度 approx の語は audit の info `cue-approx`。
+
+**名前の整理（M3）**
+- 消すものと置き換えは §6。
+- `scene(名前, duration=None, …)`: 省略は、場面の終わり（順次カーソル）を µs へ丸め、次のコマの格子へ切り上げた所まで詰める。明示の duration と場面の頭は動かさない。他のレイヤーは場面のアンカーで合わせる。
+
+**名札と part（M2）**
+- ID = 文脈（scene と `with tag(名前, **info):` の入れ子を `/` でつなぐ）＋葉。`obj.tag(名前, **info)` の葉は同じ文脈で一意（重複は ValueError）で、アンカー `ID.start`・`ID.end` になる。葉は `/`・`:` を含まない空でない str。
+- 名札の無い Object の葉は自動の `種類#n`（種類は図なら framekit の kind、ほかは media_type。n は同じ文脈・種類で作った順）。**手掛かりで、正ではない**。行の `auto` と内容の署名 `sig` で、明示の ID → 文脈＋種類＋sig → 時刻 の順に照合する。
+- site（利用者のコードの行。レイヤーのフォルダからの相対、外なら basename）は自動。info は JSON にできる値で、外の文脈から継ぎ、内側が勝つ。
+- `obj.part(…)` の署名は T4。同じ Object を返し、表 `obj._parts` に控える。rect の None は全面／時刻だけ、at・until（見えている秒）の省略は全区間。字の引数の意味は点検の領域が決める。ValueError: name が空・`:` を含む・同じ Object で重複、rect の右下が左上以下、at < 0、until ≤ at、text が str でない。`fk.build(parts=)` もこの段が入れ、`obj.part()` へ渡すだけ。
+- 時刻表の列（T5。ここが決める分）: objects の行 = `id`・`auto`・`sig`・`scene`・`site`・`info`・`kind`・`z`（0 が一番下）・`f0` / `f1`（映る最初と最後のコマ。enable と同じ丸め）・`parts`（`{id, name, f0, f1, rect, text, size, spoken, skim, info}`）。最上位 = `scenes`（`{id, f0, f1, info}`。world・zoom・moves は場面の領域）・`cues`（`{ref, word, nth, f, precision}`）・`markers`（`{f, label}`）・`segments`（`{f0, f1, id}`。id は区間の鍵。M4 までは空）。
+
+**incremental（M4）**
+- 区切り = 全レイヤーの場面の頭を最も近いコマへ丸めた所。30 コマ未満の区間は前へ足す。
+- 区間には、そこに映る Object を全部入れる（境目の1枚も）。原点 = 区間の頭と、時間に依る Object の開始の、早い方をコマへ切り下げた所。
+- 区間へ切り詰める物: ①op が定数だけの静止画。②`stills()` の列（項目の時刻表 `obj.starts` を区間で切り出した列に差し替える。章を通した列でも、直した区間しか鍵が変わらない）。③最後のコマを保持中（区間の頭が開始＋`_generated_length` 以降）で op が定数だけの stills / frames の生成物（静止画として扱う）。
+- 総尺が式に入る Object（progress_bar・duration 未確定）か、カメラつきの場面（場面の領域の M4 まで）があれば全体を1区間（audit の info `segment-whole`）。
+- 上流の尺で後ろの鍵が変わらない条件は、場面の頭が格子に乗り、またぐ動く Object が無いこと。外れると audit の info `scene-off-grid`・`segment-straddler`。
+- h264 の .mp4・非 alpha だけ。`start` / `end`・`video_segments`・`parallel` と併用不可。音声は全編1本の音声レグ。1本レンダとの差は最大1階調。
+
+## 4. 中の作り
+- `context.py`: 文脈のスタック（import は足さない。場面の領域と共用）。レイヤーと from_project の子の実行の頭で退避して空にする。
+- `timeline.py`:
+  - `Cue(owner, edge, offset)`（owner は Object かアンカー名。Scene は名前で持つ）・`cue()`・`tag()`。`Cue._sig()`＝`__repr__` は `<名札の ID／アンカー名／#作った順>.<端>±<offset 小数6桁>`（アドレスを出さず、Effect の params の中でも Plan / Render の比較を通る）。
+  - `_abs_seconds(project, v, *, what="時刻", partial=False)`: 数値はそのまま、名前は `project._anchors`、Cue は持ち主の端＋offset。`_resolve_anchors` は `partial=True`（未確定は None。前の値を据え置く）、収束後の読み手（marker・カメラ・mute）は `partial=False`。受け口の検証は `_require_when(fn, name, v)`（数値は 0 以上の有限、名前は空でない str）。
+  - `Scene` は duration 省略・`start` / `end` / `at`・`info=`（M2）。`__enter__` が `proj._scenes` に登録する（T27）。`__exit__` は例外でも文脈を戻す。`_AnchorMarker` に `at`。`_ScenePad` は目標が None なら格子へ詰める。
+- `objects.py`: 属性 `_tag`・`_scope`（文脈の列）・`_scene`（一番内側の Scene か None。T27）・`_info`・`_site`・`_parts`・`_serial`（M2。`_init_fields` に足し、`__init__` が文脈のスタックから置く。`_serial` は Project へ登録するときの連番。`_bare` の一時 Object には振らない）。`_fixed_start` は Cue も持ち、`_until_anchor`・`_until_offset` は1つの `_until` にする。
+- `audio.py`: `Narration` に枠 `_tts`（文・明示の backend・引数）。`audio_sequence` は消費した音声にも、字幕と同じ `_timeline_owner`・`_timeline_offset` を控える（`_abs_seconds` がたどる）。
+- `project.py`: `_resolve_anchors` の `@`・until・`_AnchorMarker` と `chapters._resolve_marker_time` を `_abs_seconds` に通す。`_detect_start_after_cycles` に「`@ Cue` の持ち主」の辺。`_layer_structure_signature` は `_until` を `_sig()` で比べる。
+- 新 `nametags.py`（M2。project を第1引数の自由関数。SCC の外）: `rows(project)` が名札の行を返す。sig = `_sig_key([種類, 素材の _src_signature（text 系は合成 source）, op の _op_fingerprint_str])`。焼く前の値（`_audio_source`・`_pre_checkpoint_ops`）を使う。時刻表・viz・レイヤーキャッシュはこれを呼ぶ。
+- `layercache.py`: メタに名札の行（開始秒と尺つき）と語の Cue を控え、再生時はそこから行を出す。外部アンカーの控えは Cue の名前も拾う。
+- 新 `increment.py`（M4。同じく自由関数。import は increment → segments・parallel の一方向）:
+  - `_plan(project)`: 区切り・原点・映る Object（`_t_enable_from`・`_t_ceil`）・切り詰め・全区間の鍵を、計画だけで決める。
+  - `_segment_cmd`: start_time を一時的に原点ぶんずらし、T8 の `_build_overlay_chain` を並列チャンクと同じ形で呼び、finally で戻す。
+  - `_render_incremental`: 欠けた区間に映る Object だけ `_ensure_checkpoints(only=)` → 書き出してコマ数を確かめる → segments.py と同じ concat・音声レグ・mux。`_render_segment(…, lossless=True)` はテスト用。
+
+## 5. 鍵・dry_run・キャッシュ・版定数
+- **dry_run はキャッシュに依らない**: 語の時刻は wav と同じ鍵の控え（marks.json）から読み、無ければ `tts()` と同じ ConnectionError（仮の表記は使わない）。incremental は収集経路「段階的な書き出しの区間」を足し、全区間・切り出した列・音声レグ・測定の「パス → コマンド」を有無を見ずに載せる。
+- **同一出力なら同一鍵**: 名札・info・site・part・文脈・Cue の書き方はどの鍵にも入れない。区間の鍵 = 原点からの時刻で組んだコマンド（入力は `_src_signature`。出力パスと `-threads` は除く）＋コマ数＋`_SEGMENT_VER`。秒は 0.1µs に丸める。
+- **生のパス**: フィルタ文字列の中のパス（fontfile・`movie=`）は render_key と同じく残る（置き場所を変えると作り直し）。
+- **原子的**: `__cache__/artifacts/vseg/<鍵>.mp4`。一時パス → コマ数の確かめ → `os.replace`。命中ガードを置き、命中したら `cache._touch_hit(path)` で mtime を更新する（`cache --gc` 対策の共通の関数。この段が作る）。
+- 版定数は `_SEGMENT_VER`（区切り・原点・切り詰めを変えたら上げる）。SCC は 7 のまま。
+
+## 6. 壊す互換
+- M1: marker の未定義の名前は ValueError → RuntimeError。
+- M3: `time(name="x")`（Group も）→ `obj.tag("x").time(…)`（場面の中は `場面/x.end`。M2 の後なので1段で直す。T17 の訂正）。tests に約 60 行と、雛形・describe の例・README。
+- M3: `scene:名前`・`scene:名前.end` → `名前.start`・`名前.end`。`until`・`show_until`・`pause.until` の `offset` → `until(cue(名前) + 秒)`。
+- M4: blend のキャンバスの尺を窓の終わりにする（スナップショットを直す）。
+
+## 7. テストと受け入れ条件
+- Cue: 語りの文を変えると `@ cue` の Object・図の印・他レイヤーの `cue("名前")` が同じ秒だけ動く。数値・名前・Cue で書いた同じ時刻が同じ秒に解ける。§3 のエラーが出る。Plan / Render の構造検査を通り、`repr(cue)` が毎回同じ。エンジン停止・控えありで dry_run が通る。`audio_sequence` に入れた語りの語が正しい秒になる。スナップショット1件（`obj.at(秒)`）。
+- 名前の整理: 消した書き方が止まる（`time(name=)`・offset は TypeError、`scene:名前` は候補つきの RuntimeError）。既存スナップショットは不変。背景と語りの2レイヤーを場面のアンカーで合わせ、30 場面でずれない。
+- 名札と part: 有無で dry_run の出力と render_key が変わらない。別の場面に Object を足しても既存の ID が変わらない。レイヤーキャッシュの再生でも行が出る。絶対パスが出ない。describe に `cue`・`tag`・`part`。
+- incremental: ①場面3つ以上（またぐ静止画・通しの `stills()` の列・保持中の図・境目の1枚・フェード・焼いた Effect）で、`_render_segment(…, lossless=True)` のコマ・コマ数・pts・音声の PCM が1本レンダと一致。②前の場面の尺を +1コマ・+0.5秒にしても、後ろの区間の鍵が変わらず ffmpeg が走らない。③列の1項目を直すと書き出すのはその区間だけ。④progress_bar があれば1区間。⑤同時数を変えても鍵が同じ。⑥dry_run が cold / warm で一致。⑦0 バイト・コマ数違いを作り直す。
+- エラーは `tests/test_errors.py` の `check_cue_*`・`check_tag_*`・`check_part_*`・`check_increment_*`。
+
+## 8. 段階
+順は M1 → M2 → M3（P1。T17 の訂正）→ M4（P4）。
+- **M1 Cue（中）**: refactor M1 の後。カメラ M2・annotate の語への着地・mute の前提。到達点は「印が語に着き、文を直すと付いて動く」短い実レンダ。
+- **M2 名札と part（小〜中）**: `fk.build(parts=)` もここ（T21）。点検 M2・時刻表・レビューの前提。
+- **M3 名前の整理（小）**: audio M0・M1 の前。
+- **M4 incremental（大）**: カメラ M1（T8）・時刻表（W）・refactor M0（並列レンダの控え）の後。
+
+## 9. やらないこと・後回し・決めてもらうこと
+- やらない: 実行中の時刻の予測。場面の頭の切り上げ。Plan の回し直し。台本の記法とページの概念。
+- 後回し: edge-tts の語の時刻。区間の同時書き出し。またぐ動画の入力の頭出し。動かない `text()` の切り詰め。
+- 決まったこと: incremental は本体に入れる（README §8.2）。既定にはせず、`render(incremental=True)` と書いたときだけ使う。
+
+## 10. 採らなかった案と理由（短く）
+- 場面をプロジェクト共通の1列に: 「レイヤー間は並行」を変える大改造。
+- 図の `build(at=cue)`: 図の時刻は呼んだ時点で検証され、原点は build まで分からない。
+- 端の違う `Cue − Cue`: 持ち主の尺を後で変えると古い秒が残る。
+
+## 11. 他の領域との取り決め（裁定の番号を引く）と、未解決
+- **T2**: カメラと mute は `_require_when` と `_abs_seconds` だけを呼び、mute は Cue を params に入れたまま持つ。数値を場面の頭からの秒と読むのはカメラの側。カメラの動きの `.start` / `.end` は、渡された Cue か `cue("場面.start") + 秒` から作る（持ち主の種類は増やさない）。
+- **T5・T23**: `wheremap.py` は `nametags.rows` を呼ぶ。`segments` は W の時点（M4 の前）では空のリストで、M4 が入った後に `increment._plan` から埋める。
+- **T8**: M4 は `_build_overlay_chain` の4つ目の経路。
+
+- **T17 の訂正**: 段は M1 → M2 → M3。`time(name=)` は M3 で `obj.tag()` へ1段で直す。
+- **T23**: `segments` は最上位（source の中ではない）。
+- **T25**: chart の `series(tag=)` は `series(readout=)` に改名（refactor M2）。
+- **T27・T28**: `proj._scenes`・`obj._scope`・`obj._scene` と `_abs_seconds`・`_require_when`・`cache._touch_hit` はここが置く。
+
+- **T4**: `_parts` の行は T4 の引数名そのままの dict（`name`・`rect`・`at`・`until`・`text`・`size`・`spoken`・`skim`・`info`）。型の検証（ValueError）は `part()` が行う。`_parts` を読むのは点検・当たり判定・時刻表で、区間の切り出しは `obj.starts` を使う。
+
+未解決: 無し。

@@ -1,0 +1,414 @@
+class	AudioEffect	AudioEffect(name, *, quality='final', **params)
+class	AudioEffectChain	AudioEffectChain(effects)
+class	AudioView	AudioView(clip)
+method	AudioView.time	time(self, *args, **kwargs)
+method	AudioView.until	until(self, *args, **kwargs)
+class	Const	Const(value)
+method	Const.eval_at	eval_at(self, u_value)
+method	Const.to_ffmpeg	to_ffmpeg(self, u_expr)
+meta	E	E
+class	Effect	Effect(name, *, policy='auto', quality='final', **params)
+class	EffectChain	EffectChain(effects)
+class	Expr	Expr()
+expr	Expr.clamped	clamped(self, lo=0, hi=1)
+method	Expr.eval_at	eval_at(self, u_value)
+expr	Expr.invert	invert(self)
+expr	Expr.map	map(self, lo, hi)
+expr	Expr.oscillate	oscillate(self, frequency=1, amplitude=1, offset=0)
+expr	Expr.pingpong	pingpong(self)
+expr	Expr.plot	plot(self, samples=60, height=15, width=60)
+expr	Expr.sawtooth	sawtooth(self, frequency=1)
+expr	Expr.smooth	smooth(self)
+method	Expr.to_ffmpeg	to_ffmpeg(self, u_expr)
+expr	Expr.triangle	triangle(self, frequency=1)
+class	FFmpegError	FFmpegError(message, *, cmd=None, returncode=None, stderr_tail=(), context=None)
+class	Group	Group(*objects)
+method	Group.show	show(self, duration, *, priority=None)
+method	Group.stack	stack(self, duration, *, priority=None)
+method	Group.time	time(self, duration=None, *, name=None)
+method	Group.until	until(self, name, offset=0.0)
+class	Narration	Narration(audio, subtitle)
+class	Object	Object(source, **kwargs)
+object_method	Object.compute	Object.compute(self, duration=None)
+object_method	Object.from_project	Object.from_project(sub_project, *, cache='auto')
+object_method	Object.grid	Object.grid(self, cols, rows, *, gap=0)
+object_method	Object.length	Object.length(self)
+object_method	Object.show	Object.show(self, duration, *, priority=None)
+object_method	Object.show_until	Object.show_until(self, name, offset=0.0, *, priority=None)
+object_method	Object.split	Object.split(self)
+object_method	Object.time	Object.time(self, duration=None, *, name=None)
+object_method	Object.until	Object.until(self, name, offset=0.0)
+meta	P	P
+meta	PI	PI
+class	Pause	Pause()
+method	Pause.time	time(self, duration)
+method	Pause.until	until(self, name, offset=0.0)
+class	PluginError	PluginError(...)
+class	Project	Project()
+project_method	Project.audit	Project.audit(self, *, strict=False, quiet=False)
+project_method	Project.configure	Project.configure(self, **kwargs)
+kwarg	Project.configure.background_color	background_color='black'
+kwarg	Project.configure.draft_web_fps	draft_web_fps=None
+kwarg	Project.configure.duration	duration=None
+kwarg	Project.configure.encoder	encoder=None
+kwarg	Project.configure.fps	fps=30
+kwarg	Project.configure.height	height=1080
+kwarg	Project.configure.parallel	parallel=None
+kwarg	Project.configure.preset	preset=None
+kwarg	Project.configure.width	width=1920
+project_method	Project.explain	Project.explain(self, obj)
+project_method	Project.export_chapters	Project.export_chapters(self, path)
+project_method	Project.export_metadata	Project.export_metadata(self, path=None, *, title=None, description=None, tags=None)
+project_method	Project.inspect	Project.inspect(self, out_html=None, *, title=None)
+project_method	Project.layer	Project.layer(self, filename, priority=0, cache='off', cache_quality=None)
+project_method	Project.marker	Project.marker(self, time, label)
+project_method	Project.normalize_audio	Project.normalize_audio(self, target=-14, *, true_peak=-1.5, lra=11, limiter=True, sample_rate=48000, mode='dynamic')
+project_method	Project.param	Project.param(self, name, default=None)
+project_method	Project.render	Project.render(self, output_path, *, dry_run=False, timeout=None, start=None, end=None, draft=False, alpha=False, strict=False, parallel=None, video_segments=None)
+project_method	Project.render_key	Project.render_key(self, output_path, *, draft=False)
+project_method	Project.scene	Project.scene(self, name, duration)
+project_method	Project.storyboard	Project.storyboard(self, out_path, *, cols=4, interval=None, source=None, timeout=600)
+project_method	Project.thumbnail	Project.thumbnail(self, at, out, *, timeout=600, source=None)
+class	Scene	Scene(project, name, duration)
+class	Transform	Transform(name, *, policy='auto', quality='final', **params)
+class	TransformChain	TransformChain(transforms)
+class	Var	Var(name)
+method	Var.eval_at	eval_at(self, u_value)
+method	Var.to_ffmpeg	to_ffmpeg(self, u_expr)
+class	VideoView	VideoView(clip)
+method	VideoView.time	time(self, *args, **kwargs)
+method	VideoView.until	until(self, *args, **kwargs)
+expr	abs	abs(x)
+expr	acos	acos(x)
+audio_effect	adelete	adelete()
+expr	alternate	alternate(n, fn_a, fn_b)
+factory	anchor	anchor(name)
+expr	and_	and_(a, b)
+factory	annotate	annotate(image, *, size=None, crop=None, margin=24, frame=None, frame_width=3, colors=None)
+method	annotate.box	box(self, rect, t=0, *, color='accent', width=5, pad=8, radius=6, dur=0.25, until=None)
+method	annotate.build	build(self, duration=None)
+method	annotate.dim	dim(self, rect, t=0, *, amount=0.6, pad=8, dur=0.3)
+method	annotate.underline	underline(self, rect, t=0, *, color='accent', width=5, gap=6, dur=0.4, until=None)
+method	annotate.zoom	zoom(self, rect, t=0, *, dur=1.0, easing='ease_in_out_cubic')
+expr	apply_easing	apply_easing(easing_func, from_val, to_val)
+audio_effect	arepeat	arepeat(...)
+factory	arrow	arrow(x1, y1, x2, y2, **kw)
+expr	asin	asin(x)
+effect	assemble_from	assemble_from(source, blend=None, **particle_params)
+kwarg	assemble_from.delay	delay=0
+kwarg	assemble_from.dissolve	dissolve=0.25
+kwarg	assemble_from.duration	duration=None
+kwarg	assemble_from.expand	expand=None
+kwarg	assemble_from.fade	fade=True
+kwarg	assemble_from.from_point	from_point=None
+kwarg	assemble_from.gravity	gravity=300.0
+kwarg	assemble_from.max_pixels	max_pixels=2000
+kwarg	assemble_from.particle_size	particle_size=2
+kwarg	assemble_from.seed	seed=42
+kwarg	assemble_from.speed	speed=200.0
+kwarg	assemble_from.spread	spread=1.0
+kwarg	assemble_from.swirl	swirl=0.0
+meta	asset	asset(relpath, *, must_exist=True)
+meta	assets_dir	assets_dir()
+expr	atan	atan(x)
+expr	atan2	atan2(y, x)
+audio_effect	atempo	atempo(rate=1.0)
+audio_effect	atrim	atrim(duration=None, *, start=0)
+factory	audio_sequence	audio_sequence(*objs, crossfade=1.0)
+factory	audio_viz	audio_viz(source, *, kind='waves', color='white', size=None, duration=None)
+audio_effect	avolume	avolume(value=1.0)
+factory	beat_sync	beat_sync(audio_source, *, min_bpm=60, max_bpm=200)
+expr	between	between(x, lo, hi)
+effect	blend_mode	blend_mode(mode)
+transform	blur	blur(radius=5)
+effect	blur_background_fill	blur_background_fill(blur=20)
+expr	bounce	bounce(n, fn)
+factory	bubble	bubble(text, duration=2.5, *, tail=None, pos=None, box=None, style=None, size=None, name=None, debug_frames=False, deps=None, **unknown)
+meta	cache_clear	cache_clear(cache_dir='__cache__', *, force=False)
+meta	cache_gc	cache_gc(keep_days, cache_dir='__cache__', *, force=False)
+meta	cache_stats	cache_stats(cache_dir='__cache__')
+expr	case	case(*when_then_pairs, default=0)
+expr	cbrt	cbrt(x)
+expr	ceil	ceil(x)
+factory	chart	chart(*, x=None, y=None, mode='main', x_ticks=None, y_ticks=None, x_format=None, y_format=None, size=None, padding=40, label_size=36, tick_size=32, opacity=None, drift=None, font=None, weight=None, colors=None)
+method	chart.build	build(self, duration=None)
+method	chart.mark	mark(self, x, label=None, *, at=None, dur=None, color='line', text_color='fg', dash=False)
+method	chart.rule	rule(self, y, label=None, *, at=0.0, dur=None, color='muted', dash=True)
+method	chart.series	series(self, data, kind='line', *, at=0.0, dur=None, color='fg', down=None, width=None, tag=None, glow=False, values=None)
+method	chart.span	span(self, a, b, label=None, *, at=None, dur=None, color='line')
+method	chart.t_at	t_at(self, x)
+method	chart.zoom	zoom(self, y, *, at, dur=None)
+effect	chroma_key	chroma_key(color='green', similarity=0.1, blend=0.0)
+factory	circle	circle(x, y, r, **kw)
+expr	clamp	clamp(x, lo, hi)
+expr	clip	clip(x, lo, hi)
+effect	color_shift	color_shift(*, hue=None, saturation=None, brightness=None)
+expr	cos	cos(x)
+expr	cosh	cosh(x)
+factory	counter	counter(from_, to, *, format='%d', easing=None, x=0.5, y=0.5, size=48, color='white', font=None, box=False, box_color='black@0.5', box_border=10, border=0, border_color='black', shadow=(0, 0), shadow_color='black@0.6', alpha=1.0, anchor='center')
+transform	crop	crop(x=0, y=0, w=None, h=None)
+expr	deg2rad	deg2rad(x)
+effect	delete	delete()
+meta	describe	describe(kind=None, name=None)
+meta	describe_markdown	describe_markdown(manifest=None)
+factory	diagram	diagram(objects, duration=3.0, *, style=None, size=None, name=None, debug_frames=False, deps=None)
+effect	drop_shadow	drop_shadow(dx=5, dy=5, blur=8, color='black', opacity=0.5)
+audio_effect	duck_under	duck_under(*others, ratio=8, threshold=0.05, attack=20, release=250, hold=0)
+expr	ease_cubic_bezier	ease_cubic_bezier(x1, y1, x2, y2, segments=16)
+expr	ease_in_back	ease_in_back(t)
+expr	ease_in_bounce	ease_in_bounce(t)
+expr	ease_in_circ	ease_in_circ(t)
+expr	ease_in_cubic	ease_in_cubic(t)
+expr	ease_in_elastic	ease_in_elastic(t)
+expr	ease_in_expo	ease_in_expo(t)
+expr	ease_in_out_back	ease_in_out_back(t)
+expr	ease_in_out_bounce	ease_in_out_bounce(t)
+expr	ease_in_out_circ	ease_in_out_circ(t)
+expr	ease_in_out_cubic	ease_in_out_cubic(t)
+expr	ease_in_out_elastic	ease_in_out_elastic(t)
+expr	ease_in_out_expo	ease_in_out_expo(t)
+expr	ease_in_out_quad	ease_in_out_quad(t)
+expr	ease_in_out_quart	ease_in_out_quart(t)
+expr	ease_in_out_quint	ease_in_out_quint(t)
+expr	ease_in_out_sine	ease_in_out_sine(t)
+expr	ease_in_quad	ease_in_quad(t)
+expr	ease_in_quart	ease_in_quart(t)
+expr	ease_in_quint	ease_in_quint(t)
+expr	ease_in_sine	ease_in_sine(t)
+expr	ease_out_back	ease_out_back(t)
+expr	ease_out_bounce	ease_out_bounce(t)
+expr	ease_out_circ	ease_out_circ(t)
+expr	ease_out_cubic	ease_out_cubic(t)
+expr	ease_out_elastic	ease_out_elastic(t)
+expr	ease_out_expo	ease_out_expo(t)
+expr	ease_out_quad	ease_out_quad(t)
+expr	ease_out_quart	ease_out_quart(t)
+expr	ease_out_quint	ease_out_quint(t)
+expr	ease_out_sine	ease_out_sine(t)
+expr	ease_spring	ease_spring(stiffness=3, damping=4)
+meta	effect_plugin	effect_plugin(name, *, bakeable=False, category='その他', params=None, override=False)
+expr	elapsed	elapsed()
+transform	eq	eq(*, brightness=0, contrast=1, saturation=1, gamma=1)
+expr	eq_	eq_(a, b)
+expr	exp	exp(x)
+effect	explode_to	explode_to(blend=None, **particle_params)
+kwarg	explode_to.delay	delay=0
+kwarg	explode_to.dissolve	dissolve=0.25
+kwarg	explode_to.duration	duration=None
+kwarg	explode_to.expand	expand=None
+kwarg	explode_to.fade	fade=True
+kwarg	explode_to.gravity	gravity=300.0
+kwarg	explode_to.max_pixels	max_pixels=2000
+kwarg	explode_to.particle_size	particle_size=2
+kwarg	explode_to.seed	seed=42
+kwarg	explode_to.speed	speed=200.0
+kwarg	explode_to.spread	spread=1.0
+kwarg	explode_to.swirl	swirl=0.0
+kwarg	explode_to.toward	toward=None
+effect	fade	fade(alpha=1.0)
+transform	flip	flip(horizontal=None, vertical=False)
+expr	floor	floor(x)
+factory	flow_graph	flow_graph(nodes, edges=(), *, layout='given', direction='down', size=None, padding=40, node='dot', node_radius=10, box=(240, 72), edge_width=3, curve=0.0, colors=None, font=None, weight=None, label_size=36, label_pos='auto', seed=0)
+method	flow_graph.broadcast	broadcast(self, t, root, *, hop=0.35, color='accent', packets=True, ripple=True)
+method	flow_graph.build	build(self, duration=None)
+method	flow_graph.cut	cut(self, t, edge, *, dur=0.3)
+method	flow_graph.send	send(self, t, path, *, n=1, every=0.12, speed=700, color='fg', size=7, trail=0.25, fate='pass', label=None)
+method	flow_graph.state	state(self, t, node, *, color=None, dim=None, mark=None, dur=0.25)
+factory	flow_tree	flow_tree(levels, *, t=0, hop=0.4, layout='radial', amount=None, **kw)
+method	flow_tree.broadcast	broadcast(self, t, root, *, hop=0.35, color='accent', packets=True, ripple=True)
+method	flow_tree.build	build(self, duration=None)
+method	flow_tree.cut	cut(self, t, edge, *, dur=0.3)
+method	flow_tree.send	send(self, t, path, *, n=1, every=0.12, speed=700, color='fg', size=7, trail=0.25, fate='pass', label=None)
+kwarg	flow_tree.size	size=None
+method	flow_tree.state	state(self, t, node, *, color=None, dim=None, mark=None, dur=0.25)
+effect	fly_to	fly_to(target, blend=None, *, offset=(0, 0), max_pixels=12000, match='ot', arc=0.25, swirl=0.0, stagger=0.3, stagger_by='x', particle_size=2, color_path='oklab', dissolve=(0.15, 0.15), seed=0, delay=None, duration=None)
+factory	formula	formula(latex, *, size=48, color='white', display=True, duration=None, padding=4, align='left')
+factory	formula_lines	formula_lines(latex_lines, *, size=48, color='white', display=True, duration=None, padding=4, gap=12, align='left')
+expr	frac	frac(x)
+factory	frames	frames(draw, n_frames=None, *, key, duration=None, size=None, fps=None)
+effect	freeze_frame	freeze_frame(at, duration)
+factory	glint	glint(image, *, size=None, matte='auto', radius=12, colors=None)
+method	glint.build	build(self, duration=None)
+method	glint.enter	enter(self, t=0, *, dur=0.5, scale=0.96, easing='ease_out_cubic')
+method	glint.exit	exit(self, t, *, dur=0.4, scale=1.0, easing='ease_in_cubic')
+method	glint.sweep	sweep(self, t=0, *, dur=0.9, angle=20, width=0.22, strength=0.45, color='white', easing='ease_in_out_sine')
+effect	glitch	glitch(strength=1.0, interval=None)
+factory	globe	globe(*, size=900, projection='ortho', radius=None, view=None, land=True, step=None, dot=2.2, land_color='line', graticule=None, limb=0.35, back=False, atmosphere=0.25, colors=None, font=None, weight=None, label_size=32, seed=0)
+method	globe.arc	arc(self, src, dst, *, t, dur=0.8, height=0.15, color='accent', width=3, head=True, trail=0.35)
+method	globe.build	build(self, duration=None)
+method	globe.label	label(self, coord, text, *, t=0, side='right', dur=0.3)
+method	globe.night	night(self, when, *, dim=0.25, twilight=6)
+method	globe.points	points(self, coords, *, t=0, color='fg', radius=4, appear='at', dur=0.3, name=None, halo=True)
+method	globe.ripple	ripple(self, coord, *, t, dur=1.0, max_deg=8, color='accent')
+method	globe.spin	spin(self, t0, t1, deg_per_sec)
+method	globe.turn	turn(self, t, to, *, dur=1.5, easing='ease_in_out_cubic')
+effect	glow	glow(radius=10, intensity=1.0)
+transform	grid	grid(...)
+factory	group	group(*objects)
+expr	gt	gt(a, b)
+expr	gte	gte(a, b)
+meta	here	here(relpath='')
+expr	if_	if_(cond, then_val, else_val)
+effect	inertia	inertia(vx, vy, *, damping=3.0, x0=0.5, y0=0.5, anchor='center')
+factory	karaoke	karaoke(lines, *, style=None, fontsdir=None)
+effect	ken_burns	ken_burns(from_rect, to_rect, easing=None)
+expr	keyframes	keyframes(*args, easing=None)
+expr	keyframes_sec	keyframes_sec(*args, easing=None)
+factory	label	label(x, y, text, **kw)
+effect	lens	lens(k1=0, k2=0)
+expr	lerp	lerp(a, b, t)
+expr	linear	linear(t)
+meta	load_plugin	load_plugin(path)
+meta	load_plugins	load_plugins(directory, quiet=False)
+expr	log	log(x)
+expr	log10	log10(x)
+effect	look_at	look_at(path, *, offset_deg=0.0, expand=True, fill='0x00000000')
+audio_effect	loop	loop(until=None, *, crossfade=0, tail='auto', head=0)
+expr	lt	lt(a, b)
+expr	lte	lte(a, b)
+effect	lut	lut(file)
+effect	mask	mask(image_path)
+effect	mask_wipe	mask_wipe(image_path, progress=None)
+expr	max	max(*args, **kwargs)
+expr	min	min(*args, **kwargs)
+expr	mod	mod(a, b)
+effect	morph_to	morph_to(target, blend=None, **morph_params)
+kwarg	morph_to.align	align=True
+kwarg	morph_to.color_ease	color_ease=1
+kwarg	morph_to.color_path	color_path='oklch'
+kwarg	morph_to.delay	delay=0
+kwarg	morph_to.duration	duration=None
+kwarg	morph_to.edge_softness	edge_softness=1.0
+kwarg	morph_to.fit	fit=None
+kwarg	morph_to.max_pixels	max_pixels=2000
+kwarg	morph_to.method	method='sdf'
+effect	move	move(*, x=None, y=None, from_x=None, from_y=None, to_x=None, to_y=None, anchor=None, **unknown)
+effect	move_along	move_along(points, *, easing=None, anchor='center')
+factory	narrate	narrate(text_content, *, backend=None, speaker=None, speed=1.0, pitch=0.0, volume=1.0, subtitle=True, subtitle_text=None, subtitle_formatter=None, subtitle_max_chars=None, subtitle_max_lines=None, subtitle_safe_area=None, subtitle_style=None, x=0.5, y=0.9, size=36, color='white', font=None, box=True, box_color='black@0.6', box_border=10, border=0, border_color='black', shadow=(0, 0), shadow_color='black@0.6', alpha=1.0, anchor='center', **tts_kwargs)
+expr	neq	neq(a, b)
+expr	not_	not_(a)
+factory	odometer	odometer(from_, to, *, base=10, digits=None, signed=False, group=None, sep=None, duration=1.5, carry='ripple', ripple=0.04, roll_dir='auto', **fmt)
+kwarg	odometer.align	align=None
+kwarg	odometer.anchor	anchor='right'
+kwarg	odometer.border	border=0
+kwarg	odometer.border_color	border_color='black'
+kwarg	odometer.color	color='white'
+kwarg	odometer.easing	easing='ease_in_out_cubic'
+kwarg	odometer.font	font=None
+kwarg	odometer.font_index	font_index=0
+kwarg	odometer.hold	hold=0.0
+kwarg	odometer.line_spacing	line_spacing=1.5
+kwarg	odometer.markup	markup=False
+kwarg	odometer.motion_blur	motion_blur=True
+kwarg	odometer.padding	padding=None
+kwarg	odometer.shadow	shadow=[0, 0]
+kwarg	odometer.shadow_blur	shadow_blur=0
+kwarg	odometer.shadow_color	shadow_color='black@0.6'
+kwarg	odometer.size	size=64
+kwarg	odometer.styles	styles=None
+kwarg	odometer.weight	weight=None
+effect	opacity	opacity(value)
+expr	or_	or_(a, b)
+effect	outline	outline(width=2, color='white')
+transform	pad	pad(w=None, h=None, x=-1, y=-1, color='black')
+effect	path_bezier	path_bezier(*points, anchor='center')
+meta	pause	pause.time(seconds) / pause.until(name, offset=0.0)
+expr	perlin	perlin(u, *, octaves=2, seed=0, frequency=1.0, amplitude=1.0)
+effect	perspective_warp	perspective_warp(x0, y0, x1, y1, x2, y2, x3, y3)
+expr	phase	phase(start, end, fn)
+effect	pip	pip(x=0.7, y=0.7, scale=0.3, radius=12, border=2, border_color='white', shadow=True)
+effect	pixelize	pixelize(size=16)
+meta	plugin_manifest	plugin_manifest(as_text=False)
+expr	pow	pow(x, y, mod=None)
+factory	progress_bar	progress_bar(*, height=6, color='white', bg='white@0.2', y=1.0)
+expr	rad2deg	rad2deg(x)
+expr	ramp	ramp(a, b, easing=None, *, from_end=False)
+expr	random	random(seed=0)
+factory	rect	rect(x, y, w, h, **kw)
+factory	regex_count	regex_count(pattern, make_text, n, *, count='tests', mode='search', direct_limit=3000000, fit_ns=None)
+factory	regex_trace	regex_trace(pattern, text, *, mode='search', max_steps=200000)
+factory	regex_view	regex_view(trace, *, view='tape', beats='test', pace=None, at=None, duration=None, hold_end=1.0, size=None, cell=64, window=None, show=('pattern', 'cells', 'spans', 'cursor', 'start', 'arrow', 'fail', 'count'), count='tests', count_label='判定 {n:,} 回', count_to=None, count_roll=1.2, space='␣', font=None, mono_font=None, weight=None, colors=None, rows_max=40, trivial='mark')
+expr	remaining	remaining()
+effect	repeat	repeat(...)
+expr	repeat	repeat(n, fn)
+transform	resize	resize(*, sx=1, sy=1, **unknown)
+effect	reverse	reverse()
+transform	rotate	rotate(*, deg=None, rad=None, expand=False, fill='0x00000000')
+effect	rotate_to	rotate_to(deg=None, rad=None, *, from_deg=None, from_rad=None, to_deg=None, to_rad=None, follow=None, offset_deg=0.0, expand=True, fill='0x00000000')
+expr	round	round(x, ndigits=None)
+effect	rounded	rounded(radius)
+effect	scale	scale(value=1)
+factory	scene	scene(name, duration)
+expr	sequence_param	sequence_param(*segments, default=0)
+factory	sfx	sfx(source, at, *, volume=1.0)
+effect	shake	shake(amplitude=0.02, frequency=10)
+expr	sign	sign(x)
+expr	sin	sin(x)
+expr	sinh	sinh(x)
+factory	slide	slide(html_file, page=None, *, duration=5.0, width=None, height=None, name=None, debug_frames=False, deps=None)
+factory	slideshow	slideshow(images, each=3.0, transition='fade', t_dur=0.5, size=None)
+factory	slots	slots(*, cell=64, gap=8, row_gap=56, padding=24, size=None, font=None, mono_font=None, weight=None, label_size=36, value_size=None, index_size=32, colors=None, seed=0)
+method	slots.build	build(self, duration=None)
+method	slots.compare	compare(self, t, row, i, j, *, by='str', dur=0.6)
+method	slots.fill	fill(self, t, row, count, *, dur=1.0, order='left', source='right', spill=True, spill_visible=24)
+method	slots.halt	halt(self, t, *, style='dim', dur=0.3)
+method	slots.link	link(self, t, a, b, *, dur=0.5, label=None)
+method	slots.mark	mark(self, t, row, index, *, color='accent', style='frame')
+method	slots.put	put(self, t, row, index, text, *, dur=0.4)
+method	slots.read	read(self, t, row, index, *, dur=0.3)
+method	slots.row	row(self, name, n, *, label=None, values=None, index=True, index_base=1, capacity=None, elide=None, ghost=(), offset=0, overflow_label='total')
+method	slots.set	set(self, t, row, index, value, *, dur=0.3)
+method	slots.swap	swap(self, t, row, i, j, *, dur=0.5)
+method	slots.to_str	to_str(self, t, row)
+method	slots.unmark	unmark(self, t, row, index)
+expr	smoothstep	smoothstep(edge0, edge1, x)
+effect	speed	speed(factor)
+factory	spotlight	spotlight(x, y, r, **kw)
+expr	sqrt	sqrt(x)
+expr	staircase	staircase(n, fn)
+expr	step	step(edge, x)
+expr	steps	steps(n, jump='end')
+factory	stills	stills(items, *, total=None, size=None, fps=None)
+factory	subtitle	subtitle(text, duration=2.5, *, who=None, style=None, size=None, name=None, debug_frames=False, deps=None)
+factory	subtitle_box	subtitle_box(text, duration=2.5, *, style=None, size=None, name=None, debug_frames=False, deps=None)
+factory	subtitles	subtitles(srt_file, *, style=None, fontsdir=None)
+expr	tan	tan(x)
+expr	tanh	tanh(x)
+factory	text	text(content, *, x=0.5, y=0.5, size=48, color='white', font=None, box=False, box_color='black@0.5', box_border=10, border=0, border_color='black', shadow=(0, 0), shadow_color='black@0.6', alpha=1.0, anchor='center', line_spacing=0, text_align='left', y_align='text')
+factory	text_image	text_image(content, *, size=64, font=None, font_index=0, weight=None, color='white', markup=False, styles=None, line_spacing=1.5, align='left', max_width=None, border=0, border_color='black', shadow=(0, 0), shadow_color='black@0.6', shadow_blur=0, background=None, background_radius=0, padding=None, canvas=None, missing='error', duration=None)
+factory	text_transition	text_transition(states, *, duration=1.2, hold=0.0, unit='char', match='auto', prefer=('replace', 'insert', 'delete'), move='slide', replace='auto', leave='fade', enter='fade', stagger=0.02, easing='ease_in_out_cubic', anchor='left', roll_dir='auto', motion_blur=True, swing=1.0, **fmt)
+kwarg	text_transition.align	align=None
+kwarg	text_transition.border	border=0
+kwarg	text_transition.border_color	border_color='black'
+kwarg	text_transition.color	color='white'
+kwarg	text_transition.font	font=None
+kwarg	text_transition.font_index	font_index=0
+kwarg	text_transition.line_spacing	line_spacing=1.5
+kwarg	text_transition.markup	markup=False
+kwarg	text_transition.padding	padding=None
+kwarg	text_transition.shadow	shadow=[0, 0]
+kwarg	text_transition.shadow_blur	shadow_blur=0
+kwarg	text_transition.shadow_color	shadow_color='black@0.6'
+kwarg	text_transition.size	size=64
+kwarg	text_transition.styles	styles=None
+kwarg	text_transition.weight	weight=None
+effect	throw	throw(vx, vy, *, gravity=1.0, x0=0.5, y0=0.5, anchor='center')
+factory	tile	tile(obj, cols, rows, gap=0)
+factory	timeline	timeline(start, end, *, ticks=None, tick_format=None, tick_place='tick', breaks=(), arrow=False, grid=False, size=None, padding=40, axis_y=None, bar=40, label_size=44, tick_size=32, font=None, weight=None, colors=None)
+method	timeline.bracket	bracket(self, a, b, label=None, *, at=0.0, dur=None, enter='grow', side='below', color='fg', text_color='fg')
+method	timeline.build	build(self, duration=None)
+method	timeline.mark	mark(self, v, label=None, *, note=None, at=0.0, dur=None, enter='fade', side='above', color='fg', text_color='fg', dot='fill', card=False)
+method	timeline.span	span(self, a, b, label=None, *, note=None, at=0.0, dur=None, enter='grow', row=None, side='above', color='line', text_color='fg', thickness=1.0)
+method	timeline.x	x(self, v)
+effect	tint	tint(color, amount=1.0, *, mode='multiply')
+factory	transition	transition(obj_a, obj_b, kind='fade', duration=1.0)
+effect	trim	trim(duration=None, *, start=0)
+expr	trunc	trunc(x)
+factory	typewriter	typewriter(content, *, cps=10, x=0.5, y=0.5, size=48, color='white', font=None, box=False, box_color='black@0.5', box_border=10, border=0, border_color='black', shadow=(0, 0), shadow_color='black@0.6', alpha=1.0, anchor='left')
+meta	unregister_plugin	unregister_plugin(name)
+factory	video_sequence	video_sequence(*objs, transition='fade', t_dur=0.5)
+effect	vignette	vignette(angle=None, strength=None)
+factory	voice	voice(text, *, backend=None, speaker=None, speed=1.0, pitch=0.0, volume=1.0, **tts_kwargs)
+factory	watch	watch(script_path, *, out=None, interval=0.5, max_cycles=None)
+effect	wipe	wipe(direction='left', progress=None)
+effect	zoom	zoom(value=None, *, from_value=1, to_value=None)

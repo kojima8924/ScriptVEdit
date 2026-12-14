@@ -502,6 +502,10 @@ _SPECS = [
                 doc="timeline: 省いた年表（breaks）・板つきの札が立つ・2つの印の間の赤い帯が伸び、"
                     "上に odometer を重ねる（framekit.build の frames 生成物。鍵にフォントの"
                     "内容指紋が入るので比較では畳む）"),
+    ProjectSpec("test138", ["test138_video_text.py"], needs=("font",),
+                doc="動画と字（text 系）: 字は全編、素材の mp4 は 0.5 秒から（start>0 の settb + "
+                    "tpad）、2つ目の字は 2.5 秒から。並列レンダのチャンクの控え"
+                    "（tests/test_parallel_cmds.py）にも使う"),
     # --- 以下は実レンダ専用（dry_run では踏めない経路） ---
     ProjectSpec("test92", ["test92_formula_scale.py"], snapshot=False,
                 configure=_cfg(width=640, height=360, fps=15), needs=("web",),

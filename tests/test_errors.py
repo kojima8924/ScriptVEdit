@@ -4455,6 +4455,12 @@ def check_describe_filter_name():
     ids = {c["id"] for c in m["constraints"]}
     if "text_size_const" in ids:
         return False, "無関係な制約が残っています"
+    # 名前の決まり（topic 命名）は全体の describe と --kind に載せ、--name には付けない
+    if any(c["topic"] == "命名" for c in m["constraints"]):
+        return False, "名前の決まり（topic 命名）が --name の結果に付いています"
+    if not {"time_arg_names", "zoom_land", "rect_xyxy"} <= {
+            c["id"] for c in describe()["constraints"]}:
+        return False, "名前の決まり（topic 命名）が全体の describe にありません"
     # メソッドも短縮名で引ける
     m2 = describe(name="render")
     if not m2.get("project_methods"):

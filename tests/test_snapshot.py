@@ -29,6 +29,8 @@ _FFPROBE_TESTS = frozenset({
     "test79", "test80", "test82", "test84", "test89", "test99",
     # fly_to の anchor 補正は A の寸法（ffprobe）を overlay 式へ定数で入れる
     "test130",
+    # 素材の mp4 をそのまま入力にする（音声の有無・映像の尺を ffprobe で見る）
+    "test138",
 })
 
 _TEST91_CHECKPOINT_RE = re.compile(

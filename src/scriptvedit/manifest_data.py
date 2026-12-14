@@ -1877,7 +1877,58 @@ _MANIFEST_CONSTRAINTS = [
                 "部分レンダは交差フレームだけ撮影する。Canvas内部は静的audit対象外なので、"
                 "storyboard()で確認する。完成動画があればsource=を指定すると高速。",
     },
+    {
+        # 時刻の引数の名前の決まり（CLAUDE.md §7「名前の決まり」と同じ内容）。
+        # どの項にも効くので applies_to は空（項の notes には展開しない）。
+        # topic「命名」は describe --name の絞り込みには付けない
+        # （_MANIFEST_NAME_FILTER_OMIT_TOPICS）。
+        # 括弧の中の「改名する途中」は、改名を入れる段で消す
+        "id": "time_arg_names",
+        "topic": "命名",
+        "severity": "info",
+        "applies_to": [],
+        "text": "部品の中の秒の引数は名前で意味が決まる: at＝出来事の始まり、dur＝出来事1つの長さ、"
+                "land＝動きの終わり、until＝出ている物・続く状態が終わる秒、"
+                "duration＝Object・図の全体の尺。t は「t 秒の値を返す関数」の引数だけに使う"
+                "（例: figure.rect(r, t)）。タイムライン上の時刻は start / end"
+                "（render(start=, end=) など）。図の中の at は秒の数（float）だけを受ける。"
+                "新しく作る口は、的・対象の次の引数が at（位置でも渡せる）で、"
+                "land・dur・until は keyword 専用。既存の図は引数の並びを変えず、既存の図に足す"
+                "メソッドもその図の並びに従う（slots・flow_graph・flow_tree・globe.turn は時刻が"
+                "先頭、annotate は2番目）。"
+                "（annotate・glint・globe・flow_graph・flow_tree・slots の t、globe.spin の t0 / t1、"
+                "終端 Effect の delay / duration、freeze_frame の duration は、この名前へ改名する途中）",
+    },
+    {
+        "id": "zoom_land",
+        "topic": "命名",
+        "severity": "info",
+        "applies_to": [],
+        "text": "寄り・流しの着地（動きの終わりの秒）を書く引数は land=。annotate の zoom と、"
+                "これから入るカメラ・地図の zoom で共通の名前（chart.zoom は at だけで land を"
+                "持たない）。at と land は片方でよい: at だけ → [at, at+dur]、land だけ → "
+                "[land−dur, land]、両方 → dur = land − at（dur を既定以外で書いて食い違えば "
+                "ValueError。land − dur が負でも ValueError）。寄りに until は使わず、"
+                "early= / end= という名前は作らない。"
+                "（今の annotate.zoom は t だけを受け、land はこれから入る）",
+    },
+    {
+        "id": "rect_xyxy",
+        "topic": "命名",
+        "severity": "info",
+        "applies_to": [],
+        "text": "矩形の組は (x0, y0, x1, y1)（左上と右下の座標。annotate の rect・crop= など）。"
+                "名前つきの x / y / w / h（crop()・pad() の Transform の引数）はそのまま。"
+                "（ken_burns の from_rect / to_rect だけは (x, y, w, h)。ken_burns は場面の"
+                "カメラへ置き換えて消す予定）",
+    },
 ]
+
+# applies_to が空（全体に効く）でも、describe --name の絞り込みには付けない制約の topic。
+# 名前の決まり（命名）は新しく作る口・改名の約束で、1つの項を引く --name には長いだけ
+# （全体の describe と --kind には載る。3件で約 1,200 字あり、付けると --name fade の
+# 出力が倍になっていた。manifest.py の _manifest_filter_name）
+_MANIFEST_NAME_FILTER_OMIT_TOPICS = frozenset({"命名"})
 
 # AI 向けの使い方（describe の出力だけでスクリプトが書けることを目標にする）
 _MANIFEST_USAGE = {
@@ -2018,6 +2069,24 @@ _MANIFEST_INTERNAL_OPS = {
         "summary": "n回連続再生の音声側AudioEffect（DSL糖衣 `obj * n` で生成）",
         "example": "clip = Object('v.mp4')[0:2] * 3",
     },
+}
+
+# 組み立て役を返すファクトリ: factory 名 → 組み立て役のクラス。
+# ファクトリが返す物のメソッドで出来事を積み、最後に build() で Object にする図。
+# describe は、このクラスの公開メソッド（_ で始まらないもの）を factory の項の methods
+# （name・signature・summary = docstring の1行目）に載せる（manifest.py の
+# _manifest_builder_methods）。値は「モジュール.クラス名」の文字列（このファイルは純データ
+# なので、クラスそのものは import しない）。公開の build() を持つクラスを足したら、ここへ
+# 登録する（登録漏れは tests/test_api_surface.py が落とす）。
+_BUILDER_CLASSES = {
+    "annotate": "scriptvedit.fx_annotate.Annotate",
+    "chart": "scriptvedit.fx_chart.Chart",
+    "flow_graph": "scriptvedit.fx_flow.FlowGraph",
+    "flow_tree": "scriptvedit.fx_flow.FlowGraph",
+    "glint": "scriptvedit.fx_glint.Glint",
+    "globe": "scriptvedit.fx_globe.Globe",
+    "slots": "scriptvedit.fx_slots.Slots",
+    "timeline": "scriptvedit.fx_timeline.Timeline",
 }
 
 # expr セクションのグループ分け（数学関数/条件分岐/イージング/シーケンス）

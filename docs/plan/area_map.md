@@ -1,0 +1,113 @@
+# 領域の方針: 地図（平面）と Blender 連携の立体の地域
+全体の方針は README.md、領域をまたぐ決まりは README.md の §5 が正。
+
+結論: 平面は新しい図 `geomap()`。立体は汎用の `blender()` と、追従の札の図 `labels()`。geomap は P3、Blender は P5（T17）。地球 → 地図 → 立体のつなぎ目は、3者が同じ「中心＋幅 km」を持つことで合わせる。
+
+## 1. ねらい
+- 1本のスクリプトで地球 → 地図 → 立体がつながり、つなぎ目で同じ地点が同じ画素に来る。
+- geomap: 範囲を切った地域の塗り・経路・札・凡例が語りの秒で出入りする（globe の plate は別物で、残す）。
+- blender(): 数時間の描画は鍵つきで1回だけ。3D の点の画面座標の表（track）を出し、札は本体が端数位置に描く（札の直しで描き直さない）。
+
+## 2. 書き方
+```python
+say = narrate("播磨の国を治めた。", backend="voicevox")
+t0 = say.start - 1.0  # 図の頭（Cue）。語へは Cue − Cue（T2。持ち主はどれも say.audio、T26）
+m = geomap(view=(30, 128, 46, 146))
+m.shapes(asset("geo/admin1.geojson"), key="iso_3166_2")
+m.region("JP-28", at=say.at("播磨") - t0, color="accent", legend="領地")
+m.route(pts, at=4, dur=4)
+m.zoom((33.5, 133, 35.5, 136.5), land=11, dur=1.0)
+m.build().tag("map") @ t0
+```
+```python
+# 地球 → 地図: 幅 6000km の枠へ画素で寄せ、同じ視点の geomap を fade で重ねる
+with scene("earth", 3, size=(3300, 3300)) as sc:
+    earth = globe(size=3300, view=P).build().show(3)
+    sc.zoom((earth, earth.figure.frame(6000)), land=2.5, dur=2.0)  # (メンバー, 矩形)
+m = geomap(view=(P, 6000)); m.zoom(E, at=0.9, dur=2.0)
+m.build().show(6) @ (cue("earth.end") - 0.5) <= fade(…)
+```
+```python
+shot = blender(here("region.py"), duration=8, args={"view": E},
+               data=[asset("geo/dem.png"), ground]).show(8)  # ground は札なしの geomap
+lb = labels(shot); lb.label("peak", "山頂 1,377m", at=5)
+lb.build().show(8) @ shot.start
+```
+
+## 3. ふるまいの決まり
+**geomap**
+- 形: `geomap(view, *, size=None, basemap=True)`（size 省略は Project の寸法。色とフォントの引数は globe と同じ。labels も）・`shapes(path, *, key, borders=True)`・`region(name, at=0, *, color, dur=0.5, legend=None)`・`route(pts, at=0, *, dur=1.0, draw="trace", head=None, legend=None)`・`label(coord, text, at=0, *, until=None)`・`legend(corner="br", at=0)`・`zoom(view, at=None, *, land=None, dur=1.0, easing=…)`。
+- 時刻（T1・T2・T19）: 図の頭からの float だけ。的の次が `at`（位置でも可）、`land`・`dur`・`until` は keyword 専用。zoom の `at` と `land` は片方だけでよく（`at` だけ → [at, at+dur]、`land` だけ → [land−dur, land]、両方 → dur = land − at。`dur` を既定以外で書いて食い違えば ValueError）、`validate._require_span` で解く（`sc.zoom` と同じ関数）。
+- 点は `(緯度, 経度)`。視点は `(南, 西, 北, 東)` か `(中心, 幅km)`。幅 km = 画面の幅 px ÷ 地球の半径 px × 6371。
+- 投影: 中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）と中心の正射を、`w = smoothstep(ln(幅/1500) / ln(4000/1500))` で混ぜる（w=0 がメルカトル）。幅は 8000km まで（超えたら ValueError）。
+- 下地: `basemap=True` は同梱の陸（§9）、GeoJSON のパスはその陸、False は無し。shapes は GeoJSON だけ。構築時に視点の合併で切り、縮尺の段（√2 倍ごと）に 0.5px の許容で単純化する。
+- region: `key` の属性で引く（無ければ近い名前つきの ValueError）。同じ名前を後で呼ぶと塗り替え、`color=None` で消す。route: 点の間は大円。trace は道のりに比例して進み、fade は丸ごと出す。矢じりは `head=`。
+- label: 点・引き出し線・板つきの字（refactor M2 が作る `fk.plate`。T20）。置き場所は build のとき、止まっている視点ごとに `fk.place_callouts` で決める。
+- legend は `legend=` を付けた要素から呼んだ順。重なりは下から 下地→塗り→境界→経路→点→札→凡例。
+- zoom は縮尺を変える（線・字は画面で一定。画素で寄るのはカメラ）。動く間、札の字は消える。
+- `figure.xy(coord, t=0)`・`figure.view`（最初の `(中心, 幅km)`）・`figure.view_at(t)`。globe には `figure.frame(幅km, aspect=16/9)` だけ足す: 中心 `figure.center`、幅 `figure.radius × 幅km ÷ 6371` px の矩形（plate は ValueError）。
+
+**blender / labels**
+- `blender(script, *, duration, args=None, data=(), samples=64, seed=0, alpha=False)`。寸法・fps は Project。ドライバが build の後で 解像度・fps・コマ範囲・種・色変換（Standard）を上書きする。
+- script は `build(scene, args, data)` を持つ .py。`data` は ファイル・フォルダ・図の Object（最後のコマを PNG で渡す。`__cache__` の生成物は実在を求めない）。中では `svb.terrain(data[0], view=, image=data[1])`・`svb.camera_top(view, frame=1)`（1コマ目は地図と同じ画）・`svb.track(名前, (緯度, 経度, 標高), occlude=False)`。座標は視点の中心で縮尺を合わせたメルカトル。
+- 出力は `__cache__/artifacts/blender/<鍵>.mp4`（`alpha=True` は VP9 の .webm）と `<鍵>.track.json`。`time(d)` で伸ばすと最後のコマを保持。
+- track: `{"version", "size", "fps", "frames", "points": {名前: {"x": […], "y": […], "vis": […]}}}`（出力 px）。vis は カメラの後ろ・枠の外・（occlude の点は）物の陰で 0。
+- **track の中身はレイヤーに見せない**（Plan では未生成で、`project._verify_plan_structure` が落ちる）。labels は draw の中で読む。点の名前の誤りは生成時の ValueError（dry_run では出ない）。
+- `labels(shot)`・`label(name, text, at=0, *, until=None)`。尺と寸法は shot と同じ。vis=0 は 0.15 秒で薄れる。札の側は、全点が 0.25px/コマ未満の止めごとに選ぶ。**shot と同じレイヤー・寸法・配置で重ねる**（組で動かすなら同じ scene のメンバー）。食い違いは audit の warning `labels-misplaced`（T15。`ref` は labels の ID。timetable の2行の `rect`・`moving` を比べる）。
+
+## 4. 中の作り
+- `fx_geomap.py`（framekit だけに依存）: `_project`・`_clip_hemi`（3D の半空間で切る）・`_simplify`・`_Renderer`（`fk.renderer_draw`）。読み込みと単純化は `fk.memo`。
+- **`fk.place_callouts(points, sprites, obstacles, bounds, *, gap=14)`**（新。標準ライブラリだけ・決定的）: points は画面 px の点、sprites は同じ数の札（寸法だけ読む）、obstacles は避ける矩形と折れ線の列、bounds は収める矩形。点ごとに `{"side", "box", "leader"}` を返す。先の点が優先で、後の札は先の札の箱も避ける。側は 右・右上・上・左上・左・左下・下・右下 の順に試し、（はみ出す 0/1、ほかの点・札に重なる数、obstacles に触れる数、順番）の辞書順の最小（全部 0 で打ち切り）。引き出し線は点から箱の最も近い辺の中点まで。置き方を変えたら `_FRAMEKIT_VER` を上げる。
+- 字: 申告は `text=fk.text_meta(…)`、表示秒は `fk.build(parts=[dict(name=, at=, until=, text=, rect=)])`（T4・T10・T21。parts= は base M2 が入れる。rect は zoom の無い geomap の札だけ）。秒の検証は `fk.sec`・`fk.dur`。
+- `fx_labels.py`。`blender.py`（SCC の外）: `blender()`・`_blender_identity()`・`_read_track()`・`_hit()`。新しい属性 `_track_path` は map M4 が `Object._init_fields` に足す。
+- **`stillseq._finalize_hold_object(…, *, hit=None, extra_cmds=None)`**（T11・T30）: `hit` は引数なしの関数（None は今の判定）。順は今のまま plan → dry_run（`cmd` と `extra_cmds` の「パス → コマンド」を `_pending_compute_cmds` へ。hit は呼ばない）→ `hit()` が真なら生成しない → `generate()`。stills / frames は渡さず不変。`_generated_dims`（T6。属性は scene M1 が置く、T30）は Project の寸法。
+- `cache.py`: `_STILLS_KIND`・`_FRAMES_KIND` を名前つきの定数にし、`_HOLD_ARTIFACT_KINDS` に `"blender"` を足す（`stillseq.py` は組の分解をやめる）。
+- `templates/blender/driver.py`・`svb.py`: 1コマずつ一時名へ描いて `os.replace`、座標を1行ずつ書く。
+- `geofetch.py` と CLI `fetch <種類> --bbox … --out …`: `naturalearth`（.shp と .dbf を標準ライブラリで読む。dbf は新しく書く）・`gsi-dem`・`gsi-photo`。横に `<名前>.source.json`（URL・SHA-256・利用条件・出典）。
+
+## 5. 鍵・dry_run・キャッシュ・版定数
+- blender の鍵: `_BLENDER_VER`（ドライバ・svb を変えたら上げる。内容指紋は入れない）・script と data の `_src_signature`（フォルダは相対名と内容指紋の並び）・`fk.norm(args)`・コマ数・fps・寸法・samples・seed・alpha・Blender の版（X.Y）。生のパス・GPU/CPU の別は入れない。
+- 版は `blender --version` をプロセスに1回だけ調べる（dry_run でも。無ければ none）。X.Y で止めるのは約束の例外（修正版で数時間を捨てない）。CLAUDE.md に書く。
+- dry_run（T14。CLAUDE.md §3 の表に「blender() の動画と track」の名前で1行）: Blender も draw も呼ばず、存在も見ない。cache 側に `track.json → ["<BLENDER>", 鍵]` と `動画 → 符号化の ffmpeg`（入力は `__cache__/work/blender_<鍵>/` の連番）を載せる。尺は `_generated_length`。
+- 命中ガードを置く側: 動画は `_unique_tmp_path` → `_commit_verified`、track は `_atomic_write_text`。命中は「動画が 0 バイトでない ∧ track の形とコマ数が合う」で、両方の mtime を `cache._touch_hit`（T14・T28。base M4 が作る）で更新する。作業フォルダは鍵つきで、描き終えたコマは飛ばして再開する（ロックつき）。
+- labels の鍵: track の `_src_signature`（パス署名。`files=` には渡さない）＋札＋フォント（`_LABELS_VER`）。geomap は `files=` に GeoJSON（`_GEOMAP_VER`）。配置・単純化・投影の混ぜ方は鍵に入らないので、変えたら版を上げる。金型は `tests/golden/geomap/`・`labels/`。
+- 実行ファイルは環境変数 `SCRIPTVEDIT_BLENDER`（表に1行足す）→ PATH。無ければ実レンダは RuntimeError、dry_run は通る。`_SPECS` には載せない。script は任意コード。
+
+## 6. 壊す互換
+無い（全部が追加）。
+
+## 7. テストと受け入れ条件
+- geomap: 幅 6000km の最初のコマで、同じ地点が globe の枠と 2px 以内。trace の先端 ±0.5px。`land=` のコマ以降は同じ絵。順に描いたコマ＝単独のコマ。県境つきの zoom が 1080p で 1 コマ 150ms 以内（目標）。金型。
+- place_callouts（`tests/test_framekit.py`）: 同じ入力で同じ出力。空いた側を選ぶ。全部ふさがれば重なりの最小。bounds に収まる側が先。先の点が優先。
+- `_finalize_hold_object`: 既存のスナップショットとテストが不変。`hit` が偽なら作り直し、dry_run では hit を呼ばない。
+- blender（CI。Blender 無し）: dry_run の形と cold / warm 一致。data の置き場所で鍵が変わらない。エラーケース。代役の Blender（PNG と座標を書く小さな Python）で、cold の実レンダの Plan / Render の一致・中断からの再開・残骸と片方の欠けの作り直し・2回目は起動しない。
+- labels: 手書きの track で点が端数まで合う。vis の薄れ。片方だけ動かすと `labels-misplaced`。金型。
+- 実物（手元。skip の理由に「Blender」。ci.yml の許可リストに足す）: 札の点が track ±1px。cold / warm の dry_run が一致。地図の最後のコマと立体の1コマ目で、平らな3地点が 2px 以内。
+- describe に載り、SCC は 7 のまま。
+
+## 8. 段階
+- **M1（P3。中〜大）** geomap（zoom 以外）・`fk.place_callouts`・`fetch naturalearth`。到達点: 県の塗りが広がり、経路2本と札・凡例が出る地図。
+- **M2（P3。中）** zoom・広い所の正射・`globe.figure.frame`。到達点: 地球 → 地図。
+- **M3（P5。小）** Blender の実測: `-b` の Cycles、world_to_camera_view の向き、2回描いた差、1コマの秒数、色変換、メモリ不足の終わり方、器（h264 4:4:4・FFV1・VP9）。
+- **M4（P5。中）** blender()・track・`_finalize_hold_object(hit=, extra_cmds=)`・ドライバ・svb・代役のテスト・雛形 `region3d`（`scaffold.py`。自作の起伏）。
+- **M5（P5。中）** labels()・`labels-misplaced`。
+- **M6（P5。中）** `fetch gsi-dem / gsi-photo`、地図 → 立体のつなぎ。到達点: 実在の山を回り込み、札が山頂に付く。
+- **M7（P5。中×2）** 建物（`svb.buildings`）: OSM の高さつきの輪郭の押し出し → PLATEAU は変換済みの OBJ。屋根に写真の色（低層だけ）。
+
+## 9. やらないこと・後回し・決めてもらうこと
+- やらない: `.blend` だけを渡す形、sprite の追従、geomap の note（text_image で足りる）、アドオンへの依存、壁の色の推定、CI への Blender 導入、draft での samples の引き下げ。
+- 後回し: CityGML を直に読む、Copernicus・GlobalBuildingAtlas、係争地の線を選ぶ fetch。
+- **決まったこと**（README §8.2）: Natural Earth 1:50m の陸と国境を同梱する（約1〜2MB。M1 で入れる）。立体はスマホ連携の前（P5）。
+- **決めてもらうこと**: Blender の導入と版（推奨: 導入時点の最新の LTS。M3 の前に利用者が入れる）。
+
+## 10. 採らなかった案と理由（短く）
+- 札を labels に寄せる: geomap の札は zoom の間に消え経路を避けるので図の中に置く。
+- blender を GC の対象外に・`cache._artifact_action`: mtime の更新と `hit=` で足る。
+
+## 11. 他の領域との取り決め（裁定の番号を引く）と、未解決
+- 裁定の番号は本文の該当の所に書いた（番号は README §5 の T1〜T30）。ほかに T12（`sc.look`・`sc.box`・`sc.pin` は書かない）・T13（refactor M2 の後）。
+- 決まったこと（もと未解決）
+  - follow と track（T29）: `sc.follow(member, fn, …)` の fn は「t → メンバーの px」。Blender の track は Plan で未生成なので follow は受けない（立体の中の追従は Blender のカメラで作る。§3 の「track をレイヤーに見せない」と矛盾しない）。chart の先端は `figure.head(t)`。
+  - `fk.plate` は refactor M2（T20）、mtime の更新は base M4 の `cache._touch_hit`（T28）。
+  - `_finalize_hold_object` の `extra_cmds=` は T11 に足された（T30）。
+- **未解決**: 無し（§9 の「決めてもらうこと」は別）。

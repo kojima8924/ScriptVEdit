@@ -62,6 +62,9 @@ plugin / project_method / transform。
   `objects`(19) / `object_methods`(9) / `project_methods`(15) / `expr`(102) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
+組み立て役を返すファクトリ（annotate / chart / flow_graph / flow_tree / glint / globe /
+slots / timeline）の項には `methods`（組み立て役の公開メソッドの名前・シグネチャ・要約。
+`box` / `spin` など、build() までに呼ぶもの）が付く。
 各 Effect エントリには `bakeable` フィールドがあり、キャッシュに焼けるかが分かる。
 Effect / Transform / AudioEffect の `respects_fast_hint` は、その op が `~` の
 軽い代替処理を実装しているかを示す。**現時点で true の op は1つも無い**
@@ -83,16 +86,52 @@ describe の中身を足すときは、**手書きの補助テーブルは `mani
 
 ```bash
 pip install -e .[all]      # コアは標準ライブラリのみ。extras: morph/figures/web/beat/tts/tools
-pytest tests/              # 全テスト（約3分）
+pytest tests/              # 全テスト（約5分）
 pytest tests/test_real_render.py --realrender  # 実レンダ回帰（選抜。CIと同じ）
 pytest tests/test_fx_slots.py -k golden --golden-update  # 図の金型の作り直し（§5「図解アニメ」）
+pytest tests/test_parallel_cmds.py         # 並列レンダのコマンドの控え（tests/snapshots/parallel/）
+pytest tests/test_api_surface.py           # 公開 API の表面の控え（tests/snapshots/api_surface.txt）
+pytest tests/test_framekit.py tests/test_fx_*.py --figure-hash=<リポジトリの外>/before.json  # 図の画素の控え（下記）
 python tests/render_all.py # 実レンダリング全件（重い。出力は tests/output/）
 python scripts/check_unused_imports.py   # 未使用importの検出（CIでも実行）
-python scripts/check_import_cycles.py    # 循環import（SCC）の規模チェック
+python scripts/check_import_cycles.py    # 循環import（SCC）の規模と葉のモジュールのチェック
 ```
 
 未使用 import は CI で失敗にする。存在確認のためだけの import は `# noqa` を
 付けて意図を示す（`__init__.py` の再エクスポートは対象外）。
+
+出力を変えない整理（リファクタリング）の物差しは3つある。どれも作り直しは差分を目で見てから:
+
+- **並列レンダのコマンドの控え**（`tests/test_parallel_cmds.py`）。dry_run は parallel を
+  見ないので、並列レンダのチャンクと音声レグのコマンドはスナップショットに出ない。
+  spec 3つ（test138 動画と字・test11 焼く Effect・test17 音声）を dry_run した後の
+  Project から、チャンク2つ（`[0, n//2)` と `[n//2, n)`。n は `_output_frame_count`）と
+  音声レグのコマンドを組んで `tests/snapshots/parallel/<名前>.json` と比べる
+  （正規化は test_snapshot.py と同じ。同じ spec を2回組んで同じこと＝決定性も見る）。
+  cold / warm は `test_parallel_cmds_cold_warm` が見る: 作業ディレクトリを tmp_path へ移し
+  （`__cache__` は cwd 相対）、空の `__cache__` で組んだコマンドと、dry_run の cache 側の
+  コマンド（チェックポイント）を実際に走らせた後に組んだコマンドが、どちらも同じ控えに通ること
+  （実レンダの並列レンダは warm の状態でチャンクを組む。リポジトリの `__cache__` には触らない）。
+  作り直しは `pytest tests/test_parallel_cmds.py --snapshot-update`。
+- **公開 API の表面**（`tests/test_api_surface.py`）。describe の全項（plugins を除く）と、
+  組み立て役のメソッド（`annotate.box` など）・クラスの項のメソッド（`Group.time`・
+  `Pause.until` など）を「kind・名前・シグネチャ」の1行ずつ、名前順に
+  `tests/snapshots/api_surface.txt` と比べる。`**kwargs` で受ける引数（シグネチャに出ず、
+  `manifest_data.py` の補助テーブルにだけあるもの。`morph_to.delay`・`Project.configure.width`
+  など）も kind `kwarg`・「引数名=既定値」の行で入る。引数の名前・並び・既定値を変えると
+  差分に出る（利用側の直しが要る変更は `CHANGES.md` の表にも足す。`**kwargs` の引数を
+  改名したら補助テーブルも直す）。クラスのメソッドのうち、組み込みの例外から継ぐもの
+  （Python の版で変わる）・ほかの項と同じ名前のもの（`Object.time` は object_methods の項）・
+  項のある基底から継いだもの（`Const.smooth` は `Expr.smooth`）は入れない。
+  作り直しは `pytest tests/test_api_surface.py --snapshot-update`。
+- **図の画素の控え**（`--figure-hash=<path>`。`tests/conftest.py`）。指定したときだけ
+  `framekit.draw_frame` を包み、テスト（nodeid）ごとに描いた全コマの sha256 を呼んだ順に
+  集めて JSON へ書く。金型は閾値つきで、フォントの違う環境では skip するので、図に触れる
+  段では同じ PC で前後の JSON を比べる（段を入れた後の `--figure-hash=<リポジトリの外>/after.json`
+  の結果と、ファイルごと一致すること）。JSON はリポジトリの外へ書く（中のパスと `.json`
+  以外は使い方の誤りとして止める）。テストの失敗・収集の失敗・記録が0件のときは JSON を
+  書かず（同じパスの古い JSON は消す）、終了コードを0以外にする。`tests/test_fx_*.py` の
+  展開はシェル任せなので、展開しない PowerShell・cmd では Git Bash などで走らせる。
 
 ### import の書き方（循環 import と「末尾 import」）
 
@@ -114,6 +153,9 @@ SCC(7) = cache / ffmpeg / filters.video / objects / plugins / text / timeline
 
 `python scripts/check_import_cycles.py` が Tarjan で SCC を測り、
 既定の上限（7）を超えたら失敗する。**モジュールを足して循環が育ったらここで落ちる。**
+同じスクリプトが葉のモジュール（`_LEAF_MODULES`: `context` / `warn` / `regex_vm`）を検査し、
+scriptvedit 内の import（パッケージ本体・相対 import・関数の中の import を含む）が
+1つでも増えたら失敗する。
 新しい循環を作りそうになったら、まず「共有している状態や定数を葉モジュール
 （`context.py` / `state.py`）へ出せないか」を検討すること。
 
@@ -1251,7 +1293,11 @@ overlay の中央配置は `(W-pad_size[0])/2` で計算される
 
 並列レンダの適用条件は「`kind == "h264"` かつ 非 alpha かつ 部分レンダなし かつ
 フレーム数が十分」（`parallel.py`）。**`dry_run` では `parallel` は完全に無視される**ので、
-並列レンダのコマンドはスナップショットで守られていない。
+並列レンダのコマンドはスナップショット（`tests/test_snapshot.py`）には出ない。代わりに
+**並列レンダのコマンドの控え**（`tests/test_parallel_cmds.py`。§3）が、dry_run した後の
+Project から組んだチャンク2つと音声レグのコマンドを `tests/snapshots/parallel/*.json` と
+突き合わせて守る（空の `__cache__` と生成物を作った後の両方で。合成のループ・overlay の
+組み立てに手を入れるときは、スナップショットとこの控えの両方がバイト一致のまま通ること）。
 
 ### 信頼境界（どこからが信頼できない入力か）
 
@@ -1320,8 +1366,12 @@ drawtext / subtitles のパス・文字列エスケープ（filtergraph イン�
    画素・決定性・鍵・エラーケース・金型）に置く。
 4. **マニフェストへの掲載は自動。** 網羅性テストが載せ忘れを検出するので、
    `manifest.py` を手で書き足す必要は基本的にない。
-   手書きが要るのは `**kwargs` 経由の引数・単位・choices・notes・constraints だけで、
+   手書きが要るのは `**kwargs` 経由の引数・単位・choices・notes・constraints と、
+   組み立て役を返すファクトリの登録（`_BUILDER_CLASSES`: factory 名 →「モジュール.クラス名」。
+   登録したクラスの公開メソッドが factory の項の `methods` に載る。公開の `build()` を持つ
+   クラスの登録漏れは `tests/test_api_surface.py` が落とす）だけで、
    それらの置き場は **`manifest_data.py`**（`manifest.py` ではない）。
+   引数の名前・並びを変えたら `tests/snapshots/api_surface.txt` を作り直す（§3）。
 
 ## 7. コーディング規約
 
@@ -1333,6 +1383,31 @@ drawtext / subtitles のパス・文字列エスケープ（filtergraph イン�
 - **Expr は比較演算子・`%`・`//`・ビット演算を持たない。**
   `lt` / `gt` / `lte` / `gte` / `eq_` / `neq` / `mod` / `and_` / `or_` / `not_` / `if_` を使う
   （`u < 0.5` は TypeError。エラーメッセージが代替 API を案内する）。
+- **名前の決まり**（新しく作る口と改名はこれに従う。describe の constraints
+  `time_arg_names` / `zoom_land` / `rect_xyxy` と同じ内容。topic「命名」の制約は全体の
+  describe と `--kind` に載り、1つの項を引く `--name` には付けない）:
+  - 部品の中の秒: `at`＝出来事の始まり、`dur`＝出来事1つの長さ、`land`＝動きの終わり
+    （`at` の代わりに書く。at = land − dur）、`until`＝出ている物・続く状態が終わる秒、
+    `duration`＝Object・図の全体の尺。`t` は「t 秒の値を返す関数」の引数だけ
+    （`figure.rect(r, t)`）。
+  - 寄り・流しの着地は `land=`（カメラの `sc.zoom`・annotate の `zoom`・地図の `zoom` で共通。
+    `chart.zoom` は `at` だけで `land` を持たない）。`at` と `land` は片方でよい:
+    `at` だけ → [at, at+dur]、`land` だけ → [land−dur, land]、両方 → dur = land − at
+    （`dur` を既定以外で書いて食い違えば ValueError。land − dur が負でも ValueError）。
+    規則は `validate._require_span(fn, at, land, dur, default_dur)` → (at, dur) の1か所に置く
+    （refactor M2 で作る。両方 None は受けず、省いたときの扱いは呼ぶ側が決める）。
+    寄りに `until=` は使わず、`early=`・`end=` という名前は作らない。
+  - タイムラインの時刻は `start` / `end`（`render(start=, end=)` など）。
+  - 図の中の `at` は秒の float だけを受ける（アンカー名などの後で解ける時刻は受けない）。
+  - 新しく作る口は、的・対象の次の引数が `at`（位置でも渡せる）で、`land`・`dur`・`until` は
+    keyword 専用。既存の図の引数の並びは動かさず、既存の図に足すメソッドもその図の並びに従う
+    （slots・flow・`globe.turn` は時刻が先頭なので、slots に足すメソッドも `at` が先頭。
+    annotate は2番目）。
+  - 矩形の組は `(x0, y0, x1, y1)`。名前つきの `x / y / w / h`（`crop()`・`pad()`）はそのまま
+    （`ken_burns` の `(x, y, w, h)` だけが例外。ken_burns は場面のカメラへ置き換えて消す）。
+  - 既存の図の `t`・`globe.spin(t0, t1)`・終端 Effect の `delay` / `duration`・
+    `freeze_frame(at, duration)` の `duration` は、まだ古い名前（refactor M2 で改名し、
+    `CHANGES.md` に行を足す）。
 
 ## 8. やってはいけないこと
 

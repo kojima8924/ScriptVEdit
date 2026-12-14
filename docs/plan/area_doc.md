@@ -1,0 +1,122 @@
+# 領域の方針: 資料の照らしと札（annotate の拡張）
+全体の方針は README.md、領域をまたぐ決まりは README.md の §5（裁定 T1〜T30）が正。
+
+結論: annotate は「平らな紙を照らす・隠す・札を添える」までを持つ。メソッドは 4 → 5（`dim` を `focus` に改名して広げ、`label` を足す）。傾きは場面のカメラが持つ（T9。決定済み）。判の部品・字の検出・控えファイルは作らない。
+
+## 1. ねらい
+- 新しさ: 画像の画素座標（か名前）で指した矩形に、囲み・下線・照らし（縁のぼかし・楕円・帯・ピント）・札が付き、寄っても付いてくる。
+- 利用者に起きること: 「行だけ残して暗く」「光の帯」「ピント送り」「引用の上に札」「氏名を隠す」が annotate 1個で書ける。
+- 傾いた紙面（原文に線 → 傾けて訳）は、平らな annotate をカメラが傾けて見る。
+
+## 2. 書き方
+```python
+t0 = say.start - 1.0  # 図の 0 秒（Cue）
+R = {"quote": (212, 380, 1180, 470), "name": (40, 90, 300, 150)}
+a = annotate("shots/doc.png", rects=R, hide=["name"])  # 氏名を隠す
+a.focus("quote", at=1.0, shape="band", feather=40)  # 行の帯の外を暗く
+a.underline([L1, L2], at=say.at("語") - t0)  # 2行を順に。Cue − Cue = 秒
+a.label("quote", "2019年の声明", at=1.2)
+a.zoom("quote", land=say.at("声明") - t0 - 0.7, dur=2.5)  # 語の 0.7 秒前に着地
+doc = a.build() @ t0
+```
+```python
+a.focus("body", at=0, dur=0, dim=0, blur=10, shape="band", feather=260)
+a.focus("title", at=0.5, dur=2, dim=0, blur=10, shape="band", feather=260)  # ピント送り
+a.label(None, "AI生成", look="stripe", inside=True, align="end")  # None = 見えている範囲
+```
+```python
+with scene("原文", 10) as sc:  # 傾きはカメラ（scene M6 の後）
+    doc = a.build().show(10)
+    mv = sc.zoom((doc, doc.figure.rect("quote", 0)), land=say.at("原文") - 0.5, dur=2, tilt=(24, 0))
+    tr = text_image("訳: …", size=44).show(4) @ mv.end
+    sc.screen(tr, on=(doc, (700, 480)))  # 立った札
+```
+
+## 3. ふるまいの決まり
+- **時刻**（T1・T2）: 図の先頭からの秒で float だけ（`t` → `at` は refactor M2 で済み）。`dur=0` はカット: `at` 以降の最初のコマから終わった状態（5つのメソッドに共通）。
+- **zoom(rect, at=None, \*, land=None, dur=1.0, easing="ease_in_out_cubic")**: `land` は寄り終える秒。`land` だけなら at = land − dur（負は ValueError）。`at` と `land` の両方なら dur = land − at（負、または dur を 1.0 以外にして食い違えば ValueError）。どちらも無ければ at=0。`land` は zoom だけ。
+- **矩形**: 4つ組か `rects=` の辞書の名前。知らない名前は近い名前つきの ValueError。underline は矩形の並びも受け、1行ずつの下線へ展開する（行 i は dur × 幅 i ÷ 幅の合計の秒で、前の行の終わりに始まる）。`figure.rect(名前か矩形, t)` と `figure.rects`（名前 → 元の画像の px）を出す。
+- **focus(rect, at=0, \*, dim=0.6, blur=0, shape="rect", feather=0, pad=8, dur=0.3)**
+  - 形は2つの数で持つ。ρ = 角を楕円の弧（半径 ρ·w/2, ρ·h/2）で丸める率、e = 左右の端を見えている範囲の外まで延ばす率。rect = (0, 0)、ellipse = (1, 0)、band = (0, 1)。
+  - focus から focus へは全部の値（矩形・pad・ρ・e・feather・dim・blur）を補間する。`focus(None)` は効き目だけ戻す。区間の重なりは ValueError。
+  - 重み w（穴の中 0、外 1）: 縁から外への距離 d で、feather > 0 は smoothstep(d / feather)、0 は画素の被覆率。d は辺では正確、角では放射方向の近似。
+  - 合成: blur > 0 ならぼかした絵（σ×1/3・2/3・1 の3段）を w で混ぜ、黒を dim·w で重ねる。穴の中は変えない。`dim=0` かつ `blur=0` は ValueError。
+  - feather・blur・pad は図のキャンバスの px（図の中の寄りで変わらない）。
+- **hide**（`annotate(hide=[矩形か名前, …])`）: 元の画像の px で 14px の升目の平均 → σ 14/3 のぼかし。時刻は無く、寄っても外れない。画像の外は ValueError。
+- **label(rect, text, at=0, \*, side="top", align="start", inside=False, look="plate", size=36, gap=8, dur=0.25, until=None, \*\*fmt)**
+  - 大きさは一定で、位置だけ矩形を追う（図の中の寄りの間も消さない）。`rect=None` は見えている範囲。focus は掛からない。
+  - side は top / bottom / left / right、align は辺に沿って start / center / end。矩形の縁から外へ（`inside=True` は内へ）gap px。
+  - `look`: plate は `fk.plate`（T11・T20）。stripe は板の外へ 0.35×size 張り出した黄 `#f2c200` と黒の 45° の縞（`fk.hatch`。線 0.3×size・間隔 0.6×size）。fmt は `fk.label` の書式。
+  - 置く側は build で1回決める: 出ている間の全コマでキャンバスに収まる最初の候補（指定の側の外 → 同じ側の内 → 反対の側の外）。無ければ警告して内へ寄せる。札どうしの重なりも警告。
+  - 出方は box と同じ。矩形が見えている範囲に掛からないコマは描かない。切り出しが止まっているコマは整数の位置。
+  - 申告（T4・T10）: `fk.text_meta` と、札ごとの `parts`（name は積んだ順の `label1`…、`at` は現れ終わる秒、`until`、`text`、`size`、`spoken=False`。`rect` は出ている間に切り出しが動かない札だけキャンバスの px、動く札は None）。
+- **描く順**: 画像（hide 済み）→ focus（ぼかし → 暗く）→ 画像の枠 → box・underline → label。
+- **カメラの下で**（T9・T12）: 図の中の札は紙と一緒に拡大され、傾く。立ったままの札は別の Object を `sc.screen(obj, on=(doc, 点))` で、動きの着地の後に出す。的は `(doc, doc.figure.rect(名前, t))`。カメラで寄る資料は `annotate(size=)` を大きく作る。
+- **寄りの重さ**: 図の中の寄りは、動く間の .mov が1コマ約 1.4〜2.0MB（実測）。図の zoom は数秒まで、長い流しはカメラ、と README に書く。
+
+## 4. 中の作り
+前提: refactor M2（`at`・`fk.sec`・`fk.dur`・`fk.renderer_draw`・`fk.plate`）、base M1（Cue）・M2（part と `fk.build(parts=)`。T21）、`validate._require_span`（T19）。
+- `framekit.py`
+  - `plate` は refactor M2 が作った物を使う（T20: `fk.plate(fn, content, *, fill=None, width=None, **fmt)` → Sprite。既定の板は `_PLATE`、太さの既定なし）。この領域では作らない。
+  - `blur(src, sigma)`（M3）: 事前乗算のまま。端は複製。
+- `fx_annotate.py`
+  - `annotate()` に `rects=`・`hide=`。`Annotate._resolve_rect` が名前と並びを解いて `_rect` へ渡す。
+  - 長さは `fk.dur(…, zero=True)`。`_progress(t, t0, dur)`（dur=0 は t ≥ t0 で 1）で `_crop_at`・`_dim_at`・`_mark_state` の割り算を置き換える。dur > 0 の分岐（`t <= 開始` は前の状態）と式は今のまま、dur=0 だけ `t < 開始` で分ける（今は ZeroDivisionError）。
+  - `zoom` の `land` は `validate._require_span(fn, at, land, dur, 1.0)` → (at, dur) で始まりへ解いてから今の検証へ（T19）。
+  - `dim` → `focus`。`_dim_at` は (矩形, pad, dim, ρ, e, feather, blur) を返す。
+  - `label`: Sprite は呼んだ時点で作り、spec と別に持って `fk.build(fonts=)` へ渡す。鍵の dict には Sprite を入れず（`fk.norm` が TypeError）、札ごとに `Sprite.sig` と置き方（矩形・時刻・side・align・inside・look・gap）を入れる。`_label_side`（build のとき）と `_label_pos(spec, lab, t)` は標準ライブラリだけで書き、描画と申告が共用する。
+  - `_Renderer.__init__` が hide を取り込みの最初（縮める前）に、どの矩形も元の画像から作って貼る（順に依らない）。
+  - `_Renderer._dim` → `_focus_layer`。ρ = e = feather = blur = 0 は今の被覆率の外積のまま（同じ画素）。
+  - ぼかしは `_base` と別の層: 見えている範囲の外 3σ まで画像を写す → `fk.blur` → 見えている範囲で切る → 枠（紙の端が余白へにじまず、枠線がぼけない）。`fk.layer_cache` に (crop, σ) で持つ。
+  - `frame(t)` の署名に focus の全部と札の位置・不透明度を、`_end_time` に札の終わりを足す。
+- 選択肢は `validate._require_choice`、警告は `warn._warn`。SCC は増えない。
+- 文書: docstring、README・CLAUDE.md §5 の annotate の節、`manifest_data.py`、`CHANGES.md`。
+
+## 5. 鍵・dry_run・キャッシュ・版定数
+- **版は上げない**（`_ANNOTATE_VER`・`_FRAMEKIT_VER`）。旧来の入力は画素も params も同じ。鍵の中の名前は据え置き（`dims`・`amount`・`"t"`）、新しいキー（`hide`・`labels`・focus の ρ / e / feather / blur）は既定と違うときだけ入れる。
+- 入れた後で、描き方や鍵に入らない決め方（札の側・ぼかしの段・距離の近似・縞の寸法）を変えたら `_ANNOTATE_VER`、板の既定なら `_FRAMEKIT_VER` を上げる。
+- 同一出力なら同一鍵: 名前は解いた数値、shape は (ρ, e)、`land` は解いた始まり、underline の並びは展開した印、hide は並べ替え。札の決まった側と part は入れない。
+- dry_run は draw を呼ばず、cold / warm で同じ。
+- 金型に focus（楕円・帯・blur）・hide・label（plate・stripe）を足す。スナップショットに札つきの1件（番号は実装時。`_FIGURE_FONT_DEPENDENT_TESTS`）。skip の理由に「フォント」。
+
+## 6. 壊す互換
+- `a.dim(r, amount=x)` → `a.focus(r, dim=x)`（M2。`CHANGES.md` に足す）。`t=` → `at=` は refactor M2（P0）。
+- 利用側に annotate の呼び出しは無い。自前の部品の載せ替え（静止画 = `dur=0` で積む、隠す = `hide=`、出典 = `label(None, …)`）は利用側の作業。
+
+## 7. テストと受け入れ条件
+テストは `tests/test_fx_annotate.py`（エラーは `test_range_errors`）。
+- 既存の金型4枚と annotate のテストが、版も金型も変えずに通る（直すのは dim → focus だけ）。chart の金型も通る（`fk.plate`）。
+- dur=0: at のコマが終わった状態で、1つ前は前の状態（5つのメソッド）。
+- zoom: `land=3, dur=1` と `at=2, dur=1` が同じ鍵。land のコマ以降は同じ絵で直前は違う。land < dur・食い違う3つ組は ValueError。
+- focus: ①どの形でも穴の中の画素が focus なしと一致（移りの途中も）②rect と band で、d = feather/2 の暗さが dim/2 ± 2/255、d ≥ feather で dim ③ellipse の縁が真の楕円から 1px 以内で、外へ単調 ④blur つきで余白の α が 0 のまま、枠線が blur なしと一致。
+- hide: 矩形の外は不変。中の 1px の市松が消える。寄っても同じ範囲が隠れる。
+- label: 全コマでキャンバス内。zoom の間 `figure.rect` からの相対位置が一定。`obj._text_image` と `obj._parts` に字が届く（止まった札は rect つき、動く札は None）。
+- 順に描いたコマと単独で描いたコマが画素まで一致（ぼかし・札を含む）。
+- 鍵: 名前と数値・積む順・既定値の明示・underline の並びと1行ずつ、で同じ。字を変えると変わる。cold / warm の dry_run が一致。
+- エラー: 知らない名前・区間の重なり・dim=0 かつ blur=0・空の字・画像の外の hide・知らない選択肢。
+- 重さ: 1600×900 で、ぼかしつきの寄りのコマが中央値 400ms 以下（手元で測る）。
+- `api_surface.txt` の差分が dim → focus・label・`land`・`rects`・`hide` だけ。
+- M4: 名前つき矩形を的にしたカメラの寄りの着地で、矩形の中心が画面の中心 ±1px。見本のコマを目で見る。
+
+## 8. 段階（README §4 の P2・P3）
+- **M1（中。P2）** label（refactor M2 の `fk.plate`）・`parts` の申告・`land`・`dur=0`・名前つき矩形・underline の並び。到達点: 引用に札が出て、語の 0.7 秒前に寄り終える資料。
+- **M2（中。P2）** focus（改名・shape・feather）と hide。M1 と独立。到達点: 行だけ残して暗く、楕円、光の帯、氏名を隠す。
+- **M3（中。P2）** `fk.blur` と focus の blur。M2 の後。到達点: 平らな紙のピント送り。
+- **M4（小。P3。見本と文書だけ）** scene M3・M6（傾き）と小さな図 M2（`framed_text`）の後。見本: 原文に線 → 傾けて訳、斜めの紙面でピント送り、長い流し、判（`framed_text` ＋ `rotate`）。
+
+## 9. やらないこと・後回し・ユーザに決めてもらうこと
+- **決定済み**: 傾きはカメラが持つ（T9）。判は専用の部品を作らず、M4 の見本で足りなければ考え直す。DOM から矩形を取る道具は今は本体に入れない（README §8.1）。
+- **やらない**: annotate の tilt、`stamp`、字の検出、`perspective_warp` への時間の式、札の衝突回避・引き出し線・矢印、資料を明るくする光、図が Cue を直に受ける口、focus・label の `land`。
+- **後回し**: 控えファイル（作るなら画像の内容指紋を控えに入れる）。名前つき矩形の自動の part 化。図の中の寄りの区間を点検へ渡す口。
+- **決めてもらうこと**: 無い。
+
+## 10. 採らなかった案と理由（短く）
+- 札の字と書式を鍵の dict に入れる: 既定値の明示で鍵が割れる。`Sprite.sig` で持つ。
+- underline の並びを通しで減速: 描画に手が入る。展開なら描画は今のまま。
+
+## 11. 他の領域との取り決め（裁定の番号を引く）と、未解決
+- **T1・T2・T19**: zoom の着地は `land=`。図は float だけ。区間の規則は `validate._require_span`。**T4・T10・T21**: 札は `fk.text_meta` と `fk.build(parts=)`（base M2）で申告。
+- **T9・T12**: 傾き・長い流し・立った札はカメラ。的は `(メンバー, 矩形)`。**T11・T20**: `fk.plate`（refactor M2 が作る）・`fk.blur`・`fk.dur(zero=True)`。板の見た目は地図・labels・物差し・chart と共用。
+- **T30**: 動く間の札は図ごとの決まり（annotate は消さずに追う、地図は字を消す）。
+- **T4**: 図の中の寄りで動く札の part は `rect=None`（時刻だけ）でよい。判に使う `framed_text` の `draw=0`・`fade=0` と色つきの線・字は area_smallfigs.md §3 にある。
+- 未解決: 無し。

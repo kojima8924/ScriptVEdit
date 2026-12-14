@@ -2,6 +2,7 @@
 
 import re
 import builtins as _builtins
+import importlib as _importlib
 import inspect as _inspect
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
@@ -10,6 +11,7 @@ from scriptvedit.cache import _LAYER_CACHE_QUALITY, _respects_fast_hint
 from scriptvedit.expr import Expr
 from scriptvedit.manifest_data import (
     MANIFEST_VERSION,
+    _BUILDER_CLASSES,
     _MANIFEST_CATEGORIES,
     _MANIFEST_COLOR_PARAMS,
     _MANIFEST_CONSTANTS,
@@ -24,6 +26,7 @@ from scriptvedit.manifest_data import (
     _MANIFEST_KIND_SECTIONS,
     _MANIFEST_MD_CHOICES_MAX,
     _MANIFEST_META_NAMES,
+    _MANIFEST_NAME_FILTER_OMIT_TOPICS,
     _MANIFEST_NAME_PARTIAL_MIN,
     _MANIFEST_NOTES,
     _MANIFEST_PARAM_ENUM_KEY,
@@ -301,9 +304,39 @@ def _manifest_expr_group(name):
     return None
 
 
+def _manifest_builder_class(fn_name):
+    """組み立て役のクラスを _BUILDER_CLASSES の「モジュール.クラス名」から引く"""
+    module, _, cls_name = _BUILDER_CLASSES[fn_name].rpartition(".")
+    return getattr(_importlib.import_module(module), cls_name)
+
+
+def _manifest_builder_methods(fn_name):
+    """組み立て役のクラスの公開メソッド（_ で始まらないもの）を名前順に並べる。
+
+    各メソッドは name・signature（クラスの項の methods と同じ形。self を含む）・
+    summary（docstring の1行目。無ければ空文字）。
+    """
+    methods = []
+    for mname, m in _inspect.getmembers(_manifest_builder_class(fn_name),
+                                        predicate=_inspect.isroutine):
+        if mname.startswith("_"):
+            continue
+        doc = (_inspect.getdoc(m) or "").strip()
+        methods.append({
+            "name": mname,
+            "signature": _manifest_signature(mname, m),
+            "summary": doc.split("\n")[0].strip() if doc else "",
+        })
+    methods.sort(key=lambda d: d["name"])
+    return methods
+
+
 def _manifest_entry(name, fn, kind, *, category=None, bakeable=None,
-                    effect_names=None):
-    """1エントリ（プラグインの params スキーマと同じ形式）を組み立てる"""
+                    effect_names=None, methods=None):
+    """1エントリ（プラグインの params スキーマと同じ形式）を組み立てる
+
+    methods: 組み立て役を返すファクトリ（_BUILDER_CLASSES）の、組み立て役のメソッド一覧
+    """
     entry = {
         "name": name,
         "kind": kind,
@@ -315,6 +348,8 @@ def _manifest_entry(name, fn, kind, *, category=None, bakeable=None,
     details = _manifest_details(name, fn) or _MANIFEST_DETAILS.get(name, "")
     if details:
         entry["details"] = details
+    if methods is not None:
+        entry["methods"] = methods
     if bakeable is not None:
         entry["bakeable"] = bakeable
     if effect_names:
@@ -444,7 +479,11 @@ def describe(kind=None, name=None):
         elif group is not None:
             exprs.append(_manifest_entry(pname, obj, "expr", category=group))
         else:
-            factories.append(_manifest_entry(pname, obj, "factory"))
+            # 組み立て役を返すファクトリは、組み立て役のメソッド（box・spin など）も載せる
+            factories.append(_manifest_entry(
+                pname, obj, "factory",
+                methods=(_manifest_builder_methods(pname)
+                         if pname in _BUILDER_CLASSES else None)))
 
     # __all__ にある非callableの公開定数（pause / PI / E / P）。
     # callable 判定のループから漏れて、全 example が使うのに未収載だった。
@@ -635,10 +674,12 @@ def _manifest_filter_name(manifest, name):
     out = {k: v for k, v in manifest.items()
            if k not in _MANIFEST_ENTRY_SECTIONS and k != "usage"}
 
-    # 該当エントリに紐づく制約だけ残す（AI が地雷を踏まないように）
+    # 該当エントリに紐づく制約だけ残す（AI が地雷を踏まないように）。
+    # applies_to が空の制約は全体に効くので残す。ただし名前の決まりなどの topic
+    # （_MANIFEST_NAME_FILTER_OMIT_TOPICS）は付けない（全体の describe と --kind には載る）
     def _applies(c):
         if not c["applies_to"]:
-            return True
+            return c["topic"] not in _MANIFEST_NAME_FILTER_OMIT_TOPICS
         return any(a in matched_names or a.split(".")[-1] in
                    {n.split(".")[-1] for n in matched_names}
                    for a in c["applies_to"])

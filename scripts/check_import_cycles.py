@@ -1,9 +1,12 @@
-"""scriptvedit パッケージ内 import の強連結成分（SCC）を測る。
+"""scriptvedit パッケージ内 import の強連結成分（SCC）と、葉のモジュールを検査する。
 
-`from scriptvedit.X import ...` / `import scriptvedit.X` を AST で拾い、
-モジュール間の有向グラフに対して Tarjan の SCC 分解を行う。
+`from scriptvedit.X import ...` / `import scriptvedit.X` / 相対 import を AST で拾い
+（関数の中の import も数える）、モジュール間の有向グラフに対して Tarjan の SCC 分解を行う。
 サイズ2以上の SCC は循環 import であり、末尾 import という不文律で
 回避されている箇所である。CI で規模の再増加を検出する用途。
+
+あわせて、scriptvedit 内のモジュールを1つも import してはならない葉（_LEAF_MODULES:
+context・warn・regex_vm）を検査し、import が1つでも増えたら失敗にする。
 """
 
 from __future__ import annotations
@@ -18,10 +21,17 @@ _PKG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 # これを超える SCC があれば失敗にする（現状の実測値に合わせて調整する）
 _MAX_SCC_SIZE = 7
 
+# scriptvedit 内のモジュールを1つも import しない葉（CLAUDE.md §3「import の書き方」）。
+# context（現在の Project）・warn（警告）は循環を断つために状態を出した先、regex_vm は
+# 正規表現の照合だけを持つ標準ライブラリだけのモジュール。依存を足すと葉へ出した意味が
+# 消えるので、パッケージ本体（import scriptvedit / from scriptvedit import x）も含めて
+# import が1つでも増えたら失敗にする
+_LEAF_MODULES = ("scriptvedit.context", "scriptvedit.warn", "scriptvedit.regex_vm")
 
-def _module_name(path: str) -> str:
+
+def _module_name(path: str, pkg_dir: str = _PKG_DIR) -> str:
     """ファイルパスを 'scriptvedit.filters.video' 形式へ。"""
-    rel = os.path.relpath(path, _PKG_DIR).replace(os.sep, ".")
+    rel = os.path.relpath(path, pkg_dir).replace(os.sep, ".")
     if rel.endswith(".py"):
         rel = rel[:-3]
     if rel.endswith(".__init__"):
@@ -31,15 +41,15 @@ def _module_name(path: str) -> str:
     return "scriptvedit." + rel
 
 
-def _collect_modules() -> dict[str, str]:
+def _collect_modules(pkg_dir: str = _PKG_DIR) -> dict[str, str]:
     """モジュール名 -> ファイルパス。"""
     mods: dict[str, str] = {}
-    for root, dirs, files in os.walk(_PKG_DIR):
+    for root, dirs, files in os.walk(pkg_dir):
         dirs[:] = [d for d in dirs if d != "__pycache__"]
         for fn in files:
             if fn.endswith(".py"):
                 p = os.path.join(root, fn)
-                mods[_module_name(p)] = p
+                mods[_module_name(p, pkg_dir)] = p
     return mods
 
 
@@ -48,7 +58,10 @@ def _edges(mod: str, path: str, known: set[str]) -> set[str]:
     with open(path, "r", encoding="utf-8") as f:
         tree = ast.parse(f.read(), filename=path)
     out: set[str] = set()
+    # 相対 import の起点のパッケージ（__init__.py はそのもの、ほかのモジュールは1つ上）
     pkg_parts = mod.split(".")
+    if os.path.basename(path) != "__init__.py":
+        pkg_parts = pkg_parts[:-1]
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -56,7 +69,8 @@ def _edges(mod: str, path: str, known: set[str]) -> set[str]:
                     out.add(a.name)
         elif isinstance(node, ast.ImportFrom):
             if node.level:
-                # 相対 import を絶対名へ
+                # 相対 import を絶対名へ（from . import x は起点のパッケージ、
+                # from .. import x はその1つ上）
                 base = pkg_parts[: len(pkg_parts) - node.level + 1]
                 target = ".".join(base + ([node.module] if node.module else []))
             else:
@@ -122,6 +136,26 @@ def _tarjan(graph: dict[str, set[str]]) -> list[list[str]]:
     return result
 
 
+def leaf_violations(pkg_dir: str = _PKG_DIR) -> dict[str, list[str]]:
+    """葉のモジュール（_LEAF_MODULES）が import している scriptvedit 内のモジュール。
+
+    違反のある葉だけを返す（空なら合格）。パッケージ本体も数える（analyze() は SCC を
+    測るために本体を除くが、葉の検査では除かない）。葉のファイルが無いことも違反にする
+    （名前を変えたのに検査が空振りし続けないように）。
+    """
+    mods = _collect_modules(pkg_dir)
+    known = set(mods)
+    out: dict[str, list[str]] = {}
+    for leaf in _LEAF_MODULES:
+        if leaf not in mods:
+            out[leaf] = ["（モジュールが見つからない）"]
+            continue
+        targets = _edges(leaf, mods[leaf], known)
+        if targets:
+            out[leaf] = sorted(targets)
+    return out
+
+
 def analyze() -> list[list[str]]:
     mods = _collect_modules()
     known = set(mods)
@@ -141,11 +175,22 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true", help="全 SCC を表示する")
     args = ap.parse_args()
 
+    ok = True
+    leaves = leaf_violations()
+    if leaves:
+        for leaf, targets in leaves.items():
+            print(f"NG: 葉のモジュール {leaf} が scriptvedit 内を import しています: "
+                  + ", ".join(targets), file=sys.stderr)
+        ok = False
+    else:
+        names = ", ".join(x.replace("scriptvedit.", "") for x in _LEAF_MODULES)
+        print(f"OK: 葉のモジュール（{names}）は scriptvedit 内を import していません")
+
     sccs = [s for s in analyze() if len(s) > 1]
     sccs.sort(key=len, reverse=True)
     if not sccs:
         print("循環 import はありません。")
-        return 0
+        return 0 if ok else 1
 
     biggest = len(sccs[0])
     print(f"循環 import: {len(sccs)}個の SCC（最大サイズ {biggest}）")
@@ -156,7 +201,7 @@ def main() -> int:
         print(f"NG: 最大 SCC サイズ {biggest} が上限 {args.max_size} を超えています。", file=sys.stderr)
         return 1
     print(f"OK: 最大 SCC サイズ {biggest} <= {args.max_size}")
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
