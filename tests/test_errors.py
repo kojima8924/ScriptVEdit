@@ -7823,6 +7823,54 @@ ALL_TESTS += [
 ]
 
 
+# --- smallfigs M3: chart の対数の軸（y_scale='log'）と書式 {ja}・{short} のエラー ---
+
+def check_chart_log_scale_errors():
+    """chart(y_scale='log'): 選択肢の誤り・面 / 棒 / ローソク足・0 以下の値（系列・基準線・寄り・y・
+    y_ticks）・1e-300〜1e300 の外の値・y_ticks の間隔 → ValueError。{ja}・{short} に数の書式を当てる → ValueError。
+    figure.y の 0 以下 → ValueError"""
+    pytest.importorskip("numpy", reason="numpy が無い環境")
+    pytest.importorskip("cv2", reason="opencv-python（numpy と一緒に入る図の依存）が無い環境")
+    pytest.importorskip("PIL", reason="Pillow が無い環境")
+    p = _mk_project()
+    p._dry_run = True
+    ch = sv.chart
+
+    def log():
+        return ch(y_scale="log", size=(320, 180), padding=8, label_size=14, tick_size=12)
+
+    def fig_y_zero():
+        c = log()
+        c.series([(0, 1), (1, 100)], dur=0.5)
+        c.build().figure.y(0)
+
+    return _expect_each_raises([
+        ("y_scale の選択肢", lambda: ch(y_scale="logarithmic"), ValueError, "y_scale"),
+        ("log の面", lambda: log().series([(0, 1), (1, 2)], kind="area"), ValueError, "line / step"),
+        ("log の棒", lambda: log().series([(0, 1)], kind="bar"), ValueError, "line / step"),
+        ("log のローソク足", lambda: log().series([(0, 1, 2, 0.5, 1)], kind="candle"), ValueError,
+         "line / step"),
+        ("log の値 0", lambda: log().series([(0, 1), (1, 0)]), ValueError, "正の値"),
+        ("log の基準線 負", lambda: log().rule(-1), ValueError, "正の値"),
+        ("log の寄り 0", lambda: log().zoom((0, 10), at=0), ValueError, "正の値"),
+        ("log の y 0", lambda: ch(y_scale="log", y=(0, 10)), ValueError, "正の値"),
+        ("log の y_ticks 間隔", lambda: ch(y_scale="log", y_ticks=10), ValueError, "リスト"),
+        ("log の y_ticks 0", lambda: ch(y_scale="log", y_ticks=[0, 10]), ValueError, "正の値"),
+        ("log の値 1e301", lambda: log().series([(0, 1), (1, 1e301)]), ValueError, "1e300 以下"),
+        ("log の y の上端 1e301", lambda: ch(y_scale="log", y=(1, 1e301)), ValueError, "1e300 以下"),
+        ("log の寄りの上端 1e301", lambda: log().zoom((1, 1e301), at=0), ValueError, "1e300 以下"),
+        ("log の値 1e-301", lambda: log().series([(0, 1e-301), (1, 1)]), ValueError, "1e-300 以上"),
+        ("{ja} に数の書式", lambda: ch(y_format="{ja:.1f}"), ValueError, "y_format"),
+        ("{short} に数の書式", lambda: ch().series([(0, 1)], readout="{short:d}"), ValueError,
+         "readout"),
+        ("log の figure.y 0", fig_y_zero, ValueError, "正の値"),
+    ])
+
+ALL_TESTS += [
+    ("chart 対数の軸・{ja}・{short} のエラー", check_chart_log_scale_errors),
+]
+
+
 
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):

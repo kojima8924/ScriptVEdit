@@ -784,13 +784,17 @@ _MANIFEST_PARAM_META = {
     ("timeline", "weight"): {"type": "any", "default": None, "desc": "字の太さ（可変フォントの wght）"},
     ("timeline", "colors"): {"type": "any", "default": None,
                              "desc": "図の色の差し替え {名前: 色}（fg / accent / muted / line / dim / panel）"},
-    # データのグラフ（fx_chart.py）。choices は fx_chart の _MODES と同じ（tests/test_fx_chart.py が
+    # データのグラフ（fx_chart.py）。choices は fx_chart の _MODES・_Y_SCALES と同じ（tests/test_fx_chart.py が
     # 突き合わせる）。系列と注記（series / rule / mark / span / zoom）の引数は notes
     ("chart", "x"): {"type": "any", "default": None,
                      "desc": "横の範囲 (左端, 右端)。None は系列・印・帯から自動。値は数値・日時（datetime・date・"
                              "ISO の文字列）・時刻（'HH:MM'）のどれか（全部同じ種類）"},
     ("chart", "y"): {"type": "any", "default": None,
                      "desc": "縦の範囲 (下端, 上端)。None は値と基準線を含むきりのよい範囲（棒は 0 を含む）"},
+    ("chart", "y_scale"): {"type": "choice", "default": "linear", "choices": ["linear", "log"],
+                           "desc": "縦の軸。log は対数の軸（桁が何桁も変わる値向け。系列は line / step だけ、"
+                                   "値・基準線・寄り・y・y_ticks は正で 1e-300〜1e300。範囲の自動は 10 の累乗へ切り捨て・切り上げ。"
+                                   "既定の字は 0.001 未満を 1.5e-7 の指数の表記）"},
     ("chart", "mode"): {"type": "choice", "default": "main", "choices": ["main", "background"],
                         "desc": "main=主役（軸・目盛り・札あり）/ background=背景（字なし・不透明度 0.35・"
                                 "太めの線をぼかし、毎秒 drift px で左へ流れる。字幕の後ろに置く）"},
@@ -799,13 +803,15 @@ _MANIFEST_PARAM_META = {
                                    "数値の軸は間隔、日時・時刻の軸は単位 'minute' / 'hour' / 'day' / 'month' / "
                                    "'year' か (単位, 数)。値のリスト・(値, 字) のリストも可（[] で無し）"},
     ("chart", "y_ticks"): {"type": "any", "default": None,
-                           "desc": "縦の目盛り。None は自動（4〜7 本。字の札の高さの 1.6 倍より詰めない）。間隔か値のリスト"},
+                           "desc": "縦の目盛り。None は自動（4〜7 本。字の札の高さの 1.6 倍より詰めない）。間隔か値のリスト"
+                                   "（対数の軸はリストか None。自動は 10 の累乗を何桁かおき）"},
     ("chart", "x_format"): {"type": "string", "default": None,
                             "desc": "横の目盛りの字の書式（str.format）。数値は {v}、日時は {year} {month} {day} "
                                     "{hour} {minute} {second} {wd}、時刻は {hour} {minute} {second}"},
     ("chart", "y_format"): {"type": "string", "default": None,
                             "desc": "縦の目盛りの字の書式（{v}。例 '{v}万円'・'{v:.0f}%'）。readout=True / values=True "
-                                    "の札にも使う。None は値のけたの数（3 けたごとにカンマ）"},
+                                    "の札にも使う。None は値のけたの数（3 けたごとにカンマ）。{ja}（万・億・兆・京）・"
+                                    "{short}（K・M・B・T）は有効3桁へ丸めて単位を1つ選んだ字（1.75e11 → 1,750億 / 175B）"},
     ("chart", "size"): {"type": "any", "default": None,
                         "desc": "キャンバス (幅, 高さ) px。省略時は Project の解像度"},
     ("chart", "padding"): {"type": "number", "default": 40, "min": 0, "desc": "余白 px"},
@@ -1380,14 +1386,26 @@ _MANIFEST_NOTES = {
         "c.zoom(y, *, at, dur=1.0): 縦の範囲を (下端, 上端) へなめらかに変える（None で最初の範囲へ）。"
         "目盛りは前の範囲のものが前半で消え、次の範囲のものが後半で現れる。zoom どうしの時間の重なりは ValueError",
         "c.t_at(x) / obj.figure.t_at(x): 線の先が x に着く秒（字幕・効果音の時刻合わせ）。"
-        "obj.figure: x(v)・y(v)（キャンバスの px。y は最初の範囲）・plot（枠）・size・duration・mode",
+        "obj.figure: x(v)・y(v)（キャンバスの px。y は最初の範囲）・head(t)（t 秒の最初の系列の線の先の "
+        "(x, y) px。対数の軸・寄りを通す。描き始める前は最初の点。札・odometer・カメラの追従を線の先に"
+        "合わせる口）・plot（枠）・size・duration・mode",
+        "chart(y_scale='log'): 対数の軸。系列は line / step だけ（area・bar・candle は ValueError）、値・基準線・"
+        "寄り・y・y_ticks は正で 1e-300〜1e300（外は ValueError）。範囲の自動は 10 の累乗へ切り捨て・切り上げ（余白 8% は足さない）。目盛りは "
+        "10 の累乗を s 桁おき（間隔が字の高さの 1.6 倍以上かつ 8 本以下の最小の s）、範囲が 1 桁ほどなら "
+        "1-2-5 か線形。1 桁おきで 1 桁が 48px 以上なら 2〜9 倍に字なしの細い線。線の先の値・今の値の札・"
+        "寄りの途中の範囲は桁の空間で進む（figure.y も対数）",
+        "書式の {ja}・{short}（y_format・readout・values。線形の軸でも可）: 有効3桁へ四捨五入してから単位を"
+        "1つ選ぶ（万・億・兆・京 / K・M・B・T）。仮数が 1000 以上は桁区切りの整数、未満は末尾の 0 を落とした"
+        "小数（9999 → 1万、12345 → 1.23万、6e7 → 6,000万 / 60M、1.75e11 → 1,750億 / 175B、1.2e12 → 1.2兆 / "
+        "1.2T）。今の値の札の幅は、範囲に入る各単位の「8,888＋単位」も入るように取る",
         "mode='background': 字を出さず、不透明度 0.35・太めの線を半分の解像度で描いてぼかし、毎秒 drift px で"
         "左へ流れる（横に長く描いて見える窓をずらす）。流れるので毎コマ絵が変わり、qtrle の生成物は大きくなる"
         "（drift=0 で止める）。系列の dur は図の尺に近くすると線の先が窓から出ない",
         "日足の土日のような「時刻の無い所」も x に比例して間が空く。詰めたいときは x を通し番号にして "
         "x_ticks=[(番号, '12/8'), …] で字を付ける",
         "生成物は framekit.build → __cache__/artifacts/frames/<鍵>.mov。鍵は系列の値・注記・寸法・使う色・"
-        "書式・字の絵の署名・_CHART_VER（配置の結果は入らない。dry_run は描かない）",
+        "書式・字の絵の署名・_CHART_VER（配置の結果は入らない。dry_run は描かない）。y_scale は log のとき"
+        "だけ入る（'linear' の明示は既定と同じ鍵）",
         "numpy・opencv-python・Pillow が要る（構築のときにも。目盛りの字の寸法を測る）",
     ],
     "puppet_clip": [
@@ -1905,7 +1923,10 @@ _MANIFEST_EXAMPLES = {
               "c.span('9:31', '9:45', '売買停止')\n"
               "c.zoom((55, 66), at=3.0)                          # 縦に寄る\n"
               "c.build().time() <= move(x=0.5, y=0.5, anchor='center')\n"
-              "bg = chart(mode='background'); bg.series(rows, dur=20)   # 字幕の後ろで薄く流れる"),
+              "bg = chart(mode='background'); bg.series(rows, dur=20)   # 字幕の後ろで薄く流れる\n"
+              "lg = chart(y_scale='log', y_format='{ja}')        # 桁が何桁も変わる値は対数の軸\n"
+              "lg.series([(1958, 1e3), (2012, 6e7), (2020, 1.75e11)], dur=5, readout=True)\n"
+              "lg.build().figure.head(2.0)                       # 2 秒の線の先の (x, y) px"),
     "globe": ("g = globe(projection='plate', size=(1400, 700))   # 陸は同梱の地球・中心は自動\n"
               "g.points(sites)                                # 出典を書くか「模式図」と明記する\n"
               "g.arc((37.8, -122.4), (35.7, 139.7), at=1.0)   # 太平洋を渡る弧も1本につながる\n"

@@ -16,6 +16,11 @@ src/scriptvedit/fx_chart.py。確かめること:
   (h) 金型4枚（tests/golden/chart/。版 _CHART_VER と突き合わせる）: 1日の値動き（階段・基準線・
       印・帯・今の値の札）・ローソク足・棒（値の札）・背景の型
   (i) 重さ（1080p の1コマ）・dry_run のコマンド・実レンダ（ffmpeg を通した画素と最後のコマの保持）
+  (j) 対数の軸（y_scale='log'）と書式 {ja}・{short}、figure.head(t)（smallfigs M3）: 10 の累乗の
+      目盛りが等間隔・何桁おきかと補助線・1 桁ほどの範囲は 1-2-5 か線形・線の先が描いた線の上
+      （±0.5px）・寄りの途中の範囲が桁の空間で線形・{ja}・{short} の例・札の幅の見積もり・鍵は
+      使ったときだけ変わる・順に描いたコマと単独のコマの一致・エラー・金型2枚（字は同梱の自作
+      フォント svtm_block.ttf なので環境に依らず見張る）
 
 ジェイコムの例のような値は形だけの仮のデータ（数値の正確さは問わない）。
 numpy・opencv-python・Pillow が無い環境では skip する（理由に語を入れる）。
@@ -24,8 +29,10 @@ numpy・opencv-python・Pillow が無い環境では skip する（理由に語�
 import json
 import shutil
 import subprocess
+import math
 import time
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -490,7 +497,8 @@ def test_describe_lists_chart_and_choices_match():
     entry = [e for e in m["factories"] if e["name"] == "chart"][0]
     assert entry["category"] != "その他"
     assert entry["params"]["mode"]["choices"] == list(fx_chart._MODES)
-    for word in ("series", "rule", "mark", "span", "zoom"):
+    assert entry["params"]["y_scale"]["choices"] == list(fx_chart._Y_SCALES)
+    for word in ("series", "rule", "mark", "span", "zoom", "head", "{ja}"):
         assert word in entry["details"], word
 
 
@@ -527,6 +535,19 @@ def test_describe_lists_chart_and_choices_match():
     (lambda: chart().rule(1).build(), ValueError, "系列"),
     (lambda: chart().t_at(1), ValueError, "系列"),
     (lambda: chart(y_format="{x}"), ValueError, "y_format"),
+    (lambda: chart(y_scale="ln"), ValueError, "y_scale"),
+    (lambda: chart(y_scale="log").series([(0, 1)], kind="area"), ValueError, "line / step"),
+    (lambda: chart(y_scale="log").series([(0, 1)], kind="bar"), ValueError, "line / step"),
+    (lambda: chart(y_scale="log").series([(0, 1, 2, 0.5, 1.5)], kind="candle"), ValueError,
+     "line / step"),
+    (lambda: chart(y_scale="log").series([(0, 1), (1, 0)]), ValueError, "正の値"),
+    (lambda: chart(y_scale="log").series([(0, 1), (1, -5)]), ValueError, "正の値"),
+    (lambda: chart(y_scale="log").rule(0), ValueError, "正の値"),
+    (lambda: chart(y_scale="log").zoom((0, 10), at=1), ValueError, "正の値"),
+    (lambda: chart(y_scale="log", y=(0, 100)), ValueError, "正の値"),
+    (lambda: chart(y_scale="log", y_ticks=10), ValueError, "リスト"),
+    (lambda: chart(y_scale="log", y_ticks=[10, -1]), ValueError, "正の値"),
+    (lambda: chart(y_format="{ja:d}"), ValueError, "y_format"),
 ])
 def test_errors(make, exc, match):
     _proj()
@@ -652,3 +673,316 @@ def test_real_render_line_and_hold(tmp_path):
     assert r > 170 and g < 90 and b < 90                     # 伸びたあとは赤（accent）
     held = _decode(out, 2.4, 320, 180)                       # 尺（1.8 秒）より後
     assert int(held[y, x][0]) > 170
+
+
+# --- (j) 対数の軸・{ja}・{short}・figure.head ------------------------------------------
+
+# 字は数字と ASCII だけなので、同梱の自作フォントで描く（既定のフォントの無い環境でも skip しない）
+_BLOCK = str(Path(__file__).parent / "golden" / "textmove" / "svtm_block.ttf")
+_GROWTH = [(1958, 1e3), (1970, 4e4), (1980, 2e5), (2000, 3e6), (2012, 6e7), (2020, 1.75e11)]
+
+
+def _log_chart(**kw):
+    base = dict(y_scale="log", y_format="{short}", font=_BLOCK)
+    base.update(kw)
+    return chart(**_small(**base))
+
+
+def test_ja_and_short_match_the_examples():
+    """{ja}・{short} は §3 の例どおり（有効3桁へ丸めてから単位を1つ選ぶ）"""
+    ja = fx_chart._ja_text
+    sh = fx_chart._short_text
+    assert [ja(v) for v in (9999, 12345, 6e7, 1.75e11, 1.2e12)] == \
+        ["1万", "1.23万", "6,000万", "1,750億", "1.2兆"]
+    assert [sh(v) for v in (6e7, 1.75e11, 1.2e12)] == ["60M", "175B", "1.2T"]
+    assert ja(999) == "999" and ja(1e3) == "1,000" and ja(0) == "0" and ja(-12345) == "-1.23万"
+    assert ja(3e16) == "3京" and sh(9999) == "10K" and sh(0.00123) == "0.00123"
+    assert fx_chart._value_text("{ja}円", None, 0, 6e7) == "6,000万円"
+    assert fx_chart._value_text(True, "{short}", 0, 1.75e11) == "175B"
+
+
+def test_ja_works_on_the_linear_axis():
+    _need_font()
+    _proj()
+    c = chart(y_format="{ja}", **_small())
+    c.series([(0, 0), (1, 3e8)], dur=1.0, readout=True)
+    scene = c._resolve(2.0)
+    texts = [s for _t, _sp, s in scene["yticks"][fx_chart._vkey(scene["base"])]]
+    assert texts == ["0", "2億", "4億"]
+    assert "y_scale" not in c._params(2.0)
+
+
+def test_log_auto_range_and_power_ticks_are_evenly_spaced():
+    _proj()
+    c = _log_chart()
+    c.series(_GROWTH, dur=2.0)
+    scene = c._resolve(3.0)
+    assert scene["base"] == (1e3, 1e12)              # 10 の累乗へ切り捨て・切り上げ（余白なし）
+    ticks = [t for t, _sp, _s in scene["yticks"][fx_chart._vkey(scene["base"])]]
+    exps = [round(math.log10(t), 9) for t in ticks]
+    assert all(e == int(e) for e in exps), ticks      # 10 の累乗だけ
+    assert 2 <= len(ticks) <= 8
+    s = int(exps[1] - exps[0])
+    assert all(int(e) % s == 0 for e in exps)        # s 桁おき（s の倍数の指数）
+    r = _Renderer(scene)
+    ys = [r.py(t, scene["base"]) for t in ticks]
+    gaps = [a - b for a, b in zip(ys, ys[1:])]
+    assert max(gaps) - min(gaps) < 1e-6, gaps         # 等間隔
+    tick_h = c._text("0", c._tick_size, c._pal["muted"]).h
+    assert min(gaps) >= tick_h * 1.6 - 1e-6           # 字が重ならない間隔
+    # 描いた格子も等間隔（枠の中の列で、格子の色の行）
+    img = fk.draw_frame(c.build(), 5)
+    col = int((scene["plot"][0] + scene["plot"][2]) / 2)
+    for y in ys[1:]:
+        assert img[int(round(y)) - 1:int(round(y)) + 1, col, 3].max() > 0, y
+    texts = [s for _t, _sp, s in scene["yticks"][fx_chart._vkey(scene["base"])]]
+    assert texts == [fx_chart._short_text(t) for t in ticks]
+
+
+def test_log_ticks_step_minor_lines_and_short_ranges():
+    lt = fx_chart._log_ticks
+    # 広い枠で 3 桁: 1 桁おき・1 桁が 48px 以上なので 2〜9 倍の補助線
+    major, minor = lt(1.0, 1000.0, 600, 30)
+    assert major == [1.0, 10.0, 100.0, 1000.0]
+    assert len(minor) == 3 * 8 and minor[0] == 2.0 and minor[-1] == 900.0
+    # 狭い枠で 12 桁: 何桁かおき・8 本以下・補助線なし
+    major, minor = lt(1.0, 1e12, 200, 20)
+    assert len(major) <= 8 and minor == []
+    k = [round(math.log10(v)) for v in major]
+    assert len({b - a for a, b in zip(k, k[1:])}) == 1 and k[1] - k[0] >= 2
+    # 1 桁ほど: 1-2-5 の列。それも 2 本に満たなければ線形の目盛り
+    assert lt(1.0, 9.0, 300, 20) == ([1.0, 2.0, 5.0], [])
+    major, minor = lt(55.0, 66.0, 300, 20)
+    step = fx_chart._y_step(55.0, 66.0, 300, 20)
+    assert major == [round(k * step, 10) for k in range(math.ceil(55 / step), math.floor(66 / step) + 1)]
+    assert len(major) >= 2 and minor == []
+
+
+def test_log_minor_lines_are_drawn():
+    _proj(480, 540)
+    c = chart(y_scale="log", font=_BLOCK, size=(480, 540), padding=10, label_size=16,
+              tick_size=14, y_format="{short}")
+    c.series([(0, 1.0), (1, 1000.0)], dur=0.5)
+    scene = c._resolve(1.5)
+    minor = scene["yminor"][fx_chart._vkey(scene["base"])]
+    assert minor
+    img = fk.draw_frame(c.build(), 30)
+    r = _Renderer(scene)
+    col = int(scene["plot"][2]) - 4                  # 線の通らない右端の近く
+    y = int(round(r.py(minor[0], scene["base"])))
+    assert img[y - 1:y + 2, col, 3].max() > 0
+    mid = int(round((r.py(minor[0], scene["base"]) + r.py(minor[1], scene["base"])) / 2))
+    assert img[mid, col, 3] == 0                     # 線と線の間は透明
+
+
+def _line_center(img, x, y_hint, rgb=WHITE, win=14):
+    """列 x の、y_hint の近くの線の色の画素の α の重心（行の中心は +0.5）"""
+    y0, y1 = int(y_hint) - win, int(y_hint) + win
+    col = img[y0:y1, x].astype(float)
+    d = np.abs(col[:, :3] - np.array(rgb)).max(axis=1)
+    w = np.where(d < 60, col[:, 3], 0.0)
+    assert w.sum() > 0, (x, y_hint)
+    return y0 + float((w * (np.arange(len(w)) + 0.5)).sum() / w.sum())
+
+
+@pytest.mark.parametrize("t", [0.55, 0.9, 1.3])
+def test_head_is_on_the_drawn_line(t):
+    """figure.head(t) は描いた線の上（線の先の手前の2列の線の中心から延ばした所と ±0.5px）"""
+    _proj()
+    c = _log_chart(x_ticks=[], y_ticks=[])
+    c.series(_GROWTH, dur=2.0, width=3)
+    obj = c.build()
+    fps = 30
+    i = int(round(t * fps))
+    hx, hy = obj.figure.head(i / fps)
+    img = fk.draw_frame(obj, i)
+    xa, xb = int(hx) - 18, int(hx) - 10              # 線の先の点（半径 5）より手前
+    ya = _line_center(img, xa, obj.figure.head(i / fps)[1] + 0)
+    yb = _line_center(img, xb, ya)
+    slope = (yb - ya) / (xb - xa)
+    y_at_head = yb + slope * (hx - (xb + 0.5))
+    assert abs(y_at_head - hy) <= 0.5, (y_at_head, hy)
+    # 線の先の値は桁の空間で補間している（値の空間の補間なら線から何十 px も外れる）
+    px0, py0, px1, py1 = obj.figure.plot
+    assert py0 - 1 <= hy <= py1 + 1
+
+
+def test_head_before_start_background_and_linear():
+    _proj()
+    c = _log_chart()
+    c.series(_GROWTH, at=0.5, dur=2.0)
+    obj = c.build()
+    fig = obj.figure
+    assert fig.head(0.0) == pytest.approx((fig.x(1958), fig.y(1e3)))     # 描き始める前は最初の点
+    assert fig.head(10.0) == pytest.approx((fig.x(2020), fig.y(1.75e11)))
+    assert fig.y(1e3) == pytest.approx(fig.plot[3]) and fig.y(1e12) == pytest.approx(fig.plot[1])
+    with pytest.raises(ValueError, match="正の値"):
+        fig.y(0)
+    # 線形の軸でも同じ口（step は次の点で飛ぶ）
+    _proj()
+    lc = chart(y=(0, 10), **_small(font=_BLOCK))
+    lc.series([(0, 2), (10, 8)], dur=1.0)
+    lf = lc.build().figure
+    assert lf.head(0.5) == pytest.approx((lf.x(5), lf.y(5)))
+    # 背景の型は流れた分を引く
+    _proj()
+    bc = chart(mode="background", y_scale="log", **_small())
+    bc.series(_GROWTH, dur=2.0)
+    bf = bc.build(duration=4.0).figure
+    x0, _y = bf.head(0.0)
+    x3, _y = bf.head(3.0)
+    assert x3 == pytest.approx(bf.x(2020) - math.floor(14.0 * 3.0))
+    assert x0 == pytest.approx(bf.x(1958))
+
+
+def test_zoom_range_is_linear_in_log_space():
+    _proj()
+    c = _log_chart()
+    c.series(_GROWTH, dur=1.0)
+    c.zoom((1e6, 1e12), at=1.0, dur=1.0)
+    r = _Renderer(c._resolve(3.0))
+    for t in (1.25, 1.5, 1.8):
+        (lo, hi), tr = r.view(t)
+        u = fk.ease_io(t - 1.0)
+        assert tr[2] == pytest.approx(u)
+        assert math.log10(lo) == pytest.approx(3 + (6 - 3) * u)
+        assert math.log10(hi) == pytest.approx(12.0)
+    (lo, hi), tr = r.view(2.5)
+    assert tr is None and (lo, hi) == (1e6, 1e12)
+
+
+def test_readout_box_covers_every_unit_in_range():
+    """札の幅は、範囲に入る各単位の「8,888＋単位」も入る"""
+    _proj()
+    c = _log_chart(y_format=None)
+    c.series(_GROWTH, dur=1.0, readout="{short}")
+    w, h = c._tag_box()
+    wide = c._text("8,888B", c._label_size, (255, 255, 255, 255), plate=True)
+    assert w >= wide.w
+    samples = fx_chart._unit_samples("{short}", [1e3, 1.75e11])
+    assert "8,888K" in samples and "8,888B" in samples and "8,888T" not in samples
+    assert fx_chart._unit_samples("{v}", [1e3, 1e9]) == []
+
+
+def test_log_small_values_are_not_rounded_to_zero():
+    """対数の軸の 1e-9〜1 の値: 目盛りの字・既定の札・{v} の札が 0 に丸まらない
+    （0.001 未満は指数の表記、0.001〜1 は有効 3 桁以上）"""
+    _proj()
+    ticks = fx_chart._log_ticks(1e-9, 1.0, 300, 30)[0]
+    assert [fx_chart._log_tick_text(t) for t in ticks] == ["1e-8", "1e-6", "1e-4", "0.01", "1"]
+    c = _log_chart(y_format=None)
+    c.series([(0, 1e-9), (1, 1e-5), (2, 1.0)], dur=1.0, readout=True)
+    scene = c._resolve(2.0)
+    pairs = [(t, s) for t, _sp, s in scene["yticks"][fx_chart._vkey(scene["base"])]]
+    assert scene["base"] == (1e-9, 1.0) and len(pairs) >= 2
+    for t, s in pairs:                                # 字を読み戻すと目盛りの値
+        assert float(s.replace(",", "")) == pytest.approx(t, rel=1e-9), (t, s)
+    vt = fx_chart._value_text
+    assert vt(True, None, 0, 1.5e-4, True) == "1.5e-4"
+    assert vt(True, None, 0, 1.5e-10, True) == "1.5e-10"
+    assert vt(True, None, 0, 0.0015, True) == "0.00150"
+    assert vt(True, None, 0, 0.123456, True) == "0.123"
+    assert vt(True, None, 0, 1234.0, True) == "1,234"
+    assert vt("{v}", None, 0, 1.5e-10, True) == "1.5e-10"
+    assert vt(True, "{v}%", 0, 1.5e-4, True) == "0.00015%"
+    assert vt("{ja}", None, 0, 1.5e-10, True) == "0.00000000015"
+    # 札の幅は桁をまたぐ途中の値（指数の表記）も入る
+    w, _h = c._tag_box()
+    assert w >= c._text("8.88e-8", c._label_size, (255, 255, 255, 255), plate=True).w
+    # 線形の軸の字は前のまま
+    assert vt(True, None, 3, 1.5e-4) == "0.000"
+    assert vt("{v}", None, 0, 1.5e-10) == "0"
+
+
+def test_log_large_values_use_exponent_text():
+    """対数の軸の 1〜1e38 の値: 1e15 以上の目盛りの字・既定の札は指数の表記で、字を読み戻すと
+    10 の累乗に戻る（2^53 を超える float の整数を桁区切りで出さない）。1080p で build できる"""
+    _proj(w=1920, h=1080)
+    ticks = fx_chart._log_ticks(1.0, 1e38, 600, 30)[0]
+    texts = [fx_chart._log_tick_text(t) for t in ticks]
+    for t, s in zip(ticks, texts):
+        assert float(s.replace(",", "")) == t, (t, s)
+        if t >= 1e15:
+            assert "e" in s and "," not in s, s
+    assert fx_chart._log_tick_text(1e38) == "1e38"
+    assert fx_chart._log_tick_text(1e14) == "100,000,000,000,000"
+    vt = fx_chart._value_text
+    assert vt(True, None, 0, 1.23e26, True) == "1.23e26"
+    assert vt(True, None, 0, 9.99e14, True) == "999,000,000,000,000"
+    # {ja}・{short}: 仮数が 1e15 以上は値ごと有効 3 桁の指数の表記
+    assert fx_chart._short_text(1e38) == "1e38"
+    assert fx_chart._short_text(1.2e26) == "120,000,000,000,000T"
+    assert fx_chart._short_text(1.23e27) == "1.23e27"
+    assert fx_chart._ja_text(1e38) == "1e38"
+    assert fx_chart._ja_text(1e30) == "100,000,000,000,000京"
+    assert fx_chart._ja_text(2.5e31) == "2.5e31"
+    assert vt("{v}", None, 0, 1e15, True) == "1000000000000000"
+    assert vt("{v:.3g}", None, 0, 1.234e20, True) == "1.23e+20"
+    samples = fx_chart._unit_samples("{short}", [1.0, 1e38])
+    assert "8.88e88" in samples
+    # 1080p の既定の大きさで build でき、目盛りの字が 10 の累乗に戻る
+    c = chart(size=(1920, 1080), y_scale="log", font=_BLOCK)
+    c.series([(0, 1.0), (1, 1e15), (2, 1e26), (3, 1e38)], dur=1.0, readout=True)
+    scene = c._resolve(2.0)
+    pairs = [(t, s) for t, _sp, s in scene["yticks"][fx_chart._vkey(scene["base"])]]
+    assert len(pairs) >= 3
+    for t, s in pairs:
+        assert float(s.replace(",", "")) == pytest.approx(t, rel=1e-12), (t, s)
+        assert math.log10(t) == pytest.approx(round(math.log10(t)))
+    assert c.build() is not None
+
+
+def test_log_key_only_when_used():
+    _proj()
+
+    def src(**kw):
+        _proj()
+        c = chart(**_small(font=_BLOCK, **kw))
+        c.series([(0, 1), (1, 20), (2, 300)], dur=1.0)
+        return c.build().source, c._params(2.0)
+
+    lin, p_lin = src()
+    assert "y_scale" not in p_lin
+    assert src(y_scale="linear")[0] == lin            # 既定と同じ書き方は同じ鍵
+    log, p_log = src(y_scale="log")
+    assert log != lin and p_log["y_scale"] == "log"
+
+
+@pytest.mark.parametrize("mode", ["main", "background"])
+def test_log_sequential_and_fresh_frames_match(mode):
+    _proj()
+    c = _log_chart(mode=mode)
+    c.series(_GROWTH, kind="line", at=0.2, dur=2.0, readout=mode == "main" or None, glow=True)
+    c.series([(1958, 5e3), (1990, 5e5), (2020, 2e9)], kind="step", at=0.4, dur=1.8,
+             color="accent")
+    c.rule(1e6, "1M" if mode == "main" else None)
+    c.zoom((1e5, 1e12), at=1.4, dur=0.6)
+    scene = c._resolve(3.5)
+    seq = _Renderer(scene)
+    idx = list(range(0, 100, 5))
+    outs = [seq.frame(i / 30) for i in idx]
+    for k, i in enumerate(idx):
+        assert np.array_equal(outs[k], _Renderer(scene).frame(i / 30)), i
+
+
+def _golden_log():
+    _proj()
+    c = _log_chart()
+    c.series(_GROWTH, dur=2.0, readout=True, glow=True)
+    c.rule(1e9, "1B")
+    return c.build(), 1.4
+
+
+def _golden_log_zoom():
+    _proj()
+    c = _log_chart()
+    c.series(_GROWTH, kind="step", dur=1.0, readout=True)
+    c.zoom((1e6, 1e12), at=1.2, dur=0.8)
+    return c.build(), 1.6
+
+
+@pytest.mark.parametrize("name,make", [("log", _golden_log), ("log_zoom", _golden_log_zoom)])
+def test_golden_log(request, name, make):
+    obj, t = make()
+    ffp = fk.font_ref("test", _BLOCK).ffp
+    assert_golden(request, "chart", name, _frame_at(obj, t), ver=_CHART_VER, font_ffp=ffp)

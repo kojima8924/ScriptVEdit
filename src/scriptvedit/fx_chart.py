@@ -16,13 +16,17 @@
     bg = chart(mode="background")                             # 字幕の後ろで薄く流れる背景
     bg.series(prices, dur=20)
 
+    lg = chart(y_scale="log", y_format="{ja}")                # 桁が何桁も変わる値は対数の軸
+    lg.series([(1958, 1e3), (2012, 6e7), (2020, 1.75e11)], dur=5, readout=True)
+    lg.build().figure.head(2.0)                               # 2 秒の線の先の (x, y) px
+
 要素（at はこの図の動画の先頭を 0 とした秒。x は軸と同じ種類）:
   series(data, kind='line', ...)  値の列。kind は line / step / area / candle / bar
   rule(y, label=None, ...)        水平の基準線（右端の上に札）
   mark(x, label=None, ...)        出来事の印（縦の線と、図の上の札）。at の既定は線の先が x に着く秒
   span(a, b, label=None, ...)     区間の帯（取引停止など）。at の既定は線の先が a に着く秒
   zoom(y, at=, dur=1.0)           縦の範囲を (lo, hi) へなめらかに変える（None で元へ）
-  build(duration=None)            動画 Object（obj.figure.x(v)・y(v)・t_at(x)・plot が付く）
+  build(duration=None)            動画 Object（obj.figure.x(v)・y(v)・t_at(x)・head(t)・plot が付く）
   t_at(x)                         最初の系列の線の先が x に着く秒（字幕・効果音の時刻合わせ）
 
 配置の決まり
@@ -60,6 +64,7 @@ import datetime as _dt
 import math
 import numbers
 import re
+import string
 import warnings
 
 import scriptvedit.framekit as fk
@@ -76,6 +81,8 @@ _CHART_VER = "1"
 
 _KINDS = ("line", "step", "area", "candle", "bar")
 _MODES = ("main", "background")
+_Y_SCALES = ("linear", "log")
+_LOG_KINDS = ("line", "step")      # 対数の軸で描ける系列（面・棒・ローソク足は 0 の根元が無い）
 _CONTINUOUS = ("line", "step", "area")
 _TIME_UNITS = ("minute", "hour", "day", "month", "year")
 
@@ -145,6 +152,18 @@ _RISE = 0.3              # ローソク足・棒が立ち上がる秒（dur が�
 _INTRO = 0.4             # 枠と目盛りが現れる秒
 _HALO = 3                # 文字の黒い縁取り
 _CHUNK = 16              # 線を使い回す塊の点の数
+_LOG_MINOR_PX = 48       # 対数の軸: 1桁がこの px 以上なら 2〜9 倍に字なしの細い線
+_LOG_MIN, _LOG_MAX = 1e-300, 1e300   # 対数の軸の値の範囲（10 の累乗へ広げても float に収まる）
+_LOG_EXP_BELOW = 1e-3    # 対数の軸の既定の字: これより小さい値は「1.5e-7」の指数の表記
+_LOG_EXP_ABOVE = 1e15    # 同じく、これ以上の値は「1e20」の指数の表記（float の整数は 2^53 を超えると正確でない）
+_UNIT_EXP_ABOVE = 1e15   # {ja}・{short}: 一番大きい単位で割った仮数がこれ以上なら値ごと指数の表記
+_MINOR_W = 1.0           # その細い線の太さ
+_MINOR_ALPHA = 0.3       # その細い線の不透明度（格子の不透明度に掛ける）
+
+# 書式の {ja}・{short} の単位（大きい順。有効3桁へ丸めた値で1つ選ぶ）
+_JA_UNITS = ((1e16, "京"), (1e12, "兆"), (1e8, "億"), (1e4, "万"))
+_SHORT_UNITS = ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K"))
+_UNIT_FIELDS = ("ja", "short")
 
 # 背景の型
 _BG_OPACITY = 0.35
@@ -191,6 +210,47 @@ def _clean(v):
     return int(r) if float(r).is_integer() else r
 
 
+def _clean_log(v):
+    """対数の軸の表示用の数（有効 9 桁で丸める。小さい値を 0 にしない。1e16 未満の整数の値は int。
+    有効 9 桁の整数は 1e16 未満なら float で正確。1e16 以上は float のまま渡すので '{v}' は「1e+16」）"""
+    r = float(f"{float(v):.9g}")
+    return int(r) if r.is_integer() and abs(r) < 1e16 else r
+
+
+def _exp_text(v, sig):
+    """指数の表記（有効 sig 桁まで、末尾の 0 を落とす）: 1.5e-07 → '1.5e-7'、1e-9 → '1e-9'"""
+    v = float(v)
+    sign = "-" if v < 0 else ""
+    a = abs(v)
+    e = math.floor(math.log10(a))
+    m = round(a / 10.0 ** e, sig - 1)
+    if m >= 10:
+        m, e = round(m / 10.0, sig - 1), e + 1
+    elif m < 1:
+        m, e = round(m * 10.0, sig - 1), e - 1
+    body = f"{m:.{sig - 1}f}".rstrip("0").rstrip(".") if sig > 1 else f"{int(m)}"
+    return f"{sign}{body}e{e}"
+
+
+def _log_tick_text(v):
+    """対数の軸の目盛りの既定の字（0.001 以上 1e15 未満は小数のけたを値ごとに。その外は指数の表記）"""
+    if abs(v) < _LOG_EXP_BELOW or abs(v) >= _LOG_EXP_ABOVE:
+        return _exp_text(v, 7)
+    d = _decimals(abs(v))
+    return f"{_clean(v):,.{d}f}" if d else f"{int(round(v)):,}"
+
+
+def _log_value_text(v, dec):
+    """対数の軸の値の札の既定の字。1 以上は系列のけた dec、1 未満は有効 3 桁以上
+    （補間した線の先は元の点よりずっと小さい値になる）、0.001 未満と 1e15 以上は指数の表記"""
+    a = abs(v)
+    if 0 < a < _LOG_EXP_BELOW or a >= _LOG_EXP_ABOVE:
+        return _exp_text(v, 3)
+    if 0 < a < 1:
+        dec = max(dec, 2 - math.floor(math.log10(a)))
+    return f"{v:,.{dec}f}" if dec else f"{int(round(v)):,}"
+
+
 def _decimals(step):
     """step の倍数を表すのに要る小数のけた"""
     for d in range(0, 7):
@@ -205,6 +265,90 @@ def _check_text(fn, name, v):
     if not isinstance(v, str) or not v.strip():
         raise ValueError(f"{fn}: {name} は空でない文字列で指定してください: {v!r}")
     return v
+
+
+def _unit_text(v, units):
+    """有効3桁へ四捨五入してから単位を1つ選んだ字（{ja}・{short}）。仮数が 1000 以上は桁区切りの
+    整数、未満は末尾の 0 を落とした小数（12345 → 1.23万、6e7 → 6,000万、1.75e11 → 175B）。
+    仮数が 1e15 以上（{ja} は 1e31 以上、{short} は 1e27 以上の値）は単位を付けず値ごと有効 3 桁の
+    指数の表記（float の整数は 2^53 を超えると正確でないので桁区切りの整数にしない。1e38 → 1e38）"""
+    v = float(v)
+    if v == 0:
+        return "0"
+    sign = "-" if v < 0 else ""
+    r = float(f"{abs(v):.3g}")
+    base, name = 1.0, ""
+    for b, nm in units:
+        if r >= b:
+            base, name = b, nm
+            break
+    m = r / base
+    if m >= _UNIT_EXP_ABOVE:
+        return sign + _exp_text(r, 3)
+    if m >= 1000:
+        body = f"{int(round(m)):,}"
+    else:
+        d = min(12, max(0, 2 - math.floor(math.log10(m))))
+        body = f"{m:.{d}f}"
+        if "." in body:
+            body = body.rstrip("0").rstrip(".")
+    return sign + body + name
+
+
+def _ja_text(v):
+    """{ja}: 万・億・兆・京（9999 → 1万、1.2e12 → 1.2兆）"""
+    return _unit_text(v, _JA_UNITS)
+
+
+def _short_text(v):
+    """{short}: K・M・B・T（6e7 → 60M、1.2e12 → 1.2T）"""
+    return _unit_text(v, _SHORT_UNITS)
+
+
+def _fmt_fields(v, log=False):
+    """値の書式に当てる名前: {v}（表示用の数）・{ja}・{short}。log は対数の軸（{v} を有効数字で丸める）"""
+    return {"v": _clean_log(v) if log else _clean(v), "ja": _ja_text(v), "short": _short_text(v)}
+
+
+def _unit_fields(fmt):
+    """書式が使う {ja}・{short} の名前の集合（書式でなければ空）"""
+    if not isinstance(fmt, str):
+        return set()
+    names = set()
+    for _lit, field, _spec, _conv in string.Formatter().parse(fmt):
+        if field:
+            names.add(re.split(r"[.\[]", field, maxsplit=1)[0])
+    return names & set(_UNIT_FIELDS)
+
+
+def _unit_samples(fmt, vals):
+    """札の幅の見積もり用の字: 値の範囲に入る各単位の「8,888＋単位」を fmt に当てたもの"""
+    if not _unit_fields(fmt) or not vals:
+        return []
+    mags = [abs(v) for v in vals]
+    amax = max(mags)
+    amin = 0.0 if min(vals) < 0 < max(vals) else min(mags)
+    signs = ["-"] if min(vals) < 0 else []
+    if max(vals) >= 0:
+        signs.append("")
+    bounds = sorted({1.0} | {b for b, _n in _JA_UNITS} | {b for b, _n in _SHORT_UNITS})
+    out = []
+    for k, b in enumerate(bounds):
+        nxt = bounds[k + 1] if k + 1 < len(bounds) else math.inf
+        if k and b > amax * 1.005:          # 有効3桁への丸めで上の単位へ上がる分を含める
+            continue
+        if nxt <= amin:
+            continue
+        ja = "8,888" + next((nm for bb, nm in _JA_UNITS if b >= bb), "")
+        sh = "8,888" + next((nm for bb, nm in _SHORT_UNITS if b >= bb), "")
+        for sg in signs:
+            out.append(fmt.format(v=_clean(amax), ja=sg + ja, short=sg + sh))
+    # 一番大きい単位でも仮数が 1e15 を超える値は指数の表記（_unit_text）なので、その字も測る
+    if amax * 1.005 >= min(_JA_UNITS[0][0], _SHORT_UNITS[0][0]) * _UNIT_EXP_ABOVE:
+        ex = "8.88e" + "8" * len(str(math.floor(math.log10(amax))))
+        for sg in signs:
+            out.append(fmt.format(v=_clean(amax), ja=sg + ex, short=sg + ex))
+    return out
 
 
 def _check_format(fn, name, fmt, fields):
@@ -407,13 +551,13 @@ class Chart:
       mark(x, label=None, *, at=None, dur=0.5, color='line', text_color='fg', dash=False)
       span(a, b, label=None, *, at=None, dur=0.5, color='line')
       zoom(y, *, at, dur=1.0)
-      build(duration=None)   動画 Object（obj.figure: x・y・t_at・plot・size・duration・mode）
+      build(duration=None)   動画 Object（obj.figure: x・y・t_at・head・plot・size・duration・mode）
       t_at(x)                最初の系列の線の先が x に着く秒
     どれも self を返す（t_at・build を除く）。
     """
 
-    def __init__(self, *, x=None, y=None, mode="main", x_ticks=None, y_ticks=None,
-                 x_format=None, y_format=None, size=None, padding=40, label_size=36,
+    def __init__(self, *, x=None, y=None, y_scale="linear", mode="main", x_ticks=None,
+                 y_ticks=None, x_format=None, y_format=None, size=None, padding=40, label_size=36,
                  tick_size=32, opacity=None, drift=None, font=None, weight=None, colors=None):
         fn = self._fn = "chart"
         if size is None:
@@ -425,6 +569,7 @@ class Chart:
         if 4 * self._pad >= min(self._W, self._H):
             raise ValueError(f"{fn}: padding が size に対して大きすぎます: {padding!r}")
         self._mode = _require_choice(fn, "mode", mode, _MODES)
+        self._log = _require_choice(fn, "y_scale", y_scale, _Y_SCALES) == "log"
         _require_number(fn, "label_size", label_size, 8, 400)
         _require_number(fn, "tick_size", tick_size, 8, 400)
         self._label_size = fk.norm(float(label_size))
@@ -456,9 +601,15 @@ class Chart:
                 raise ValueError(f"{fn}: x の右端は左端より後にしてください: {x!r}")
             self._xr = (a, b)
         self._yr = self._check_yrange(fn, "y", y) if y is not None else None
+        if self._log and self._yr is not None:
+            self._check_positive(fn, "y の下端", self._yr[0])
+            self._check_positive(fn, "y の上端", self._yr[1])
         # 目盛りの指定
         self._x_ticks_req = x_ticks
         if y_ticks is not None and not isinstance(y_ticks, (list, tuple)):
+            if self._log:
+                raise ValueError(f"{fn}: 対数の軸（y_scale='log'）の y_ticks は値のリストか None で"
+                                 f"指定してください（間隔は使えません）: {y_ticks!r}")
             _require_number(fn, "y_ticks", y_ticks, 0, None)
             if y_ticks <= 0:
                 raise ValueError(f"{fn}: y_ticks の間隔は 0 より大きくしてください: {y_ticks!r}")
@@ -467,12 +618,14 @@ class Chart:
                 raise ValueError(f"{fn}: y_ticks が多すぎます（上限 {_MAX_TICKS}）")
             for k, v in enumerate(y_ticks):
                 _require_number(fn, f"y_ticks[{k}]", v)
+                if self._log:
+                    self._check_positive(fn, f"y_ticks[{k}]", v)
         self._y_ticks_req = y_ticks
         if x_format is not None and not isinstance(x_format, str):
             raise TypeError(f"{fn}: x_format は書式の文字列で指定してください: {x_format!r}")
         self._x_format = x_format
         if y_format is not None:
-            _check_format(fn, "y_format", y_format, {"v": 1.5})
+            _check_format(fn, "y_format", y_format, _fmt_fields(1.5))
         self._y_format = y_format
         self._series = []
         self._items = []           # rule / mark / span / zoom
@@ -489,6 +642,15 @@ class Chart:
         if not y[1] > y[0]:
             raise ValueError(f"{fn}: {name} の上端は下端より大きくしてください: {y!r}")
         return (float(y[0]), float(y[1]))
+
+    @staticmethod
+    def _check_positive(fn, name, v):
+        """対数の軸の値は正（_LOG_MIN 以上 _LOG_MAX 以下。10 の累乗へ広げても float に収まる）"""
+        if not v > 0:
+            raise ValueError(f"{fn}: 対数の軸（y_scale='log'）の {name} は正の値で指定してください: {v!r}")
+        if not _LOG_MIN <= v <= _LOG_MAX:
+            raise ValueError(f"{fn}: 対数の軸（y_scale='log'）の {name} は 1e-300 以上 "
+                             f"1e300 以下で指定してください: {v!r}")
 
     def _color(self, fn, value):
         return tuple(fk.color(fn, value, self._pal))
@@ -538,7 +700,14 @@ class Chart:
         if len(self._series) >= _MAX_SERIES:
             raise ValueError(f"{fn}: 系列が多すぎます（上限 {_MAX_SERIES}）")
         kind = _require_choice(fn, "kind", kind, _KINDS)
+        if self._log and kind not in _LOG_KINDS:
+            raise ValueError(f"{fn}: 対数の軸（y_scale='log'）の系列は kind が line / step だけです"
+                             f"（area / bar / candle は使えません）: {kind!r}")
         rows = self._parse(fn, data, kind)
+        if self._log:
+            for k, r in enumerate(rows):
+                if r[1] is not None:
+                    self._check_positive(fn, f"data[{k}] の y", r[1])
         if down is not None and kind not in ("candle", "bar"):
             raise ValueError(f"{fn}: down は kind='candle' か 'bar' のときだけ使えます")
         if width is not None:
@@ -568,7 +737,7 @@ class Chart:
             return None
         if v is True:
             return True
-        return _check_format(fn, name, v, {"v": 1.5})
+        return _check_format(fn, name, v, _fmt_fields(1.5))
 
     def _parse(self, fn, data, kind):
         try:
@@ -615,6 +784,8 @@ class Chart:
         """
         fn = "chart.rule"
         y = self._yval(fn, "y", y, False)
+        if self._log:
+            self._check_positive(fn, "y", y)
         if not isinstance(dash, bool):
             raise TypeError(f"{fn}: dash は True / False で指定してください: {dash!r}")
         return self._add({"kind": "rule", "y": y, "label": _check_text(fn, "label", label),
@@ -665,6 +836,9 @@ class Chart:
         fn = "chart.zoom"
         if y is not None:
             y = self._check_yrange(fn, "y", y)
+            if self._log:
+                self._check_positive(fn, "y の下端", y[0])
+                self._check_positive(fn, "y の上端", y[1])
         return self._add({"kind": "zoom", "y": y, "at": fk.sec(fn, "at", at),
                           "dur": _DUR["zoom"] if dur is None else fk.dur(fn, "dur", dur)})
 
@@ -774,6 +948,15 @@ class Chart:
         if self._yr is not None:
             return self._yr
         lo, hi, bars = self._data_y()
+        if self._log:
+            # 対数の軸: 下は 10 の累乗へ切り捨て、上は切り上げ（余白は足さない）
+            if not math.isfinite(lo):
+                return (1.0, 10.0)
+            e0 = math.floor(math.log10(lo) + 1e-9)
+            e1 = math.ceil(math.log10(hi) - 1e-9)
+            if e1 <= e0:
+                e1 = e0 + 1
+            return (10.0 ** e0, 10.0 ** e1)
         if not math.isfinite(lo):
             return (0.0, 1.0)
         if bars:
@@ -799,6 +982,8 @@ class Chart:
         req = self._y_ticks_req
         if isinstance(req, (list, tuple)):
             return sorted(float(v) for v in req if lo - 1e-9 <= v <= hi + 1e-9)
+        if self._log:
+            return _log_ticks(lo, hi, plot_h, tick_h)[0]
         step = float(req) if req is not None else _y_step(lo, hi, plot_h, tick_h)
         k0 = math.ceil(lo / step - 1e-9)
         k1 = math.floor(hi / step + 1e-9)
@@ -807,9 +992,17 @@ class Chart:
                              f"（上限 {_MAX_TICKS}。y_ticks を広げる）")
         return [round(k * step, 10) for k in range(k0, k1 + 1)]
 
+    def _y_minor(self, lo, hi, plot_h, tick_h):
+        """字の無い補助線の値（対数の軸で 1 桁おきの目盛りのとき 2〜9 倍。ほかは無し）"""
+        if not self._log or self._y_ticks_req is not None:
+            return []
+        return _log_ticks(lo, hi, plot_h, tick_h)[1]
+
     def _y_text(self, v, step_dec):
         if self._y_format is not None:
-            return self._y_format.format(v=_clean(v))
+            return self._y_format.format(**_fmt_fields(v, self._log))
+        if self._log:
+            return _log_tick_text(v)
         return f"{_clean(v):,.{step_dec}f}" if step_dec else f"{int(round(v)):,}"
 
     def _x_ticks(self, lo, hi, plot_w, x_of):
@@ -922,7 +1115,7 @@ class Chart:
 
     def _tag_text(self, s, v):
         fmt = s["tag"]
-        return _value_text(fmt, self._y_format, s["dec"], v)
+        return _value_text(fmt, self._y_format, s["dec"], v, self._log)
 
     def _resolve(self, duration):
         """配置して、描く場面（_Renderer に渡すもの）を作る"""
@@ -972,6 +1165,7 @@ class Chart:
             for v in views:
                 vals = self._y_ticks(v[0], v[1], plot_h, tick_h)
                 dec = max([_decimals(abs(t)) for t in vals] or [0])
+                # 対数の軸は目盛りごとのけた（0.001 と 1,000 を同じけたにしない。_log_tick_text）
                 ytexts[v] = [(t, self._y_text(t, dec)) for t in vals]
             ysps = [self._text(s, ts, pal["muted"]) for v in views for _t, s in ytexts[v]]
             need = (max(sp.w for sp in ysps) + _YLABEL_GAP) if ysps else 0
@@ -1020,6 +1214,7 @@ class Chart:
         yticks = {}
         for v, lst in ytexts.items():
             yticks[_vkey(v)] = [(t, self._text(s, ts, pal["muted"]), s) for t, s in lst]
+        yminor = {_vkey(v): self._y_minor(v[0], v[1], plot_h, tick_h) for v in ytexts}
 
         # --- 系列 ---
         series = [self._scene_series(s, x_of) for s in self._series]
@@ -1058,7 +1253,7 @@ class Chart:
             "opacity": self._opacity, "drift": 0.0, "shift_max": 0,
             "tag_box": self._tag_box(), "duration": duration,
             "tick_size": ts, "label_size": ls, "font": self._font, "weight": self._weight,
-            "y_format": self._y_format, **timing,
+            "y_format": self._y_format, "log": self._log, "yminor": yminor, **timing,
         }
 
     def _resolve_bg(self, duration, xlo, xhi, items, zooms):
@@ -1078,9 +1273,11 @@ class Chart:
             return px0 + (f - xlo) / (xhi - xlo) * (px1 - px0)
         views = [base] + [z["y"] or base for z in zooms]
         yticks = {}
+        yminor = {}
         for v in views:
             vals = self._y_ticks(v[0], v[1], (py1 - py0) / k, 40)
             yticks[_vkey(v)] = [(t, None, None) for t in vals]
+            yminor[_vkey(v)] = self._y_minor(v[0], v[1], (py1 - py0) / k, 40)
         series = [self._scene_series(s, x_of) for s in self._series]
         rules, marks, spans = [], [], []
         for e in items:
@@ -1103,7 +1300,7 @@ class Chart:
             "opacity": self._opacity, "drift": self._drift, "shift_max": Ww - W,
             "tag_box": None, "duration": duration, "tick_size": self._tick_size,
             "label_size": self._label_size, "font": self._font, "weight": self._weight,
-            "y_format": self._y_format,
+            "y_format": self._y_format, "log": self._log, "yminor": yminor,
         }
 
     def _tag_box(self):
@@ -1122,8 +1319,18 @@ class Chart:
             vals = [min(vals), max(vals), vals[0], vals[-1]]
             if "dec" not in s:
                 s["dec"] = min(max(_decimals(abs(v)) for v in vals), 3)
-            for v in vals:
-                txt = _value_text(s["tag"], self._y_format, s["dec"], v)
+            fmt = self._y_format if s["tag"] is True else s["tag"]
+            if self._log:
+                # 対数の軸: 線の先は桁をまたいで補間されるので、範囲に入る桁ごとの字も測る
+                lo_v, hi_v = min(vals), max(vals)
+                for kk in range(math.floor(math.log10(lo_v)), math.ceil(math.log10(hi_v)) + 1):
+                    for m in (1.0, 9.99):
+                        if lo_v <= m * 10.0 ** kk <= hi_v:
+                            vals.append(m * 10.0 ** kk)
+            texts = [_value_text(s["tag"], self._y_format, s["dec"], v, self._log) for v in vals]
+            # {ja}・{short} は値の範囲に入る各単位の「8,888＋単位」も測る（単位が変わる途中の値）
+            texts += _unit_samples(fmt, vals)
+            for txt in texts:
                 # 桁が増える途中の値（9.9 → 10.0 など）も入るよう、数字を 8 に置き換えて測る
                 wide = re.sub(r"\d", "8", txt)
                 sp = self._text(wide, self._label_size, s["color"], plate=True)
@@ -1311,6 +1518,7 @@ class Chart:
             used.update(["line", "muted"])
         p = {
             "mode": self._mode, "size": [self._W, self._H], "padding": self._pad,
+            **({"y_scale": "log"} if self._log else {}),   # 対数の軸は使ったときだけ
             "x": self._x_key(), "y": None if self._yr is None else [fk.norm(v) for v in self._yr],
             "series": series, "items": items,
             "colors": {k: list(self._pal[k]) for k in sorted(used)},
@@ -1340,7 +1548,9 @@ class Chart:
 
         duration: 秒。None は最後の要素が描き終わる秒 + 1.0 秒。それより短いと ValueError。
         戻り値の obj.figure: x(v)・y(v)（値 → キャンバスの px。y は最初の縦の範囲）・
-        t_at(x)・plot（枠の (x0, y0, x1, y1)）・size・duration・mode。
+        t_at(x)・head(t)（t 秒の最初の系列の線の先の (x, y) px。対数の軸・寄りを通す。描き始める
+        前は最初の点。カメラの追従や札・odometer を線の先に重ねる口）・plot（枠の
+        (x0, y0, x1, y1)）・size・duration・mode。
         build の後に足した要素は、この Object には入らない。
         """
         fn = "chart.build"
@@ -1384,8 +1594,14 @@ class Chart:
             f = ax.conv("v", v)
             return (plot[0] + (f - xlo) / (xhi - xlo) * (plot[2] - plot[0])) / k
 
+        log = self._log
+
         def y_of(v):
             _require_number("chart.figure.y", "v", v)
+            if log:
+                self._check_positive("chart.figure.y", "v", v)
+                lo, hi = math.log10(base[0]), math.log10(base[1])
+                return (plot[3] - (math.log10(v) - lo) / (hi - lo) * (plot[3] - plot[1])) / k
             return (plot[3] - (v - base[0]) / (base[1] - base[0]) * (plot[3] - plot[1])) / k
 
         def t_at(v):
@@ -1393,7 +1609,18 @@ class Chart:
                 raise ValueError("chart.figure.t_at: 系列がありません")
             return t_of(first, ax.conv("v", v))
 
-        info = {"x": x_of, "y": y_of, "t_at": t_at,
+        probe = {}
+
+        def head(t):
+            _require_number("chart.figure.head", "t", t)
+            if first is None:
+                raise ValueError("chart.figure.head: 系列がありません")
+            r = probe.get("r")
+            if r is None:
+                r = probe["r"] = _Renderer(scene)     # 位置を求めるだけ（層は作らない）
+            return r.head_xy(0, float(t))
+
+        info = {"x": x_of, "y": y_of, "t_at": t_at, "head": head,
                 "plot": tuple(v / k for v in plot), "size": (self._W, self._H),
                 "duration": duration, "mode": self._mode,
                 "y_range": base}
@@ -1411,6 +1638,45 @@ def _vkey(v):
     return (round(v[0], 9), round(v[1], 9))
 
 
+def _log_ticks(lo, hi, plot_h, tick_h):
+    """対数の軸の目盛り: (字のある値の列, 字の無い補助線の値の列)。
+
+    10 の累乗を s 桁おき（s の倍数の指数）。s は「間隔が字の高さの 1.6 倍以上（_y_step と同じ
+    基準）かつ 8 本以下」になる最小。10 の累乗が 2 本に満たない（範囲が 1 桁ほど）なら 1-2-5 の
+    列、それも 2 本に満たなければ線形の目盛り。s=1 で 1 桁が _LOG_MINOR_PX 以上なら 2〜9 倍に
+    補助線。
+    """
+    a, b = math.log10(lo), math.log10(hi)
+    span = b - a
+    min_px = tick_h * 1.6
+    k0, k1 = math.ceil(a - 1e-9), math.floor(b + 1e-9)
+    if k1 - k0 + 1 >= 2:
+        per = plot_h / span                   # 1 桁の px
+        n = k1 - k0 + 1
+        s = n
+        for cand in range(1, n + 1):
+            ks = [kk for kk in range(k0, k1 + 1) if kk % cand == 0]
+            if cand * per >= min_px and len(ks) <= _AUTO_TICKS_MAX:
+                s = cand
+                break
+        major = [10.0 ** kk for kk in range(k0, k1 + 1) if kk % s == 0]
+        minor = []
+        if s == 1 and per >= _LOG_MINOR_PX:
+            for kk in range(k0 - 1, k1 + 1):
+                for m in range(2, 10):
+                    v = m * 10.0 ** kk
+                    if lo * (1 - 1e-9) <= v <= hi * (1 + 1e-9):
+                        minor.append(v)
+        return major, minor
+    vals = [m * 10.0 ** kk for kk in range(math.floor(a) - 1, math.ceil(b) + 1) for m in (1, 2, 5)]
+    vals = [v for v in vals if lo * (1 - 1e-9) <= v <= hi * (1 + 1e-9)]
+    if len(vals) >= 2:
+        return vals, []
+    step = _y_step(lo, hi, plot_h, tick_h)
+    j0, j1 = math.ceil(lo / step - 1e-9), math.floor(hi / step + 1e-9)
+    return [round(j * step, 10) for j in range(j0, j1 + 1)], []
+
+
 def _y_step(lo, hi, plot_h, tick_h):
     """縦の目盛りの間隔（4〜7 本ほど。字の札の高さの 1.6 倍より詰めない）"""
     rng = hi - lo
@@ -1423,12 +1689,15 @@ def _y_step(lo, hi, plot_h, tick_h):
     return 10.0 ** (e + 2)
 
 
-def _value_text(fmt, y_format, dec, v):
-    """値の札の字（fmt が True なら y_format か、値のけたの数）"""
+def _value_text(fmt, y_format, dec, v, log=False):
+    """値の札の字（fmt が True なら y_format か、値のけたの数）。log は対数の軸（小さい値を 0 に
+    丸めない: {v} は有効数字で丸め、既定の字は _log_value_text）"""
     if fmt is True:
         fmt = y_format
     if fmt is not None:
-        return fmt.format(v=_clean(round(v, 9)))
+        return fmt.format(**_fmt_fields(v, True) if log else _fmt_fields(round(v, 9)))
+    if log:
+        return _log_value_text(v, dec)
     return f"{v:,.{dec}f}" if dec else f"{int(round(v)):,}"
 
 
@@ -1463,6 +1732,7 @@ class _Renderer:
         self._vk = {}              # (系列, 範囲) → 値の札を描く点の番号
         self._dirty = None
         self._last_shift = None
+        self.log = bool(scene.get("log"))
         rw, rh = scene["render"]
         px0, py0, px1, py1 = scene["plot"]
         m = int(math.ceil(max([s.get("width", 2.0) for s in scene["series"]] + [2.0]) / 2 + 3))
@@ -1482,6 +1752,9 @@ class _Renderer:
                 continue
             if t > at:
                 u = fk.ease_io((t - at) / dur)
+                if self.log:                    # 対数の軸は桁の空間で補間する
+                    return ((_log_lerp(cur[0], target[0], u), _log_lerp(cur[1], target[1], u)),
+                            (cur, target, u))
                 return ((cur[0] + (target[0] - cur[0]) * u, cur[1] + (target[1] - cur[1]) * u),
                         (cur, target, u))
             break
@@ -1490,7 +1763,28 @@ class _Renderer:
     def py(self, v, view):
         _px0, py0, _px1, py1 = self.s["plot"]
         lo, hi = view
+        if self.log:
+            v, lo, hi = math.log10(v), math.log10(lo), math.log10(hi)
         return py1 - (v - lo) / (hi - lo) * (py1 - py0)
+
+    def head_xy(self, si, t):
+        """系列 si の線の先の (x, y)（Object の px。対数の軸・寄りを通す。figure.head が読む）。
+        描き始める前は最初の点、欠けた区間の中は直前の点。背景の型は流れた分を引く"""
+        s = self.s
+        ser = s["series"][si]
+        view, _tr = self.view(t)
+        h, _q = self.head(ser, t)
+        if h is None:
+            if ser["kind"] in _CONTINUOUS:
+                h = ser["points"][0]
+            else:
+                it = next(it for it in ser["items"] if ser["kind"] == "candle" or it[1] is not None)
+                h = (it[0], it[4] if ser["kind"] == "candle" else it[1])
+        k = s["k"]
+        shift = 0
+        if s["mode"] == "background":
+            shift = min(s["shift_max"], int(math.floor(s["drift"] * t + 1e-9)))
+        return (h[0] / k - shift, self.py(h[1], view) / k)
 
     def head(self, ser, t):
         """系列の線の先: (x px, 値) か None（描き始める前・欠けた区間の中は直前の点）"""
@@ -1518,6 +1812,8 @@ class _Renderer:
                 if a[0] <= hx <= b[0]:
                     if ser["kind"] == "step" or b[0] <= a[0]:
                         v = a[1] if hx < b[0] else b[1]
+                    elif self.log:              # 対数の軸は桁の空間で（描いた直線の上）
+                        v = _log_lerp(a[1], b[1], (hx - a[0]) / (b[0] - a[0]))
                     else:
                         v = a[1] + (b[1] - a[1]) * (hx - a[0]) / (b[0] - a[0])
                     return (hx, v), q
@@ -1661,7 +1957,7 @@ class _Renderer:
 
     def _value_sprite(self, ser, v):
         sprites = ser.setdefault("_vsp", {})
-        txt = _value_text(ser["values"], self.s["y_format"], ser["dec"], v)
+        txt = _value_text(ser["values"], self.s["y_format"], ser["dec"], v, self.log)
         sp = sprites.get(txt)
         if sp is None:
             sp = _make_text(self.s["fn"], txt, ser["value_size"], self.s["pal"]["fg"], False,
@@ -1915,7 +2211,7 @@ class _Renderer:
                     continue
                 hy = self.py(h[1], view)
             a = _ease_out((t - ser["at"]) / _TAG_FADE)
-            txt = _value_text(ser["tag"], s["y_format"], ser["dec"], h[1])
+            txt = _value_text(ser["tag"], s["y_format"], ser["dec"], h[1], self.log)
             sp = _make_text(s["fn"], txt, s["label_size"], ser["color"], True,
                             s["font"], s["weight"])
             dy = track[si][fi] if si in track else 0.0
@@ -1988,6 +2284,8 @@ class _Renderer:
         dst = fk.canvas(rw, rh)
         px0, py0, px1, py1 = s["plot"]
         main = s["mode"] == "main"
+        if self.log:
+            self._minor_lines(dst, view, trans)
         # 目盛り（範囲が変わる途中は前後の目盛りを入れ替える）
         if trans is None:
             sets = [(s["yticks"].get(_vkey(view)) or self._ticks_for(view), 1.0)]
@@ -2028,6 +2326,35 @@ class _Renderer:
 
     def _ticks_for(self, view):
         return []
+
+    def _minor_lines(self, dst, view, trans):
+        """対数の軸の字の無い細い線（2〜9 倍）。範囲が変わる途中は目盛りと同じに入れ替える"""
+        s = self.s
+        px0, py0, px1, py1 = s["plot"]
+        mins = s.get("yminor") or {}
+        if trans is None:
+            sets = [(mins.get(_vkey(view), []), 1.0)]
+        else:
+            a_m, b_m = mins.get(_vkey(trans[0]), []), mins.get(_vkey(trans[1]), [])
+            av, bv = {round(v, 9) for v in a_m}, {round(v, 9) for v in b_m}
+            u = trans[2]
+            sets = [([v for v in a_m if round(v, 9) not in bv], 1.0 - _seg(u, 0.0, 0.55)),
+                    ([v for v in b_m if round(v, 9) not in av], _seg(u, 0.45, 1.0)),
+                    ([v for v in a_m if round(v, 9) in bv], 1.0)]
+        main = s["mode"] == "main"
+        k = s["k"]
+        for vals, a in sets:
+            if a <= 0.004:
+                continue
+            for v in vals:
+                y = self.py(v, view)
+                if y < py0 - 0.5 or y > py1 + 0.5:
+                    continue
+                if trans is None:
+                    y = round(y)
+                fk.polyline(dst, [(px0, y), (px1, y)],
+                            _alpha(s["pal"]["dim"], _GRID_ALPHA * _MINOR_ALPHA * a),
+                            _MINOR_W * k * (1.5 if not main else 1.0), cap="butt")
 
     # --- 線 ---
 
@@ -2340,6 +2667,12 @@ def _merge_boxes(boxes, W, H):
     return out
 
 
+def _log_lerp(a, b, u):
+    """正の値 a から b へ、桁の空間（log10）で u（0..1）だけ進んだ値"""
+    la = math.log10(a)
+    return 10.0 ** (la + (math.log10(b) - la) * u)
+
+
 def _alpha(rgba, a):
     r, g, b, al = rgba
     return (r, g, b, al * fk.clamp01(a))
@@ -2379,32 +2712,40 @@ def _over_cov(np, dst, cov, x0, y0, rgba):
 
 # --- 入口 ---
 
-def chart(*, x=None, y=None, mode="main", x_ticks=None, y_ticks=None, x_format=None,
-          y_format=None, size=None, padding=40, label_size=36, tick_size=32, opacity=None,
-          drift=None, font=None, weight=None, colors=None):
+def chart(*, x=None, y=None, y_scale="linear", mode="main", x_ticks=None, y_ticks=None,
+          x_format=None, y_format=None, size=None, padding=40, label_size=36, tick_size=32,
+          opacity=None, drift=None, font=None, weight=None, colors=None):
     """データのグラフ（線・階段・面・ローソク足・棒）の動く図。
 
     x: 横の範囲 (左端, 右端)。None は系列・印・帯から自動。値は数値・日時（datetime・date・
       ISO の文字列）・時刻（'HH:MM'。その日の 0 時からの秒）のどれか（全部同じ種類）。
     y: 縦の範囲 (下端, 上端)。None は値・基準線を含むきりのよい範囲（棒は 0 を含む）。
+    y_scale: 'linear'（既定）/ 'log'（対数の軸。桁が何桁も変わる値向け）。log の系列は line / step
+      だけで、値・基準線・寄り・y・y_ticks は正。範囲の自動は 10 の累乗へ切り捨て・切り上げ（余白なし）、
+      目盛りは 10 の累乗を字が重ならないだけ何桁かおき（1 桁おきで 1 桁が 48px 以上なら 2〜9 倍に
+      字なしの細い線）。線の先の値・今の値の札・寄りの途中の範囲は桁の空間で進む。
     mode: 'main'（主役。軸・目盛り・札あり）/ 'background'（背景。字なし・不透明度 0.35・
       太めの線をぼかして、毎秒 drift px で左へ流れる）。
     x_ticks: 横の目盛り。None は字が重ならない間隔を自動で選ぶ。数値の軸は間隔、日時・時刻の
       軸は単位（'minute' / 'hour' / 'day' / 'month' / 'year'）か (単位, 数)。値のリスト・
       (値, 字) のリストも可（[] で目盛りなし）。
-    y_ticks: 縦の目盛り。None は自動（4〜7 本）。間隔か値のリスト（[] で無し）。
+    y_ticks: 縦の目盛り。None は自動（4〜7 本）。間隔か値のリスト（[] で無し。対数の軸はリストか None）。
     x_format: 横の目盛りの字の書式（数値は {v}、日時は {year} {month} {day} {hour} {minute}
       {second} {wd}、時刻は {hour} {minute} {second}）。
     y_format: 縦の目盛りの字の書式（{v}。例 '{v}万円'・'{v:.0f}%'）。readout=True / values=True の
-      札にも使う。None は値のけたに合わせた数（3 けたごとにカンマ）。
+      札にも使う。None は値のけたに合わせた数（3 けたごとにカンマ）。{ja}（万・億・兆・京）と
+      {short}（K・M・B・T）は有効3桁へ丸めて単位を1つ選んだ字（1.75e11 → 1,750億 / 175B。
+      readout・values の書式でも使え、線形の軸でも可）。
     size: キャンバス (幅, 高さ) px（省略時は Project の解像度）。padding: 余白 px。
     label_size / tick_size: 札（印・今の値）の字・目盛りと基準線の札の字の大きさ px。
     opacity: 全体の不透明度（既定 1、背景は 0.35）。drift: 背景の流れる速さ px/秒（既定 14）。
     font / weight: フォント。colors: 図の色の差し替え {名前: 色}
       （fg / accent / muted / line / dim / panel）。
-    戻り値は Chart（series / rule / mark / span / zoom を足してから build()）。
+    戻り値は Chart（series / rule / mark / span / zoom を足してから build()）。build() の Object の
+    obj.figure.head(t) は t 秒の最初の系列の線の先の (x, y) px（対数の軸・寄りを通す。札・odometer・
+    カメラの追従を線の先に合わせる口）。
     """
-    return Chart(x=x, y=y, mode=mode, x_ticks=x_ticks, y_ticks=y_ticks, x_format=x_format,
-                 y_format=y_format, size=size, padding=padding, label_size=label_size,
+    return Chart(x=x, y=y, y_scale=y_scale, mode=mode, x_ticks=x_ticks, y_ticks=y_ticks,
+                 x_format=x_format, y_format=y_format, size=size, padding=padding, label_size=label_size,
                  tick_size=tick_size, opacity=opacity, drift=drift, font=font, weight=weight,
                  colors=colors)

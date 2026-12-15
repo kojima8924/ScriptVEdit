@@ -1259,7 +1259,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 `chart`（`fx_chart.py`。データのグラフ: 線・階段・面・ローソク足・棒）の規則:
 
 - API は小さく保つ: 要素は `series` / `rule` / `mark` / `span` / `zoom` の5つ（mark / span は timeline と
-  同じ考え方。数字が回る見出しなどは odometer を `obj.figure.x` / `y` の位置へ重ねる）。
+  同じ考え方。数字が回る見出しなどは odometer を `obj.figure.x` / `y` / `head(t)` の位置へ重ねる）。
 - 線の先は x に比例して進む（`t_at(x)`）。mark / span の `at=None` は「最初の系列の線の先が着く秒」で、
   build のときに決める（鍵には None のまま入る。系列の値と at・dur が鍵にあるので同一出力なら同一鍵）。
 - **線は塊（16 点）ごとの被覆率の層を最大値で足す**（`_line_draw` / `_poly_cov`）。描き終えた塊は層に
@@ -1278,6 +1278,23 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   毎秒 drift px で整数の画素ずつずらして切り出す。流れる間は毎コマ絵が変わるので生成物は大きい。
 - 配置の手順（目盛りの間引き・札の段・札のずらし）も鍵に入らないので、変えたら `_CHART_VER` を上げて
   `tests/golden/chart/` を作り直す。
+- **対数の軸（`y_scale="log"`。smallfigs M3）は値を桁の空間へ写すのを `_Renderer.py` の1か所でする**
+  （場面の値・範囲は元の値のまま持つ）。桁の空間で補間するのは `view`（寄りの途中の範囲）と `head`（線の先の
+  点の間）で、どちらも `_log_lerp`。点と点の間の線は写した点を結ぶ直線なので、線の先は描いた線の上に乗る。
+  **線形の軸の式は1文字も変えない**（`self.log` の分岐の外は前と同じ浮動小数の計算。既存の図の画素・鍵は
+  同じ）。鍵の `"y_scale"` は log のときだけ（`_CHART_VER` は据え置き）。目盛りは `_log_ticks`（10 の累乗を
+  s 桁おき・1-2-5・線形の順。2〜9 倍の細い線は場面の `yminor` を `_minor_lines` が描く）。系列の種類と
+  値の正は構築時に止める（`series`・`rule`・`zoom`・`y`・`y_ticks`。1e-300〜1e300 の外も。10 の累乗へ広げた
+  範囲が float を溢れないように）。**字のけたは log のときだけ別の関数**（`_log_tick_text`・`_log_value_text`・
+  `_fmt_fields(v, log=True)` の `_clean_log`）。0.001 未満（`_LOG_EXP_BELOW`）と 1e15 以上（`_LOG_EXP_ABOVE`。
+  float の整数は 2^53 を超えると正確でない）は `_exp_text` の指数の表記。`{ja}`・`{short}` も仮数が 1e15 以上なら
+  値ごと指数の表記（`_UNIT_EXP_ABOVE`）: 線形の `_decimals` の 6 けた・札の 3 けた・`round(v, 9)` を
+  log に通すと 1e-7 の字が 0 になる。0.001 未満は指数の表記（`_exp_text`）。線形の軸の字は前のまま。
+- 書式の `{ja}`・`{short}` は `_fmt_fields` が `{v}` と一緒に当てる（`_y_text`・`_value_text`・
+  `_check_format` の見本）。使わない書式の字は前と同じ。今の値の札の幅（`_tag_box`）は、書式が `{ja}`・
+  `{short}` を使うときだけ `_unit_samples`（範囲に入る各単位の「8,888＋単位」）も測る。
+- `figure.head(t)`（T29。カメラの追従の口）は build の場面から作った `_Renderer` の `head_xy` を呼ぶ
+  （位置を求めるだけで層は作らない。描画と同じ `view`・`head`・`py` を通るので、配置を再実装しない）。
 
 `framed_text`（`fx_framedtext.py`。枠つきの字: 決め言葉の囲み・西暦の札・判）の規則:
 
