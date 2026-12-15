@@ -2317,11 +2317,27 @@ class Project:
                     filter_parts.append(
                         f"{''.join(side_refs)}amix=inputs={len(side_refs)}"
                         f":normalize=0,apad{hold_tail}[dside{ai}]")
+                # 本線の末尾を欠かさない（FFmpeg 8 の sidechaincompress は本線の EOF を
+                # 受けた時点で、検出用枝の届いていない分の本線を捨てて終わる。検出用枝が
+                # 遅れて届く（相手がまだ鳴っている・検出用枝の計算が重い）と、下げた音の
+                # 最後が実行ごとに不定に欠けた。実測で最大約 1.1 秒。docs/plan/area_audio.md の
+                # M0 の結果）。本線を apad で無限に延ばして EOF を渡さず、
+                # 長さは本線の写しを音量 0 にして amix(duration=first) の先頭に置いて
+                # 決める（amix は先頭入力の残りを出し切ってから終わる。0 を足すだけなので圧縮後の値は変わらない）
                 my_ref = audio_labels[ai]
                 filter_parts.append(
-                    f"{my_ref}[dside{ai}]sidechaincompress="
+                    f"{my_ref}asplit[dlen{ai}][dmain{ai}]")
+                filter_parts.append(
+                    f"[dmain{ai}]apad[dmainp{ai}]")
+                filter_parts.append(
+                    f"[dmainp{ai}][dside{ai}]sidechaincompress="
                     f"threshold={p['threshold']}:ratio={p['ratio']}"
-                    f":attack={p['attack']}:release={p['release']}[duck{ai}]")
+                    f":attack={p['attack']}:release={p['release']}[dcomp{ai}]")
+                filter_parts.append(
+                    f"[dlen{ai}]volume=0[dzero{ai}]")
+                filter_parts.append(
+                    f"[dzero{ai}][dcomp{ai}]amix=inputs=2:duration=first"
+                    f":normalize=0[duck{ai}]")
                 audio_labels[ai] = f"[duck{ai}]"
 
             if len(audio_labels) == 1:

@@ -12,7 +12,7 @@ amix / sidechaincompress / acrossfade の出力のチャンネル配置とサン
 - ただし duck_under の検出用枝だけは揃える**前**から取る（ステレオ化の -3dB が
   sidechaincompress の検出に乗ると、モノラルのナレーションでダッキングが浅くなる）
 - audio_sequence / video_sequence の acrossfade 入力も揃え、鍵にも反映する
-- from_project の鍵の audio_graph は音声のあるサブプロジェクトだけ上げる
+- from_project の鍵の audio_graph は音声のあるサブプロジェクトだけ上げる（duck_under を含むものは 5）
   （映像だけなら出力が変わらないので据え置く＝同一出力なら同一鍵）
 - 実レンダ: モノラル 24kHz を先頭、ステレオ 44.1kHz を2番目に置いても
   出力は 48kHz・2ch で、ステレオ側の左右差が保たれる
@@ -244,7 +244,9 @@ def test_duck_under_sidechain_taps_before_format(tmp_path):
     assert f"[apre0]{AF}[a0]" in parts
     # 検出用枝はチャンネル構成を変えず、周波数だけ本線へ揃える
     assert f"[dside_src1]{_SIDECHAIN_FORMAT},apad[dside1]" in parts
-    assert "[a1][dside1]sidechaincompress=" in graph
+    # 本線は写しを取ってから apad で延ばして下げ、長さは写し（音量 0）で決める（末尾を欠かさない）
+    assert "[a1]asplit[dlen1][dmain1]" in parts
+    assert "[dmainp1][dside1]sidechaincompress=" in graph
     assert "[a0][duck1]amix=inputs=2:normalize=0[aout]" in parts
     assert "[aout]loudnorm=" in graph
     # 最終SRは normalize_audio の既定（48000）＝混ぜる前の統一形式と同じ
@@ -375,6 +377,17 @@ def test_from_project_audio_graph_version_only_for_audio_subprojects(
     assert audio_sigs == ["audio_graph=4"]
     assert audio_obj.has_audio is True
     assert audio_obj.source != video_obj.source
+
+    # duck_under を含むものだけ 5（下げた音の末尾を欠かさないグラフ。含まないものは 4 のまま）
+    duck_sigs, duck_obj = subproject(
+        "duck",
+        f"Object({str(png)!r}).time(1)\n"
+        f"v = Object({mono!r})\n"
+        "v.show(1)\n"
+        f"Object({mono!r}).show(1) <= duck_under(v)\n")
+    assert duck_sigs == ["audio_graph=5"]
+    assert duck_obj.has_audio is True
+    assert duck_obj.source != audio_obj.source
 
 
 # --- 実レンダ -----------------------------------------------------------------

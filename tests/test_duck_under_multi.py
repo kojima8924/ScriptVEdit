@@ -123,8 +123,12 @@ def test_single_other_graph_taps_before_format(tmp_path):
     assert parts[1] == f"[apre0]{_MIX_AUDIO_FORMAT}[a0]"
     assert f"[dside_src1]{_SIDECHAIN_FORMAT},apad[dside1]" in parts
     assert "channel_layouts" not in _SIDECHAIN_FORMAT
-    assert ("[a1][dside1]sidechaincompress=threshold=0.03:ratio=6"
-            ":attack=20:release=250[duck1]") in parts
+    assert "[a1]asplit[dlen1][dmain1]" in parts
+    assert "[dmain1]apad[dmainp1]" in parts
+    assert ("[dmainp1][dside1]sidechaincompress=threshold=0.03:ratio=6"
+            ":attack=20:release=250[dcomp1]") in parts
+    assert "[dlen1]volume=0[dzero1]" in parts
+    assert "[dzero1][dcomp1]amix=inputs=2:duration=first:normalize=0[duck1]" in parts
     # ミックス側は揃えた後の [a0] をそのまま使う（dmix の分岐はもう無い）
     assert parts[-1] == "[a0][duck1]amix=inputs=2:normalize=0[aout]"
     assert "dmix" not in graph
@@ -156,7 +160,7 @@ def test_multiple_others_are_mixed_into_one_sidechain(tmp_path):
                 in parts)
     assert ("[dside_m0_0][dside_m0_1][dside_m0_2]"
             "amix=inputs=3:normalize=0,apad[dside0]") in parts
-    assert "[a0][dside0]sidechaincompress=" in graph
+    assert "[dmainp0][dside0]sidechaincompress=" in graph
     assert parts[-1] == "[duck0][a1][a2][a3]amix=inputs=4:normalize=0[aout]"
 
     # リスト形式でも同じグラフになる
@@ -181,14 +185,15 @@ def test_one_voice_ducked_by_two_bgms_is_split_once(tmp_path):
                    "amb <= duck_under(n)\n"))
     graph = _graph(p.render(str(tmp_path / "o.mp4"), dry_run=True)["main"])
     parts = graph.split(";")
-    heads = [x for x in parts if "asplit" in x]
+    # 下げる側の本線の写し（[aK]asplit[dlenK][dmainK]）は除いて数える
+    heads = [x for x in parts if "asplit" in x and "[dlen" not in x]
     assert len(heads) == 1, heads
     assert heads[0].startswith("[1:a]")
     assert heads[0].endswith(",asplit=3[apre0][dside_src1][dside_src2]"), heads[0]
     assert f"[apre0]{_MIX_AUDIO_FORMAT}[a0]" in parts
     for ai in (1, 2):
         assert f"[dside_src{ai}]{_SIDECHAIN_FORMAT},apad[dside{ai}]" in parts
-        assert any(x.startswith(f"[a{ai}][dside{ai}]sidechaincompress=")
+        assert any(x.startswith(f"[dmainp{ai}][dside{ai}]sidechaincompress=")
                    for x in parts)
     assert parts[-1] == "[a0][duck1][duck2]amix=inputs=3:normalize=0[aout]"
 

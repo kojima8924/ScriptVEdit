@@ -661,6 +661,14 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
   sidechaincompress に保持は無く、release だけでは読点ごとに BGM が戻る。包絡は相手が1つでも
   48kHz モノラル（`_SIDECHAIN_MIX_FORMAT`）で作り、**`apad` の後**に置く（相手が止んだ後の
   無音の間も保持を数えるため）。`hold=0` のグラフは従来と同一。回帰は `tests/test_duck_hold.py`。
+- **下げる本線は apad で延ばし、長さは本線の写しで決める**（`[aK]asplit[dlenK][dmainK]` →
+  `[dmainK]apad` → `sidechaincompress` → `[dlenK]volume=0` を先頭にした `amix=inputs=2:duration=first:normalize=0`）。
+  FFmpeg 8 の `sidechaincompress` は本線の EOF を受けた時点で、検出用枝のまだ届いていない分の本線を
+  捨てて終わる。相手が本線の終わりの後も鳴っている（検出用枝が素材の読み込みを待つ）と、下げた音の
+  最後が実行ごとに不定に欠けた（実測 0〜1.1 秒。本線が 48kHz の素材で途中にリサンプラが無いと出やすい）。
+  `amix` は先頭入力の残りを出し切ってから終わるので長さは本線どおり、0 を足すだけなので値は
+  欠けなかった回とビット単位で同じ。**本線をそのまま `sidechaincompress` へ渡す形に戻さないこと。**
+  `from_project` は duck_under を含むサブプロジェクトだけ `audio_graph=5`。回帰は `tests/test_duck_tail.py`。
 - 48000 は `normalize_audio()` の `sample_rate` 既定値・libopus の固定値と同じ。
 
 ### `normalize_audio(mode="linear")` は測定パス → 一定の増幅（`loudness.py`）

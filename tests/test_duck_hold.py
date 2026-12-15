@@ -139,7 +139,7 @@ def test_graph_with_hold_builds_envelope_after_apad(tmp_path):
     # 相手が1つでも 48kHz モノラルへまとめ、apad の後で包絡にする
     assert (f"[dside_src1]aresample=48000:ochl=mono:rematrix_maxval=1,apad,{hold}[dside1]"
             in g), g
-    assert "sidechaincompress=threshold=0.05:ratio=8:attack=20:release=250[duck1]" in g
+    assert "sidechaincompress=threshold=0.05:ratio=8:attack=20:release=250[dcomp1]" in g
 
 
 def test_graph_with_hold_and_multiple_targets(tmp_path):

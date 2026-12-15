@@ -1175,10 +1175,21 @@ class Object:
         #    （旧版は先頭入力の形式に潰れた音声を焼いていたため再生成させる）。
         # 4: duck_under の検出用枝を形式統一の前から取る（3 の途中版はモノラルの
         #    ナレーションを -3dB で検出し、ダッキングが浅い音声を焼いていた）。
+        # 5: duck_under で下げた音の末尾が欠けないよう、本線を apad で延ばし
+        #    長さを本線の写し（音量 0）と amix(duration=first) で決める（4 までは
+        #    下げた音の最後が不定に欠けた音声を焼いていた）。duck_under を含む
+        #    サブプロジェクトだけ上げる（含まないものは音声グラフが変わらない）。
         # 音声の無いサブプロジェクトは音声グラフに出力が左右されないので 2 に
         # 据え置く（上げると同一出力なのに Web/重い合成ごと作り直しになる。
         # CLAUDE.md §5「同一出力なら同一鍵」）。
-        sigs.append("audio_graph=4" if sub_has_audio else "audio_graph=2")
+        sub_has_duck = sub_has_audio and any(
+            isinstance(o, Object) and o.has_audio
+            and any(e.name == "duck_under" for e in o.audio_effects)
+            for o in sub_project.objects)
+        if sub_has_duck:
+            sigs.append("audio_graph=5")
+        else:
+            sigs.append("audio_graph=4" if sub_has_audio else "audio_graph=2")
         sigs.append(f"ev={_ENGINE_VER}")
         key = _sig_key(sigs)
         cache_path = os.path.join(_ARTIFACT_DIR, "subproject", f"{key}.webm")
