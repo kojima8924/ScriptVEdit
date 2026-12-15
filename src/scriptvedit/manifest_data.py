@@ -1390,12 +1390,12 @@ _MANIFEST_NOTES = {
         "numpy・opencv-python・Pillow が要る（framekit と同じ。描画のときに遅延 import）",
     ],
     "annotate": [
-        "戻り値は組み立て役。box / underline / dim / zoom / label を積んで build() で透過動画 Object にする"
+        "戻り値は組み立て役。box / underline / focus / zoom / label を積んで build() で透過動画 Object にする"
         "（obj.figure.area(t)・obj.figure.rect(r, t)・obj.figure.rects が付く）",
         "矩形はどれも元の画像の px の (x0, y0, x1, y1)（左上と右下）か、annotate(rects={名前: 矩形}) の"
         "名前（知らない名前は近い名前つきの ValueError。鍵には解いた数値が入る）。ken_burns の "
         "(x, y, w, h) とは形が違う（右下が左上より左上にあると ValueError）。線の太さ・あきは画面の px",
-        "dur=0 はカット: at 以降の最初のコマから終わった状態（box・underline・dim・zoom・label 共通）",
+        "dur=0 はカット: at 以降の最初のコマから終わった状態（box・underline・focus・zoom・label 共通）",
         "underline は矩形（か名前）の並びも受け、1行ずつの下線へ展開する（行 i は dur × 幅 i ÷ 幅の合計の"
         "秒で、前の行の終わりに始まる。1行ずつ積んだのと同じ鍵）",
         "zoom(rect, at=None, *, land=None, dur=1.0): land は寄り終える秒。land だけ → at = land − dur、"
@@ -1408,10 +1408,18 @@ _MANIFEST_NOTES = {
         "（at は現れ終わる秒。出ている間に切り出しが動かない札だけ rect にキャンバスの px の箱）",
         "キャンバスは size の上下左右に margin（既定 24px）の透明な余白を足した大きさ。"
         "move(x=0.5, y=0.5, anchor='center') で枠が画面の中央に来る",
-        "dim は1つずつ順に積む（穴が次の矩形へ移る。dim(None) で戻す）。zoom も区間を重ねない",
-        "寄りでは印と暗くする穴が画像の座標についていく。矩形が見えている範囲の外へ出た印は描かない",
+        "focus(rect, at=0, *, dim=0.6, shape='rect'|'ellipse'|'band', feather=0, pad=8, dur=0.3): 画像の"
+        "見えている範囲のうち、穴（矩形を pad px 広げた形）の外を黒で dim の濃さに暗くする。ellipse は"
+        "矩形に内接する楕円、band は左右を見えている範囲の外まで延ばした帯（行だけ残す）。feather > 0 は"
+        "縁から外へ feather px で smoothstep に暗くなる（0 は鋭い縁）。feather・pad はキャンバスの px",
+        "focus は1つずつ順に積む（穴の矩形・pad・形・feather・暗さが次の focus へ移る。focus(None) で"
+        "戻す。区間の重なりは ValueError）。zoom も区間を重ねない",
+        "annotate(hide=[矩形か名前, …]): 矩形の中を元の画像の px で 14px の升目の平均 → σ 14/3 px の"
+        "ぼかしにして隠す（氏名など）。時刻は無く、寄っても同じ範囲が隠れる。画像の外は ValueError。"
+        "鍵には並べ替えた数値が入る",
+        "寄りでは印と照らしの穴が画像の座標についていく。矩形が見えている範囲の外へ出た印は描かない",
         "印が出そろって止まっている区間は前のコマを使い回すので、time() で長く出しても軽い",
-        "矢印・ぼかしは持たない",
+        "矢印・照らしのぼかし（focus の blur）は持たない",
         "numpy・opencv-python・Pillow が要る（framekit と同じ。描画のときに遅延 import）",
     ],
     "glint": [
@@ -1787,10 +1795,12 @@ _MANIFEST_EXAMPLES = {
     "annotate": ("a = annotate('shots/page.png', size=(1600, 900))\n"
                  "a.underline((212, 388, 1180, 426), at=1.2)  # 引用の一文に下線（左から引く）\n"
                  "a.box((640, 520, 812, 560), at=2.0)         # 別の語を赤で囲む\n"
-                 "a.dim((640, 520, 812, 560), at=2.0)         # まわりを暗く\n"
+                 "a.focus((640, 520, 812, 560), at=2.0)       # まわりを暗く\n"
                  "a.zoom((400, 300, 1300, 806), at=3.0)       # 寄る（印もついていく）\n"
                  "a.build().time(6) <= move(x=0.5, y=0.5, anchor='center')\n"
-                 "b = annotate('shots/doc.png', rects={'quote': (212, 380, 1180, 470)})\n"
+                 "R = {'quote': (212, 380, 1180, 470), 'name': (40, 90, 300, 150)}\n"
+                 "b = annotate('shots/doc.png', rects=R, hide=['name'])   # 氏名を隠す\n"
+                 "b.focus('quote', at=1.0, shape='band', feather=40)   # 行の帯の外を暗く\n"
                  "b.label('quote', '2019年の声明', at=1.2)      # 引用の上に札\n"
                  "b.zoom('quote', land=4.0, dur=2.5)           # 4.0 秒に寄り終える"),
     "glint": ("g = glint('logos/acme.png', size=(640, 240))   # 枠に収めて中央。白地の JPEG は角丸の板\n"

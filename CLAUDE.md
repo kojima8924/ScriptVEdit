@@ -1058,7 +1058,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 | text_transition / odometer | `fx_textmove.py` | `_TEXTMOVE_VER` | `tests/golden/textmove/`（字は同梱の自作フォント `svtm_block.ttf`。作り直しは同じ所の `make_font.py`、fonttools が要る） |
 | flow_graph / flow_tree | `fx_flow.py` | `_FLOW_VER` | `tests/golden/flow/` |
 | globe | `fx_globe.py` | `_GLOBE_VER` | `tests/golden/globe/` |
-| annotate（画像の矩形に囲み・下線・暗くする・寄り・札） | `fx_annotate.py` | `_ANNOTATE_VER` | `tests/golden/annotate/` |
+| annotate（画像の矩形に囲み・下線・照らし・寄り・札・隠す） | `fx_annotate.py` | `_ANNOTATE_VER` | `tests/golden/annotate/` |
 | glint（ロゴなどの画像に光の帯が一度走る） | `fx_glint.py` | `_GLINT_VER` | `tests/golden/glint/` |
 | timeline | `fx_timeline.py` | `_TIMELINE_VER` | `tests/golden/timeline/` |
 | chart（データのグラフ: 線・階段・面・ローソク足・棒） | `fx_chart.py` | `_CHART_VER` | `tests/golden/chart/` |
@@ -1136,9 +1136,9 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   取り違えは右下が左上より左上になるので ValueError で案内する）か、`annotate(rects=)` の名前
   （`Annotate._resolve_rect` が解く。知らない名前は近い名前つきの ValueError。`figure.rect` も名前を
   受け、`figure.rects` が名前 → 矩形）。線の太さ・あき・角は画面の px。
-- **dur=0 はカット**（box・underline・dim・zoom・label。`fk.dur(zero=True)`）: `_started` /
+- **dur=0 はカット**（box・underline・focus・zoom・label。`fk.dur(zero=True)`）: `_started` /
   `_progress` が dur=0 だけ「t ≥ at」で分ける（dur > 0 は今までどおり「t > at」と (t − at) / dur）。
-  at のコマから終わった状態。dim / zoom の区間の重なり（`_overlaps`）は dur=0 を点として見る
+  at のコマから終わった状態。focus / zoom の区間の重なり（`_overlaps`）は dur=0 を点として見る
   （同じ秒の点どうし・区間の始まりの点も重なり）。
 - zoom の `land` は `validate._require_span(fn, at, land, dur, 1.0)` で始まりへ解く（at と land の両方を
   書いて dur が既定の 1.0 なら dur を書いていない扱い）。鍵には解いた at が入る。
@@ -1157,6 +1157,20 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   申告は `fk.text_meta`（札の Sprite）と札ごとの part（`label1`…。at は現れ終わる秒、出ている間に
   切り出しが動かない札だけ rect にキャンバスの px の箱。一度も描かれない札は
   申告しない（出始めが図の尺以降なら警告）。鍵の字は描かれなくても入る）。決め方・描き方を変えたら `_ANNOTATE_VER`。
+- **照らし（focus。旧 dim）**: 穴の形は2つの数 ρ（角を楕円の弧で丸める率）・e（左右を見えている範囲の
+  外まで延ばす率）で持つ（rect = (0, 0)・ellipse = (1, 0)・band = (0, 1)。`_FOCUS_SHAPES`）。
+  `_focus_at` が focus から focus へ矩形・pad・暗さ・ρ・e・feather を補間する。描画（`_focus_layer`）は
+  ρ = feather = 0 なら dim の頃と同じ「範囲 − 穴∩範囲」の正確な被覆率（e で延ばした帯もこの経路）、
+  それ以外は `_focus_weight`（画素の中心の符号つき距離: 辺は正確・楕円の角は放射方向の近似。
+  feather > 0 は smoothstep(d / feather)、0 は clip(d + 0.5)）を、穴を feather（0 なら 1px）+ 1px 広げた箱の中だけ
+  計算して範囲の被覆率に掛ける。穴の中の重みは厳密に 0（focus なしと同じ画素）。
+  **鍵の中の名前は dim の頃のまま**（`dims`・`amount`。`"t"`）で、`rho`・`e`・`feather` は 0 でない
+  ときだけ入れる（矩形・鋭い縁の focus は dim の頃と同じ鍵・同じ画素。版は上げていない）。
+  dim の名前は残していない（`a.dim` は AttributeError、`amount=` は TypeError）。
+- **hide**（`annotate(hide=)`）: `_Renderer.__init__` が取り込みの最初（縮める前・端を複製して広げる前）に、
+  どの矩形も元の画像から作った絵（`_hide_patch`: 矩形の左上の画素から数えた 14px の升目の平均 →
+  σ 14/3 の GaussianBlur。範囲の外の画素は混ぜない）を、並べ替えた順に貼る（積む順に依らない）。
+  hide の無い図は取り込みの手順も画素も前と同じ。鍵の `hide` はあるときだけ、並べ替えた数値。
 - Effect にせず framekit の上のファクトリにした: ffmpeg の drawbox は縁がにじまず角丸も時刻で
   伸びる線も描けず、crop は整数の画素でしか動かない（寄りがふらつく）。印を寄りに追従させるには
   画像の座標で描く必要がある。既存の `ken_burns`（動画全体の整数の切り出し）・`spotlight`
@@ -1172,7 +1186,8 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 - 矩形が見えている範囲に掛からない印は描かない（寄った先の外の印が余白に浮かない）。掛かる印は
   見えている範囲を margin だけ広げた所で切る。
 - 鍵: 画像の内容指紋（`files=`）・枠・余白・切り出し・frame（描くときだけ太さも）・印（積んだ順）・
-  dim と zoom（時刻順に並べ替える。積む順は鍵に入らない）・札（あるときだけ。積んだ順）。名前は
+  focus と zoom（時刻順に並べ替える。積む順は鍵に入らない）・hide（あるときだけ。並べ替える）・
+  札（あるときだけ。積んだ順）。名前は
   解いた数値、land は解いた at、underline の並びは展開した印で入る。描き方を変えたら `_ANNOTATE_VER` を上げる。
 
 `glint`（`fx_glint.py`。企業ロゴなどのライトスイープ）の規則:

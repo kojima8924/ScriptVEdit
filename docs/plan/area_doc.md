@@ -118,6 +118,17 @@ with scene("原文", 10) as sc:  # 傾きはカメラ（scene M6 の後）
 - **見本**: 1600×1000 の文書の画像・size=(1280, 720) で、引用に下線と札、見えている範囲の右下に stripe、`zoom("quote", land=語の秒 − 0.7, dur=1.2)`。生成（エンコード込み）約 3.9 秒、.mov の各コマが draw_frame と一致。
 - スナップショットは test142（`tests/layers/test142_annotate_label.py`。同梱フォントの ASCII の札。`_FIGURE_FONT_DEPENDENT_TESTS`）。金型は `label_plate`・`label_stripe`（同梱フォント）。
 
+### 8.2 M2 で実装して決めた細部（実装は `fx_annotate.py`）
+- **focus の形**: `_FOCUS_SHAPES` が shape → (ρ, e)。角の楕円の半径 ρ·w/2・ρ·h/2 の w・h は、pad で広げて e で延ばした後の穴の幅・高さ。e の延ばし先は左右それぞれ「穴の端と見えている範囲の端の外側の方」から feather + 2 px 外（e=1 で左右の縁が見えている範囲に掛からない）。
+- **重み**: ρ = feather = 0（rect と band の鋭い縁）は dim の頃の「範囲 − 穴∩範囲」の正確な被覆率（band は e で延ばした矩形をそのまま使う。rect は dim と同じ画素）。それ以外は `_focus_weight` が画素の中心の符号つき距離 d から w を出す: feather > 0 は smoothstep(clip(d / feather, 0, 1))、feather=0（楕円の鋭い縁）は clip(d + 0.5, 0, 1)。d は辺では辺に垂直な距離、ρ > 0 の角は楕円の中心からの放射方向の近似 |p − c|·(1 − 1/r)（r は楕円で正規化した半径。0 の位置が真の楕円と一致し、外へ単調）、ρ = 0 の角は角の点からの距離。w は穴を feather（0 なら 1px）+ 1px 広げた箱の中だけ計算し、外は 1。穴の中の w は厳密に 0（focus なしと同じ画素）。
+- **補間**: focus から focus へは矩形・pad・暗さ・ρ・e・feather を同じ smoothstep の進み具合で線形に補間する（rect → band は左右の端が見えている範囲の外へ伸び、ellipse → band は角の丸みが減りながら伸びる）。照らしていない所からは形・縁を次の focus の値にして暗さだけを増やし、focus(None) は暗さだけを減らす（減らし終えたら形も 0 に戻す）。
+- **dim=0**: M2 では ValueError（「0 より大きく。戻すときは focus(None)」）。M3 で blur > 0 なら許す。
+- **鍵**: `dims` の中の各 focus は dim の頃のキー（rect・t・dur・amount・pad）のままで、`rho`・`e`・`feather` は 0 でないときだけ足す（shape は解いた (ρ, e) で入るので、`shape="rect"` の明示は既定と同じ鍵）。focus(None) は dim(None) の頃と同じ形。`hide` はあるときだけ、並べ替えた数値の並び（`hide=[]` は無いのと同じ）。
+- **古い名前**: `a.dim` は作らない（AttributeError）。`focus(amount=)` は TypeError。
+- **hide**: 矩形に掛かる整数の画素の範囲（floor / ceil）を元の画像から取り、事前乗算の float で、範囲の左上の画素から数えた 14px の升目ごとの平均（端の升目は中の画素だけの平均）→ `cv2.GaussianBlur`（σ = 14/3・カーネルは σ から自動・端は複製。範囲の外の画素は混ぜない）。どの矩形も元の画像から作り、並べ替えた順に、取り込みの範囲へ貼る（重なっても積む順に依らない）。貼るのは端を複製して 2^n の倍数へ広げる前・面積平均で縮める前。hide の無い図は取り込みの手順を変えていない（画素も同じ）。受け口は矩形（か rects の名前）の並びで、4つの数をそのまま渡すと「並びで包む」案内の ValueError、文字列1つは TypeError、画像の外（±0.5px を超える）は ValueError。
+- **金型**: `focus_ellipse`（楕円・鋭い縁）・`focus_band`（帯・feather 24）・`focus_mid`（feather つきの矩形から楕円へ移る途中）・`hide`（見出しの左と本文の右を隠して寄る途中）。どれもフォントを使わない。
+- **見本**: 1600×1000 の文書の画像・size=(1280, 720) で、氏名の行を hide、1行の band → 語の ellipse（pad 14）→ 別の行の band（feather 60・dim 0.75。光の帯）→ その行へ zoom。生成（エンコード込み）約 4.4 秒、描画の中央値約 29ms・最大約 170ms（寄りのコマ）、.mov のコマが draw_frame と一致。楕円は pad 込みの矩形に内接するので、語の角まで明るく残すには pad を大きめにする。
+
 ## 9. やらないこと・後回し・ユーザに決めてもらうこと
 - **決定済み**: 傾きはカメラが持つ（T9）。判は専用の部品を作らず、M4 の見本で足りなければ考え直す。DOM から矩形を取る道具は今は本体に入れない（README §8.1）。
 - **やらない**: annotate の tilt、`stamp`、字の検出、`perspective_warp` への時間の式、札の衝突回避・引き出し線・矢印、資料を明るくする光、図が Cue を直に受ける口、focus・label の `land`。

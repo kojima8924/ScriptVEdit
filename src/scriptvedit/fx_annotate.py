@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
 """画像（スクリーンショット）の中の矩形に印を足す: annotate()
 
-画像を枠の中に収めて出し、時刻つきの印（囲み・下線・まわりを暗く）と寄り（切り出しの
+画像を枠の中に収めて出し、時刻つきの印（囲み・下線・まわりを暗くする照らし）と寄り（切り出しの
 矩形から矩形へ）を積んで、build() で1本の透過動画 Object にする（framekit.build。
 frames() と同じ qtrle・alpha つきの .mov）。
 
     a = annotate("shots/page.png", size=(1600, 900), crop=(0, 120, 1920, 1200))
     a.underline((212, 388, 1180, 426), at=1.2)      # 引用の一文に 1.2 秒で下線（左から引く）
     a.box((640, 520, 812, 560), at=2.0)             # 2.0 秒で別の語を赤で囲む
-    a.dim((600, 500, 1300, 580), at=2.0)            # 同じ時刻にまわりを暗くする
+    a.focus((600, 500, 1300, 580), at=2.0)          # 同じ時刻にまわりを暗くする
     a.zoom((500, 380, 1400, 886), at=3.0, dur=1.2)  # 3.0 秒から寄る（印もいっしょに動く）
     a.build().time(6) <= move(x=0.5, y=0.5, anchor="center")
 
-    b = annotate("shots/doc.png", rects={"quote": (212, 380, 1180, 470)})   # 名前つきの矩形
+    b = annotate("shots/doc.png", rects={"quote": (212, 380, 1180, 470),
+                                         "name": (40, 90, 300, 150)}, hide=["name"])  # 氏名を隠す
+    b.focus("quote", at=1.0, shape="band", feather=40)   # 行の帯の外を暗く（縁はなめらか）
     b.label("quote", "2019年の声明", at=1.2)         # 引用の上に札（板つきの字）
     b.zoom("quote", land=4.0, dur=2.5)              # 4.0 秒に寄り終える（1.5 秒から寄る）
 
@@ -28,9 +30,17 @@ frames() と同じ qtrle・alpha つきの .mov）。
   はみ出せる。move(anchor="center") で置けば枠が画面の中央に来る。
 - 囲み（box）: 矩形の外側に pad px あけた角丸の枠。dur 秒で現れる（不透明度）。
 - 下線（underline）: 矩形の下端から gap px 下に、左から右へ dur 秒で引く線（丸い端）。
-- 暗く（dim）: 画像の見えている範囲のうち、矩形（pad px 広げる）の外を黒で暗くする。
-  dim を重ねると穴が次の矩形へ dur 秒で移る。dim(None, at=) で明るさを戻す。
-  印は暗くする層の上に描く（印は暗くならない）。
+- 照らし（focus）: 画像の見えている範囲のうち、穴（矩形を pad px 広げた形）の外を黒で暗くする。
+  穴の形は shape で 'rect'（矩形）・'ellipse'（矩形に内接する楕円）・'band'（左右を見えている
+  範囲の外まで延ばした行の帯）。中では2つの数で持つ: ρ = 角を楕円の弧（半径 ρ·w/2, ρ·h/2）で
+  丸める率、e = 左右の端を見えている範囲の外まで延ばす率（rect = (0, 0)、ellipse = (1, 0)、
+  band = (0, 1)）。重み（穴の中 0、外 1）は縁から外への距離 d で、feather > 0 は
+  smoothstep(d / feather)、feather=0 は画素の被覆率（d は辺では正確、楕円の角では放射方向の近似）。
+  focus を重ねると穴の矩形・pad・ρ・e・feather・暗さが dur 秒で次の focus へ移る。
+  focus(None, at=) で明るさを戻す。印は暗くする層の上に描く（印は暗くならない）。
+- 隠す（annotate(hide=)）: 矩形（か名前）の中を、元の画像の px で 14px の升目の平均（モザイク）→
+  σ 14/3 px のぼかし、にした絵へ置き換える。画像の取り込みの最初（縮める前）に、どの矩形も元の
+  画像から作って貼るので、寄っても同じ範囲が隠れ、積む順に依らない。時刻は持たない。
 - 寄り（zoom）: いまの切り出しから rect へ dur 秒で切り出しを動かす（寄る・引く・横へ動く）。
   印と暗くする穴は画像の座標についていく。矩形が見えている範囲の外へ出た印は描かない
   （掛かっている印は、見えている範囲を margin だけ広げた所で切る）。
@@ -40,7 +50,7 @@ frames() と同じ qtrle・alpha つきの .mov）。
   収まる最初の候補: 指定の側 → 同じ側の内外の逆 → 反対の側の外。無ければ警告してキャンバスの
   内へ寄せる）。切り出しが止まっているコマは整数の位置に置く。札は印の上に描く。
 - until: 囲み・下線・札を消す秒（_OUT_DUR 秒で薄れる）。None なら最後まで残る。
-- dur=0 はカット: at 以降の最初のコマから終わった状態（box・underline・dim・zoom・label 共通）。
+- dur=0 はカット: at 以降の最初のコマから終わった状態（box・underline・focus・zoom・label 共通）。
 - 画像の取り込み: 切り出しの全部を覆う範囲だけを切り出してから（縦長のページでも重くならない）、
   一番寄ったときの倍率が 1 未満なら 2 のべき乗の分の 1 へ面積平均で縮める（倍率がちょうど
   2^-n なので位置がずれない）。描く変換は framekit.blit（端数位置・縮小は INTER_AREA → 双線形）。
@@ -50,7 +60,7 @@ frames() と同じ qtrle・alpha つきの .mov）。
 既存の部品との違い: ken_burns は動画全体の切り出しを整数の画素で動かす Effect で、
 印を画像の座標へついていかせられない。spotlight は diagram（SVG）の円の暗幕、mask は
 画像のアルファで切り抜く Effect。annotate は「1枚の画像の上に、元の画素座標で印を時刻つきで
-足す」ことだけを受け持つ（札は label。矢印・ぼかしは持たない）。
+足す」ことだけを受け持つ（札は label・隠すのは hide。矢印は持たない）。
 
 重さ（実測。Windows・Python 3.10・numpy 2.0・opencv 4.13。size=(1600, 900)・1920x1080 の画像）:
 1コマの描画の中央値で、止まっている区間は前のコマの使い回しでほぼ 0、下線が伸びるコマは約 35ms、
@@ -80,7 +90,10 @@ _ANNOTATE_VER = "1"
 _SIZE_MIN, _SIZE_MAX = 16, 4096    # size の一辺（px）。キャンバスは margin の分だけ大きい
 _MARGIN = 24                       # 枠の外の透明な余白（印がはみ出せる幅）
 _OUT_DUR = 0.25                    # until の後に消えるまでの秒
-_DIM_AMOUNT = 0.6                  # dim の既定の暗さ（黒の不透明度）
+_FOCUS_DIM = 0.6                   # focus の既定の暗さ（黒の不透明度）
+# focus の形 → (ρ, e)。ρ = 角を楕円の弧で丸める率、e = 左右の端を見えている範囲の外まで延ばす率
+_FOCUS_SHAPES = {"rect": (0.0, 0.0), "ellipse": (1.0, 0.0), "band": (0.0, 1.0)}
+_HIDE_CELL = 14                    # hide の升目（元の画像の px）。ぼかしの σ は _HIDE_CELL / 3
 _RECT_TOL = 0.5                    # 画像の外へはみ出してよい量（px。端の読み取りの誤差）
 _CUT_EPS = 1e-9                    # dur=0 のカット: at のコマ（浮動小数の誤差の分だけ手前も含む）
 
@@ -139,6 +152,31 @@ def _rects_arg(fn, rects, img_size):
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"{fn}: rects の名前は空でない文字列にしてください: {name!r}")
         out[name] = _rect(fn, f"rects[{name!r}]", r, img_size)
+    return out
+
+
+def _hide_arg(fn, hide, named, img_size):
+    """annotate(hide=) を検証して [(x0, y0, x1, y1), …] にする（名前は rects= から解く）"""
+    if hide is None:
+        return []
+    if isinstance(hide, (str, bytes)) or not isinstance(hide, (list, tuple)):
+        raise TypeError(
+            f"{fn}: hide は矩形（か rects の名前）の並びで指定してください: {hide!r}")
+    if len(hide) == 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                              for v in hide):
+        raise ValueError(
+            f"{fn}: hide は矩形の並びです。1つでも [(x0, y0, x1, y1)] のように並びで包んでください")
+    out = []
+    for i, r in enumerate(hide):
+        if isinstance(r, str):
+            if r not in named:
+                have = ", ".join(repr(k) for k in named) or "（rects= が無い）"
+                raise ValueError(
+                    f"{fn}: hide[{i}] の名前 {r!r} は rects にありません（ある名前: {have}）"
+                    f"{_suggest_hint(r, list(named))}")
+            out.append(tuple(named[r]))
+        else:
+            out.append(_rect(fn, f"hide[{i}]", r, img_size))
     return out
 
 
@@ -246,13 +284,15 @@ def _mark_state(ev, t):
     return alpha, prog
 
 
-def _dim_at(spec, t):
-    """t 秒の暗くする穴と暗さ: (穴の矩形（元の画像の px）or None, 穴の広げ幅 px, 暗さ 0..1)。
+def _focus_at(spec, t):
+    """t 秒の照らし: (穴の矩形（元の画像の px）or None, 穴の広げ幅 px, 暗さ 0..1, ρ, e, feather)。
 
-    暗くしていない所から: 穴は次の矩形のまま暗さだけが増える。暗くしている所から別の矩形へ:
-    穴の矩形・広げ幅・暗さがなめらかに移る。dim(None) へ: 穴はそのまま暗さだけが減る。
+    照らしていない所から: 穴は次の focus の形のまま暗さだけが増える。照らしている所から別の
+    focus へ: 穴の矩形・広げ幅・暗さ・ρ・e・feather がなめらかに移る。focus(None) へ: 穴は
+    そのまま暗さだけが減る。
     """
     rect, pad, amount = None, 0.0, 0.0
+    rho, e, feather = 0.0, 0.0, 0.0
     for d in spec["dims"]:
         if not _started(t, d["t"], d["dur"]):
             break
@@ -262,15 +302,64 @@ def _dim_at(spec, t):
                 amount *= 1.0 - p
                 if p >= 1.0:
                     rect, pad, amount = None, 0.0, 0.0
+                    rho, e, feather = 0.0, 0.0, 0.0
         elif rect is None:
             rect, pad, amount = tuple(d["rect"]), d["pad"], d["amount"] * p
+            rho, e, feather = d["rho"], d["e"], d["feather"]
         else:
             rect = _lerp_rect(rect, d["rect"], p)
             pad += (d["pad"] - pad) * p
             amount += (d["amount"] - amount) * p
+            rho += (d["rho"] - rho) * p
+            e += (d["e"] - e) * p
+            feather += (d["feather"] - feather) * p
         if p < 1.0:
             break
-    return rect, pad, amount
+    return rect, pad, amount, rho, e, feather
+
+
+def _focus_hole(hole, view, e, feather):
+    """穴の矩形（キャンバスの px。pad 込み）を e の率だけ左右へ延ばす（見えている範囲 view の
+    外 feather + 2 px まで延ばしきると、左右の縁は見えている範囲に掛からない）"""
+    x0, y0, x1, y1 = hole
+    if e > 0:
+        lo = min(x0, view[0]) - feather - 2.0
+        hi = max(x1, view[2]) + feather + 2.0
+        x0 += (lo - x0) * e
+        x1 += (hi - x1) * e
+    return (x0, y0, x1, y1)
+
+
+def _focus_weight(np, X, Y, hole, rho, feather):
+    """画素の中心 (X[j], Y[i]) の照らしの重み w（穴の中 0、外 1）。(len(Y), len(X)) の float32。
+
+    穴 = 矩形 hole の角を楕円の弧（半径 ρ·w/2, ρ·h/2）で丸めた形。縁からの符号つきの距離は、
+    辺では正確（辺に垂直な距離）、角では楕円の中心からの放射方向の近似（ρ=0 の角は角の点からの
+    距離で正確）。feather > 0 は smoothstep(d / feather)（d は外への距離。穴の中は 0）、
+    feather=0 は clip(d + 0.5, 0, 1)（画素の被覆率の近似。縁は真の形から 0.5px 以内）。
+    """
+    x0, y0, x1, y1 = hole
+    rx, ry = rho * (x1 - x0) / 2.0, rho * (y1 - y0) / 2.0
+    Xr, Yc = X[None, :], Y[:, None]
+    signed = np.maximum(np.maximum(x0 - Xr, Xr - x1), np.maximum(y0 - Yc, Yc - y1))
+    ux = np.maximum(x0 + rx - Xr, Xr - (x1 - rx))      # 角の弧の中心より外か（横）
+    uy = np.maximum(y0 + ry - Yc, Yc - (y1 - ry))      # （縦）
+    corner = (ux > 0) & (uy > 0)
+    if corner.any():
+        cux = np.broadcast_to(ux, signed.shape)[corner]
+        cuy = np.broadcast_to(uy, signed.shape)[corner]
+        dist = np.hypot(cux, cuy)
+        if rx > 0 and ry > 0:
+            r = np.hypot(cux / rx, cuy / ry)               # 1 が楕円の弧の上
+            signed[corner] = dist * (1.0 - 1.0 / r)
+        else:
+            signed[corner] = dist
+    if feather > 0:
+        u = np.clip(signed / feather, 0.0, 1.0)
+        w = u * u * (3.0 - 2.0 * u)
+    else:
+        w = np.clip(signed + 0.5, 0.0, 1.0)
+    return w.astype(np.float32)
 
 
 def _mark_end(ev):
@@ -439,9 +528,10 @@ class Annotate:
     """
 
     def __init__(self, path, img_size, size, margin, crop, frame, frame_width, palette,
-                 rects=None):
+                 rects=None, hide=()):
         self._path = path
         self._rects = dict(rects or {})
+        self._hide = [tuple(r) for r in hide]
         self._img = img_size
         self._size = size
         self._margin = margin
@@ -456,8 +546,8 @@ class Annotate:
 
     def __repr__(self):
         return (f"Annotate({os.path.basename(self._path)}, {self._size[0]}x{self._size[1]}, "
-                f"印={len(self._marks)}, dim={len(self._dims)}, zoom={len(self._zooms)}, "
-                f"札={len(self._labels)})")
+                f"印={len(self._marks)}, focus={len(self._dims)}, zoom={len(self._zooms)}, "
+                f"札={len(self._labels)}, hide={len(self._hide)})")
 
     def _resolve_rect(self, fn, name, value):
         """矩形の引数（4つの数か rects= の名前）を元の画像の px の tuple にする"""
@@ -534,30 +624,42 @@ class Annotate:
         self._marks.extend(rows)
         return self
 
-    def dim(self, rect, at=0, *, amount=_DIM_AMOUNT, pad=8, dur=0.3):
-        """rect の外を at 秒から dur 秒で暗くする（スポットライト）。None で明るさを戻す。
+    def focus(self, rect, at=0, *, dim=_FOCUS_DIM, shape="rect", feather=0, pad=8, dur=0.3):
+        """rect の外を at 秒から dur 秒で暗くする（照らし）。None で明るさを戻す。
 
         rect: 明るいまま残す矩形（元の画像の px の (x0, y0, x1, y1) か rects= の名前）か None。
-          すでに暗くしているときは、穴が次の矩形へ dur 秒で移る。
-        amount: 暗さ（黒の不透明度。0〜1）。pad: 穴を矩形より広げる px（囲みの枠が穴に入る）。
+          すでに照らしているときは、穴の矩形・pad・形・feather・暗さが dur 秒で次の focus へ移る。
+        dim: 暗さ（黒の不透明度。0 より大きく 1 以下）。
+        shape: 穴の形 'rect'（矩形）・'ellipse'（pad 込みの矩形に内接する楕円）・'band'（左右を
+          見えている範囲の外まで延ばした帯。行だけ残して暗くする）。
+        feather: 縁のぼかしの幅 px（0 は鋭い縁。> 0 は穴の縁から外へ feather px で
+          smoothstep により暗さが dim に達する）。
+        pad: 穴を矩形より広げる px（囲みの枠が穴に入る）。feather・pad はキャンバスの px
+          （図の中の寄りで変わらない）。
         dur: 移るのにかける秒（0 は at のコマから移り終えている）。
-        暗くするのは画像の見えている範囲だけ（余白は透明のまま）。
+        暗くするのは画像の見えている範囲だけ（余白は透明のまま）。focus は区間を重ねずに順に積む。
         """
-        fn = "annotate.dim"
+        fn = "annotate.focus"
         r = None if rect is None else self._resolve_rect(fn, "rect", rect)
         at = fk.sec(fn, "at", at)
         dur = fk.dur(fn, "dur", dur, zero=True)
-        amount = _num(fn, "amount", amount, 0, 1)
-        if amount <= 0:
-            raise ValueError(f"{fn}: amount は 0 より大きくしてください（戻すときは dim(None)）")
+        dim = _num(fn, "dim", dim, 0, 1)
+        if dim <= 0:
+            raise ValueError(f"{fn}: dim は 0 より大きくしてください（戻すときは focus(None)）")
+        _require_choice(fn, "shape", shape, tuple(_FOCUS_SHAPES))
+        feather = _num(fn, "feather", feather, 0, 2000)
+        pad = _num(fn, "pad", pad, 0, 200)
         for d in self._dims:
             if _overlaps(at, dur, d["t"], d["dur"]):
                 raise ValueError(
-                    f"{fn}: {at:g}〜{at + dur:g} 秒が、先に積んだ dim（{d['t']:g}〜"
-                    f"{d['t'] + d['dur']:g} 秒）と重なっています。dim は1つずつ順に積んでください")
-        self._dims.append({"rect": None if r is None else list(r), "t": at, "dur": dur,
-                           "amount": amount if r is not None else None,
-                           "pad": _num(fn, "pad", pad, 0, 200) if r is not None else None})
+                    f"{fn}: {at:g}〜{at + dur:g} 秒が、先に積んだ focus（{d['t']:g}〜"
+                    f"{d['t'] + d['dur']:g} 秒）と重なっています。focus は1つずつ順に積んでください")
+        if r is None:
+            self._dims.append({"rect": None, "t": at, "dur": dur, "amount": None, "pad": None})
+        else:
+            rho, e = _FOCUS_SHAPES[shape]
+            self._dims.append({"rect": list(r), "t": at, "dur": dur, "amount": dim, "pad": pad,
+                               "rho": rho, "e": e, "feather": feather})
         return self
 
     def zoom(self, rect, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic"):
@@ -652,6 +754,7 @@ class Annotate:
             "dims": dims, "marks": list(self._marks),
             "labels": [dict(lab) for lab in self._labels],
             "frame": self._frame, "frame_width": self._frame_width,
+            "hide": sorted(set(self._hide)),   # 同じ矩形を2回書いても同じ絵なので、鍵も1つに
         }
 
     def _params(self, spec):
@@ -660,13 +763,17 @@ class Annotate:
         札（labels）は札があるときだけ入れる（札の無い図の鍵は札を入れる前と同じ）。札は字と
         書式を入れず Sprite.sig（描いた絵の署名）と置き方を入れる（既定値を書いても同じ鍵）。
         build で決めた側と part は入れない（決め方を変えたら _ANNOTATE_VER を上げる）。
+        focus の鍵の中の名前は dim の頃のまま（dims・amount）。形と縁（rho・e・feather）は既定の 0 と
+        違うときだけ入れ（矩形・鋭い縁の focus の鍵は dim の頃と同じ）、hide は並べ替えて、
+        あるときだけ入れる。
         """
         params = {
             "size": list(spec["size"]), "margin": spec["margin"], "crop": list(spec["crop"]),
             "frame": None if spec["frame"] is None else list(spec["frame"]),
             "frame_width": spec["frame_width"] if spec["frame"] is not None else None,
             "marks": spec["marks"],
-            "dims": spec["dims"],
+            "dims": [{k: v for k, v in d.items() if k not in ("rho", "e", "feather") or v != 0}
+                     for d in spec["dims"]],
             "zooms": [{k: v for k, v in z.items() if k != "_f"} for z in spec["zooms"]],
         }
         if spec["labels"]:
@@ -676,6 +783,8 @@ class Annotate:
                  "inside": lab["inside"], "look": lab["look"], "gap": lab["gap"],
                  "size": lab["size"]}
                 for lab in spec["labels"]]
+        if spec["hide"]:
+            params["hide"] = [list(r) for r in spec["hide"]]
         return params
 
     def _end_time(self, spec):
@@ -805,6 +914,32 @@ def _axis_cov(np, lo, hi, n):
     return np.clip(np.minimum(idx + 1.0, hi) - np.maximum(idx, lo), 0.0, 1.0).astype(np.float32)
 
 
+def _hide_patch(np, cv2, im, rect):
+    """隠す矩形の絵: (左上 x, 左上 y, 事前乗算の float32 の配列)（元の画像の px）。
+
+    矩形に掛かる画素の範囲を元の画像から取り、矩形の左上の画素から数えた _HIDE_CELL px の
+    升目ごとの平均（端の升目は中にある画素だけの平均）にしてから、σ = _HIDE_CELL / 3 で
+    ぼかす（範囲の外の画素は混ぜない。端は複製）。
+    """
+    iw, ih = im.size
+    x0, y0 = max(0, int(math.floor(rect[0]))), max(0, int(math.floor(rect[1])))
+    x1, y1 = min(iw, int(math.ceil(rect[2]))), min(ih, int(math.ceil(rect[3])))
+    a = np.asarray(im.crop((x0, y0, x1, y1)).convert("RGBA"), dtype=np.uint8)
+    a = a.astype(np.float64) * (1.0 / 255.0)
+    a[..., :3] *= a[..., 3:4]
+    h, w = a.shape[:2]
+    ys, xs = np.arange(0, h, _HIDE_CELL), np.arange(0, w, _HIDE_CELL)
+    sums = np.add.reduceat(np.add.reduceat(a, ys, axis=0), xs, axis=1)
+    ny = np.diff(np.append(ys, h))
+    nx = np.diff(np.append(xs, w))
+    mean = sums / (ny[:, None] * nx[None, :])[..., None]
+    mosaic = np.repeat(np.repeat(mean, ny, axis=0), nx, axis=1).astype(np.float32)
+    out = cv2.GaussianBlur(mosaic, (0, 0), _HIDE_CELL / 3.0, borderType=cv2.BORDER_REPLICATE)
+    out[..., :3] = np.minimum(out[..., :3], out[..., 3:4])   # 事前乗算の色は α を超えない
+    out.flags.writeable = False
+    return x0, y0, out
+
+
 class _Renderer:
     """画像の取り込み・動かない層・前のコマを持つ描画役（build の draw の中で作る）"""
 
@@ -828,11 +963,27 @@ class _Renderer:
             x1 = min(iw, int(math.ceil(max(c[2] for c in crops))) + 2)
             y1 = min(ih, int(math.ceil(max(c[3] for c in crops))) + 2)
             rgba = np.asarray(im.crop((x0, y0, x1, y1)).convert("RGBA"), dtype=np.uint8)
+            # 隠す矩形は、どれも元の画像から作る（貼る順に依らない。並びは _spec で並べ替え済み）
+            patches = [_hide_patch(np, cv2, im, r) for r in spec.get("hide", ())]
         ph, pw = (-rgba.shape[0]) % step, (-rgba.shape[1]) % step
-        if ph or pw:          # 2^n の倍数へ、端の画素を複製して広げる（縮めた端が透けない）
-            rgba = cv2.copyMakeBorder(rgba, 0, ph, 0, pw, cv2.BORDER_REPLICATE)
-        src = rgba.astype(np.float32) * np.float32(1.0 / 255.0)
-        src[..., :3] *= src[..., 3:4]
+        if not patches:
+            if ph or pw:      # 2^n の倍数へ、端の画素を複製して広げる（縮めた端が透けない）
+                rgba = cv2.copyMakeBorder(rgba, 0, ph, 0, pw, cv2.BORDER_REPLICATE)
+            src = rgba.astype(np.float32) * np.float32(1.0 / 255.0)
+            src[..., :3] *= src[..., 3:4]
+        else:
+            # 隠した絵を、縮める前・端を広げる前に貼る（広げた端も隠した画素の複製になる）
+            src = rgba.astype(np.float32) * np.float32(1.0 / 255.0)
+            src[..., :3] *= src[..., 3:4]
+            for px, py, patch in patches:
+                ax, ay = px - x0, py - y0
+                bx0, by0 = max(0, ax), max(0, ay)
+                bx1 = min(src.shape[1], ax + patch.shape[1])
+                by1 = min(src.shape[0], ay + patch.shape[0])
+                if bx0 < bx1 and by0 < by1:
+                    src[by0:by1, bx0:bx1] = patch[by0 - ay:by1 - ay, bx0 - ax:bx1 - ax]
+            if ph or pw:
+                src = cv2.copyMakeBorder(src, 0, ph, 0, pw, cv2.BORDER_REPLICATE)
         if step > 1:
             src = cv2.resize(src, (src.shape[1] // step, src.shape[0] // step),
                              interpolation=cv2.INTER_AREA)
@@ -876,8 +1027,13 @@ class _Renderer:
             return dst
         return self.base(tuple(round(v, 6) for v in crop), paint)
 
-    def _dim(self, dst, crop, hole, amount):
-        """見えている範囲のうち、穴の外を黒で暗くする（被覆率は「範囲 − 穴∩範囲」で正確に）"""
+    def _focus_layer(self, dst, crop, hole, amount, rho, e, feather):
+        """見えている範囲のうち、穴の外を黒で暗くする。
+
+        ρ = feather = 0（矩形・帯の鋭い縁）は被覆率を「範囲 − 穴∩範囲」で正確に出す（dim の頃と
+        同じ画素）。それ以外は画素の中心の重み（_focus_weight）を範囲の被覆率に掛ける。重みが
+        1 未満になりうるのは穴を feather（0 なら 1px）+ 1px 広げた箱の中だけなので、そこだけ計算する。
+        """
         np = self.np
         _k, ox, oy, dw, dh = _fit(self.spec, crop)
         ax0, ay0, ax1, ay1 = ox, oy, ox + dw, oy + dh
@@ -885,9 +1041,26 @@ class _Renderer:
         ix1, iy1 = min(self.CW, int(math.ceil(ax1))), min(self.CH, int(math.ceil(ay1)))
         if ix0 >= ix1 or iy0 >= iy1:
             return
+        hole = _focus_hole(hole, (ax0, ay0, ax1, ay1), e, feather)
         cx = _axis_cov(np, ax0 - ix0, ax1 - ix0, ix1 - ix0)
         cy = _axis_cov(np, ay0 - iy0, ay1 - iy0, iy1 - iy0)
         a = np.outer(cy, cx)                       # 範囲の被覆率
+        if rho > 0 or feather > 0:
+            reach = (feather if feather > 0 else 1.0) + 1.0
+            bx0 = max(ix0, int(math.floor(hole[0] - reach)))
+            by0 = max(iy0, int(math.floor(hole[1] - reach)))
+            bx1 = min(ix1, int(math.ceil(hole[2] + reach)))
+            by1 = min(iy1, int(math.ceil(hole[3] + reach)))
+            if bx0 < bx1 and by0 < by1:
+                X = np.arange(bx0, bx1, dtype=np.float64) + 0.5
+                Y = np.arange(by0, by1, dtype=np.float64) + 0.5
+                a[by0 - iy0:by1 - iy0, bx0 - ix0:bx1 - ix0] *= _focus_weight(
+                    np, X, Y, hole, rho, feather)
+            a *= np.float32(amount)
+            part = dst[iy0:iy1, ix0:ix1]
+            part *= (np.float32(1.0) - a)[..., None]
+            part[..., 3] += a
+            return
         hx0, hy0 = max(hole[0], ax0), max(hole[1], ay0)
         hx1, hy1 = min(hole[2], ax1), min(hole[3], ay1)
         if hx0 < hx1 and hy0 < hy1:                # 穴∩範囲 ⊂ 範囲なので差は 0 以上
@@ -957,7 +1130,7 @@ class _Renderer:
     def frame(self, t):
         spec = self.spec
         crop = _crop_at(spec, t)
-        hole, pad, amount = _dim_at(spec, t)
+        hole, pad, amount, rho, e, feather = _focus_at(spec, t)
         states = [_mark_state(ev, t) for ev in spec["marks"]]
         labs = []
         for lab in spec.get("labels", ()):
@@ -966,7 +1139,7 @@ class _Renderer:
             labs.append((round(alpha, 6), round(x, 6), round(y, 6)) if alpha > 0 and seen
                         else None)
         sig = (tuple(round(v, 6) for v in crop),
-               None if hole is None else tuple(round(v, 6) for v in hole + (pad,)),
+               None if hole is None else tuple(round(v, 6) for v in hole + (pad, rho, e, feather)),
                round(amount, 6), tuple((round(a, 6), round(p, 6)) for a, p in states),
                tuple(labs))
         if sig == self.last_sig:
@@ -974,7 +1147,8 @@ class _Renderer:
         dst = self._base(crop).copy()
         if hole is not None and amount > 0:
             hx0, hy0, hx1, hy1 = _to_canvas(spec, crop, hole)
-            self._dim(dst, crop, (hx0 - pad, hy0 - pad, hx1 + pad, hy1 + pad), amount)
+            self._focus_layer(dst, crop, (hx0 - pad, hy0 - pad, hx1 + pad, hy1 + pad), amount,
+                              rho, e, feather)
         self._marks(dst, crop, states)
         for img, st in zip(self.label_imgs, labs):
             if st is not None:
@@ -989,8 +1163,8 @@ class _Renderer:
 # --- 公開の入口 ---
 
 def annotate(image, *, size=None, crop=None, margin=_MARGIN, frame=None, frame_width=3,
-             colors=None, rects=None):
-    """画像（スクリーンショット）に、時刻つきの囲み・下線・暗くする・寄りを足す組み立て役を返す。
+             colors=None, rects=None, hide=None):
+    """画像（スクリーンショット）に、時刻つきの囲み・下線・照らし・寄り・札を足す組み立て役を返す。
 
     image: 画像ファイルのパス（PNG / JPEG。見つからなければ asset() で探す）。
     size: 画像を収める枠 (幅, 高さ) px。None は Project の画面の大きさ。16〜4096。
@@ -1005,21 +1179,26 @@ def annotate(image, *, size=None, crop=None, margin=_MARGIN, frame=None, frame_w
     rects: 名前つきの矩形 {名前: (x0, y0, x1, y1)}（元の画像の px）。どのメソッドの rect・
       crop・figure.rect にも名前で渡せる（知らない名前は近い名前つきの ValueError）。
       鍵には解いた数値だけが入る（名前で書いても数値で書いても同じ鍵）。
+    hide: 隠す矩形（か rects の名前）の並び。矩形の中を、元の画像の px で 14px の升目の平均 →
+      σ 14/3 px のぼかし、にする（氏名などを隠す）。時刻は無く、寄っても同じ範囲が隠れる。
+      画像の外に出る矩形は ValueError。鍵には並べ替えた数値が入る（書く順に依らない）。
 
     印と寄りと札（時刻 at は動画の先頭からの秒。矩形は元の画像の px の (x0, y0, x1, y1) か
     rects の名前。dur=0 は at のコマから終わった状態。メソッドは自分を返すので続けて書ける）:
       a.box(rect, at=0, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)
       a.underline(rect, at=0, color="accent", width=5, gap=6, dur=0.4, until=None)
                                                         rect は矩形の並びも受ける（1行ずつに展開）
-      a.dim(rect, at=0, amount=0.6, pad=8, dur=0.3)     rect=None で明るさを戻す
+      a.focus(rect, at=0, dim=0.6, shape="rect", feather=0, pad=8, dur=0.3)
+                                                        rect=None で明るさを戻す。shape は
+                                                        'rect' / 'ellipse' / 'band'
       a.zoom(rect, at=None, land=None, dur=1.0, easing="ease_in_out_cubic")  land は寄り終える秒
       a.label(rect, text, at=0, side="top", align="start", inside=False, look="plate", size=36,
               gap=8, dur=0.25, until=None, **fmt)       rect=None は見えている範囲
       obj = a.build(duration=None)   → obj.figure.area(t)・obj.figure.rect(r, t)・obj.figure.rects
 
     鍵（framekit.build）: 画像の内容指紋（パスは入らない）・枠の寸法・余白・切り出し・
-    frame（描くときだけ太さも）・印と寄りの並び・札（あるときだけ。字の絵の署名 Sprite.sig と
-    置き方）・描画の版 _ANNOTATE_VER。
+    frame（描くときだけ太さも）・印と照らしと寄りの並び・hide（あるときだけ）・札（あるときだけ。
+    字の絵の署名 Sprite.sig と置き方）・描画の版 _ANNOTATE_VER。
     """
     fn = "annotate"
     path, img_size = _resolve_image(fn, image)
@@ -1052,4 +1231,6 @@ def annotate(image, *, size=None, crop=None, margin=_MARGIN, frame=None, frame_w
     pal = fk.palette(fn, colors)
     frame_rgba = None if frame is None else fk.color(fn, frame, pal)
     frame_width = _num(fn, "frame_width", frame_width, 0.5, 64)
-    return Annotate(path, img_size, (W, H), margin, crop, frame_rgba, frame_width, pal, named)
+    hides = _hide_arg(fn, hide, named, img_size)
+    return Annotate(path, img_size, (W, H), margin, crop, frame_rgba, frame_width, pal, named,
+                    hides)

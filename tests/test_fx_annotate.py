@@ -1,23 +1,26 @@
 # -*- coding: utf-8 -*-
-"""annotate()（画像の矩形に時刻つきの囲み・下線・暗くする・寄り）のテスト。
+"""annotate()（画像の矩形に時刻つきの囲み・下線・照らし・寄り・札・隠す）のテスト。
 
 固定すること:
   - 座標: 元の画像の px の矩形が、切り出しと枠への収め方どおりにキャンバスへ写る
     （figure.rect・figure.area）。縦横比の違う切り出しは枠の中央に置く
   - 囲み: rect の外側（pad px あけた所）にだけ描かれ、矩形の中の画素は変わらない。dur で現れる
   - 下線: 左端は動かず、右端が左から右へ伸びる（減速して止まる）
-  - 暗く: 見えている範囲のうち穴の外だけが (1 − amount) 倍に暗くなり、穴の中と余白は変わらない。
-    穴は次の dim の矩形へ移り、dim(None) で元の絵に戻る
+  - 照らし（focus）: 見えている範囲のうち穴の外だけが (1 − dim) 倍に暗くなり、穴の中と余白は
+    変わらない。穴は次の focus の矩形へ移り、focus(None) で元の絵に戻る
   - 寄り: 寄り終えたコマは、最初からその切り出しで描いたコマとほぼ同じ。印は画像の座標に
     ついていき、矩形が見えている範囲の外へ出た印は描かない
   - 取り込み: 切り出しの全部を覆う範囲だけを持ち、倍率が小さいときは 2^-n へ縮める
   - 止まっている区間は前のコマを使い回す
   - 決定性（同じ指定なら同じ画素・同じ鍵）。画像の中身で鍵が変わり、パスでは変わらない。
-    効かない値（frame の無い frame_width・dim / zoom を積む順）は鍵に入らない
+    効かない値（frame の無い frame_width・focus / zoom を積む順）は鍵に入らない
   - 範囲外・形の違い（(x, y, w, h) との取り違え）・重なりの ValueError
   - 実レンダ（ffmpeg）の生成物のコマが draw_frame と画素で一致する
-  - 金型 6 枚（tests/golden/annotate/。描き方を変えたら _ANNOTATE_VER を上げる。札の 2 枚は
+  - 金型 10 枚（tests/golden/annotate/。描き方を変えたら _ANNOTATE_VER を上げる。札の 2 枚は
     同梱の自作フォント svtm_block.ttf で描く）
+  - doc M2: focus の形（rect・ellipse・band）と縁（feather）。穴の中は focus なしと同じ画素（移りの
+    途中も）、feather の半分の距離で暗さが dim の半分、楕円の縁が真の楕円から 1px 以内で外へ単調。
+    hide（矩形の外は不変・中の 1px の市松が消える・寄っても同じ範囲が隠れる）。鍵とエラー
   - doc M1: dur=0 のカット（5つのメソッド）・zoom(land=)・名前つきの矩形（rects=・figure.rect・
     figure.rects）・underline の矩形の並び・札（label: キャンバスに収まる・寄りの間の相対位置・
     字と part の申告・順に描いたコマと単独で描いたコマの一致・鍵・置けないときの警告）
@@ -173,12 +176,12 @@ def test_underline_grows_from_left_and_decelerates():
     assert rights[2] - x0 > 0.8 * (x1 - x0)
 
 
-def test_dim_darkens_outside_hole_only():
+def test_focus_darkens_outside_hole_only():
     _dry()
     src = _page()
     hole = (32, 110, 400, 124)
     a = A.annotate(src, size=(320, 240), margin=12)
-    a.dim(hole, at=0.0, dur=0.1, amount=0.5, pad=4)
+    a.focus(hole, at=0.0, dur=0.1, dim=0.5, pad=4)
     o = a.build(duration=0.3)
     plain = A.annotate(src, size=(320, 240), margin=12).build(duration=0.3)
     d = fk.draw_frame(o, 8).astype(float)
@@ -194,13 +197,13 @@ def test_dim_darkens_outside_hole_only():
     assert d[:12, :, 3].max() == 0 and d[:, :12, 3].max() == 0
 
 
-def test_dim_moves_to_next_rect_and_none_restores():
+def test_focus_moves_to_next_rect_and_none_restores():
     _dry()
     src = _page()
     a = A.annotate(src, size=(320, 240), margin=12)
-    a.dim((32, 110, 400, 124), at=0.0, dur=0.2)
-    a.dim((32, 170, 400, 184), at=0.4, dur=0.2)
-    a.dim(None, at=0.8, dur=0.2)
+    a.focus((32, 110, 400, 124), at=0.0, dur=0.2)
+    a.focus((32, 170, 400, 184), at=0.4, dur=0.2)
+    a.focus(None, at=0.8, dur=0.2)
     o = a.build()
     plain = A.annotate(src, size=(320, 240), margin=12).build(duration=1.0)
     r2 = o.figure.rect((32, 170, 400, 184), 0)
@@ -286,7 +289,7 @@ def test_static_frames_reuse_previous_frame():
 def _scene(a):
     a.underline((32, 110, 400, 124), at=0.1)
     a.box((32, 140, 300, 154), at=0.3)
-    a.dim((32, 140, 300, 154), at=0.3)
+    a.focus((32, 140, 300, 154), at=0.3)
     a.zoom((0, 80, 480, 440), at=0.5, dur=0.4)
     return a
 
@@ -307,12 +310,12 @@ def test_determinism_same_pixels_and_same_key(tmp_path):
     _page("page2.png", seed=1)
     o4 = _scene(A.annotate("page2.png", size=(320, 240))).build()
     assert o4.source != o1.source
-    # 効かない値は鍵に入らない: frame が無いときの frame_width・dim / zoom を積む順・until=None
+    # 効かない値は鍵に入らない: frame が無いときの frame_width・focus / zoom を積む順・until=None
     o5 = _scene(A.annotate(src, size=(320, 240), frame_width=7)).build()
     assert o5.source == o1.source
     b = A.annotate(src, size=(320, 240))
     b.zoom((0, 80, 480, 440), at=0.5, dur=0.4)
-    b.dim((32, 140, 300, 154), at=0.3)
+    b.focus((32, 140, 300, 154), at=0.3)
     b.underline((32, 110, 400, 124), at=0.1, until=None)
     b.box((32, 140, 300, 154), at=0.3)
     assert b.build().source == o1.source
@@ -354,13 +357,13 @@ def test_range_errors():
         a.box((0, 0, 10, 10), at=1.0, until=0.5)
     with pytest.raises(ValueError, match="dur"):
         a.underline((0, 0, 10, 10), dur=-1)            # dur=0 はカット（負は誤り）
-    with pytest.raises(ValueError, match="amount"):
-        a.dim((0, 0, 10, 10), amount=0)
+    with pytest.raises(ValueError, match="dim"):
+        a.focus((0, 0, 10, 10), dim=0)
     with pytest.raises(ValueError, match="easing"):
         a.zoom((0, 0, 100, 100), easing="bouncy")
-    a.dim((0, 0, 10, 10), at=1.0, dur=0.5)
+    a.focus((0, 0, 10, 10), at=1.0, dur=0.5)
     with pytest.raises(ValueError, match="重なって"):
-        a.dim((0, 0, 20, 20), at=1.2)
+        a.focus((0, 0, 20, 20), at=1.2)
     a.zoom((0, 0, 100, 100), at=1.0, dur=1.0)
     with pytest.raises(ValueError, match="重なって"):
         a.zoom((0, 0, 200, 200), at=1.5)
@@ -390,7 +393,7 @@ def _same_frames(o1, o2, idx):
 _CUT_CALLS = {
     "box": lambda a, at: a.box((100, 100, 300, 150), at=at, dur=0),
     "underline": lambda a, at: a.underline((32, 110, 400, 124), at=at, dur=0),
-    "dim": lambda a, at: a.dim((32, 110, 400, 124), at=at, dur=0),
+    "focus": lambda a, at: a.focus((32, 110, 400, 124), at=at, dur=0),
     "zoom": lambda a, at: a.zoom((32, 100, 352, 340), at=at, dur=0),
     "label": lambda a, at: a.label((32, 110, 400, 124), "Cut", at=at, dur=0, font=_FONT, size=20),
 }
@@ -448,10 +451,10 @@ def test_named_rects_resolve_to_numbers():
     _dry()
     src = _page()
     a = A.annotate(src, size=(320, 240), rects=_R)
-    a.box("quote", at=0.2).underline("head", at=0.1).dim("quote", at=0.2).zoom("code", at=0.5)
+    a.box("quote", at=0.2).underline("head", at=0.1).focus("quote", at=0.2).zoom("code", at=0.5)
     o = a.build()
     b = A.annotate(src, size=(320, 240))
-    b.box(_Q, at=0.2).underline(_R["head"], at=0.1).dim(_Q, at=0.2).zoom(_R["code"], at=0.5)
+    b.box(_Q, at=0.2).underline(_R["head"], at=0.1).focus(_Q, at=0.2).zoom(_R["code"], at=0.5)
     assert b.build().source == o.source                      # 名前は解いた数値で鍵に入る
     assert o.figure.rects == {k: tuple(float(v) for v in r) for k, r in _R.items()}
     for t in (0, 0.7, 2.0):
@@ -696,13 +699,13 @@ def test_label_errors():
         a.label("quote", "x", background="red", font=_FONT)   # 板は plate が決める
     with pytest.raises(TypeError, match="'t'"):
         a.label("quote", "x", t=0.5)
-    # 重なった点（dur=0 のカットを同じ秒に2つ・区間の始まりに点）は zoom / dim で ValueError
+    # 重なった点（dur=0 のカットを同じ秒に2つ・区間の始まりに点）は zoom / focus で ValueError
     a.zoom("quote", at=1.0, dur=0)
     with pytest.raises(ValueError, match="重なって"):
         a.zoom("code", at=1.0, dur=0)
-    a.dim("quote", at=2.0, dur=0.5)
+    a.focus("quote", at=2.0, dur=0.5)
     with pytest.raises(ValueError, match="重なって"):
-        a.dim("code", at=2.0, dur=0)
+        a.focus("code", at=2.0, dur=0)
 
 
 def test_dry_run_cold_and_warm_give_same_source(tmp_path):
@@ -721,6 +724,269 @@ def test_dry_run_cold_and_warm_give_same_source(tmp_path):
     del p
 
 
+# --- doc M2: focus の形と縁・hide ---------------------------------------------------------
+
+def _white(path="white.png", w=320, h=240):
+    Image.new("RGB", (w, h), (255, 255, 255)).save(path)
+    return os.path.abspath(path)
+
+
+def _darkness(img):
+    """白い画像を暗くした割合（0 = そのまま、1 = 黒）。RGBA の uint8 → float"""
+    return 1.0 - img[..., :3].astype(float).mean(axis=-1) / 255.0
+
+
+def _inside_true_shape(hole, rho, X, Y):
+    """点 (X, Y) が、矩形 hole の角を楕円の弧（半径 ρ·w/2, ρ·h/2）で丸めた真の形の中か"""
+    x0, y0, x1, y1 = hole
+    rx, ry = rho * (x1 - x0) / 2.0, rho * (y1 - y0) / 2.0
+    inside = (X >= x0) & (X <= x1) & (Y >= y0) & (Y <= y1)
+    if rx > 0 and ry > 0:
+        ux = np.maximum(x0 + rx - X, X - (x1 - rx))
+        uy = np.maximum(y0 + ry - Y, Y - (y1 - ry))
+        corner = (ux > 0) & (uy > 0)
+        inside &= ~corner | ((ux / rx) ** 2 + (uy / ry) ** 2 <= 1.0)
+    return inside
+
+
+def _hole_pixels(a, o, t):
+    """t 秒の穴の中に、1px の余白を持って収まる画素の印（キャンバスの大きさの bool）"""
+    rect, pad, amount, rho, e, feather = A._focus_at(a._spec(), t)
+    hx0, hy0, hx1, hy1 = o.figure.rect(rect, t)
+    hole = A._focus_hole((hx0 - pad, hy0 - pad, hx1 + pad, hy1 + pad), o.figure.area(t),
+                         e, feather)
+    CW, CH = o.figure.size
+    jj, ii = np.meshgrid(np.arange(CW, dtype=float), np.arange(CH, dtype=float))
+    ok = np.ones((CH, CW), bool)
+    for dx in (-0.5, 1.5):                              # 画素の正方形を 0.5px 広げた4隅
+        for dy in (-0.5, 1.5):
+            ok &= _inside_true_shape(hole, rho, jj + dx, ii + dy)
+    return ok
+
+
+@pytest.mark.parametrize("shape", ["rect", "ellipse", "band"])
+@pytest.mark.parametrize("feather", [0, 24])
+def test_focus_keeps_pixels_inside_the_hole(shape, feather):
+    """どの形でも、穴の中の画素は focus なしと同じ（現れる途中・次の focus へ移る途中も）"""
+    _dry(fps=30)
+    src = _page()
+    a = A.annotate(src, size=(320, 240), margin=12)
+    a.focus((32, 110, 400, 160), at=0.0, dur=0.2, shape=shape, feather=feather)
+    a.focus((48, 260, 520, 330), at=0.4, dur=0.4, shape=shape, feather=feather, pad=12)
+    a.focus((40, 200, 360, 240), at=0.9, dur=0.3, shape="ellipse", dim=0.8)  # 形も移る
+    o = a.build(duration=1.4)
+    plain = A.annotate(src, size=(320, 240), margin=12).build(duration=1.4)
+    for i in (3, 9, 15, 18, 21, 24, 30, 33, 40):
+        t = i / 30
+        ok = _hole_pixels(a, o, t)
+        assert ok.sum() > 200, i
+        d, p = fk.draw_frame(o, i), fk.draw_frame(plain, i)
+        assert np.array_equal(d[ok], p[ok]), i
+        assert (_darkness(d)[~ok & (d[..., 3] == 255)] >= -1e-9).all()
+
+
+@pytest.mark.parametrize("shape", ["rect", "band"])
+def test_focus_feather_reaches_half_at_half_width(shape):
+    """rect と band: 縁から外へ d = feather/2 の画素の暗さが dim/2（±2/255）、d ≥ feather で dim"""
+    _dry(fps=30)
+    F, dim = 20.0, 0.6
+    a = A.annotate(_white(), size=(320, 240), margin=0)   # 倍率 1（キャンバスの px = 画像の px）
+    a.focus((100.5, 100.5, 200, 140), at=0, dur=0, shape=shape, feather=F, dim=dim, pad=0)
+    o = a.build(duration=0.1)
+    dk = _darkness(fk.draw_frame(o, 0))
+    tol = 2 / 255
+    # 上の辺（どちらの形も辺）: 行 90 の中心 90.5 は d = 10 = F/2
+    assert abs(dk[90, 150] - dim / 2) <= tol
+    assert abs(dk[80, 150] - dim) <= tol and abs(dk[40, 150] - dim) <= tol
+    assert dk[101:140, 101:200].max() == 0                 # 穴の中
+    for j in range(80, 101):                              # 外へ単調
+        assert dk[j - 1, 150] >= dk[j, 150] - 1e-9
+    if shape == "rect":                                   # 左の辺も同じ
+        assert abs(dk[120, 90] - dim / 2) <= tol
+        assert abs(dk[120, 80] - dim) <= tol
+    else:                                                 # 帯: 左右は見えている範囲の外まで延びる
+        assert dk[101:140, :].max() == 0
+        assert abs(dk[90, 5] - dim / 2) <= tol
+
+
+def test_focus_ellipse_edge_follows_true_ellipse():
+    """ellipse（feather=0）: 暗さが dim/2 を越える所が真の楕円から 1px 以内で、外へ単調に増える"""
+    _dry(fps=30)
+    dim = 0.6
+    a = A.annotate(_white(), size=(320, 240), margin=0)
+    a.focus((60, 60, 260, 180), at=0, dur=0, shape="ellipse", dim=dim, pad=0)
+    o = a.build(duration=0.1)
+    dk = _darkness(fk.draw_frame(o, 0))
+    cx, cy, ax, by = 160.0, 120.0, 100.0, 60.0
+    for i in range(cy.__int__() - 56, int(cy) + 56):      # 行ごと（中心から左右へ）
+        yc = i + 0.5
+        xe = ax * np.sqrt(1.0 - ((yc - cy) / by) ** 2)
+        right = dk[i, 160:]
+        left = dk[i, :160][::-1]
+        for side, row, edge in (("右", right, cx + xe), ("左", left, cx - xe)):
+            assert (np.diff(row) >= -1e-9).all(), (i, side)
+            j = int(np.argmax(row >= dim / 2))
+            pos = (160 + j + 0.5) if side == "右" else (159 - j + 0.5)
+            assert abs(pos - edge) <= 1.0, (i, side, pos, edge)
+    for j in range(int(cx) - 96, int(cx) + 96):           # 列ごと（中心から上下へ）
+        xc = j + 0.5
+        ye = by * np.sqrt(1.0 - ((xc - cx) / ax) ** 2)
+        down = dk[120:, j]
+        k = int(np.argmax(down >= dim / 2))
+        assert (np.diff(down) >= -1e-9).all(), j
+        assert abs(120 + k + 0.5 - (cy + ye)) <= 1.0, (j, k)
+
+
+def _checker(path="checker.png", w=320, h=240, box=(60, 60, 300, 200)):
+    """灰色の地に、box の中だけ 1px の白黒の市松を描いた画像"""
+    arr = np.full((h, w, 3), 200, np.uint8)
+    yy, xx = np.mgrid[box[1]:box[3], box[0]:box[2]]
+    arr[box[1]:box[3], box[0]:box[2]] = np.where(((yy + xx) % 2 == 0)[..., None], 255, 0)
+    Image.fromarray(arr).save(path)
+    return os.path.abspath(path)
+
+
+_HIDE = (100, 100, 240, 180)
+
+
+def test_hide_blurs_only_inside_the_rect():
+    """hide: 矩形の外は不変、中の 1px の市松が消える"""
+    _dry(fps=30)
+    src = _checker()
+    o = A.annotate(src, size=(320, 240), margin=0, hide=[_HIDE]).build(duration=0.1)
+    p = A.annotate(src, size=(320, 240), margin=0).build(duration=0.1)
+    h, q = fk.draw_frame(o, 0).astype(int), fk.draw_frame(p, 0).astype(int)
+    x0, y0, x1, y1 = _HIDE
+    out = np.ones(h.shape[:2], bool)
+    out[y0:y1, x0:x1] = False
+    assert np.array_equal(h[out], q[out])                   # 矩形の外は1画素も変わらない
+    inner = h[y0:y1, x0:x1, :3]
+    assert q[y0:y1, x0:x1, :3].std() > 100                  # 元は市松
+    assert inner.std() < 2.0                                # 平均とぼかしで一様な灰に
+    assert abs(inner.mean() - 127.5) < 2.0
+
+
+def test_hide_stays_on_the_same_area_when_zoomed_and_shrunk():
+    """寄っても（縮めて取り込んでも）同じ範囲が隠れる。名前でも数値でも、積む順でも同じ"""
+    _dry(fps=30)
+    src = _checker()
+    R = {"name": _HIDE}
+    a = A.annotate(src, size=(320, 240), margin=0, rects=R, hide=["name"])
+    a.zoom((80, 80, 260, 200), at=0.0, dur=0.3)
+    o = a.build()
+    n = _count_frames(o)
+    for i in (5, n - 1):
+        t = i / 30
+        f = fk.draw_frame(o, i).astype(int)
+        x0, y0, x1, y1 = o.figure.rect(_HIDE, t)
+        inner = f[int(y0) + 3:int(y1) - 3, int(x0) + 3:int(x1) - 3, :3]
+        assert inner.std() < 3.0, i
+        cx0, cy0, cx1, cy1 = o.figure.rect((82, 82, 98, 98), t)    # 隠していない市松
+        bare = f[int(cy0) + 2:int(cy1) - 2, int(cx0) + 2:int(cx1) - 2, :3]
+        assert bare.size > 0, i
+        assert bare.std() > 40, i
+    # 縮めて取り込む（倍率 1/4）: 隠した所は一様、隠さない市松は平均の灰（縮めた絵どうしで比べる）
+    small = A.annotate(src, size=(80, 60), margin=0, hide=[_HIDE]).build(duration=0.1)
+    f = fk.draw_frame(small, 0).astype(int)
+    assert f[26:44, 26:59, :3].std() < 3.0
+    # 鍵: 名前と数値・hide の並びの順で同じ。hide の有無・範囲で変わる
+    b = A.annotate(src, size=(320, 240), margin=0, hide=[_HIDE])
+    b.zoom((80, 80, 260, 200), at=0.0, dur=0.3)
+    assert b.build().source == o.source
+    r2 = (180, 140, 280, 190)
+    o1 = A.annotate(src, size=(320, 240), hide=[_HIDE, r2]).build(duration=0.1)
+    o2 = A.annotate(src, size=(320, 240), hide=[r2, _HIDE]).build(duration=0.1)
+    assert o1.source == o2.source
+    assert np.array_equal(fk.draw_frame(o1, 0), fk.draw_frame(o2, 0))   # 重なっても順に依らない
+    # 同じ矩形を2回書いても同じ絵なので同じ鍵（数値と名前・int と float の書き分けも）
+    o3 = A.annotate(src, size=(320, 240), hide=[r2, _HIDE, r2]).build(duration=0.1)
+    assert o3.source == o1.source
+    o4 = A.annotate(src, size=(320, 240), rects={"n": r2},
+                    hide=["n", tuple(float(v) for v in r2), _HIDE]).build(duration=0.1)
+    assert o4.source == o1.source
+    o0 = A.annotate(src, size=(320, 240)).build(duration=0.1)
+    assert o0.source != o1.source
+    assert A.annotate(src, size=(320, 240), hide=[]).build(duration=0.1).source == o0.source
+    assert A.annotate(src, size=(320, 240), hide=[r2]).build(duration=0.1).source != o1.source
+
+
+def test_focus_keys():
+    """鍵: 既定値の明示・名前と数値で同じ。形・feather は既定と違うときだけ鍵に入る"""
+    _dry()
+    src = _page()
+
+    def make(**kw):
+        a = A.annotate(src, size=(320, 240), rects=_R)
+        a.focus(kw.pop("rect", _Q), at=0.2, **kw)
+        return a
+    base = make()
+    assert make(rect="quote").build().source == base.build().source
+    assert make(shape="rect", feather=0, dim=0.6, pad=8, dur=0.3).build().source == \
+        base.build().source
+    # 矩形・鋭い縁の focus の鍵は dim の頃と同じキー（rect・t・dur・amount・pad）
+    (d,) = base._params(base._spec())["dims"]
+    assert sorted(d) == ["amount", "dur", "pad", "rect", "t"]
+    assert "hide" not in base._params(base._spec())
+    keys = {base.build().source}
+    for kw in ({"shape": "ellipse"}, {"shape": "band"}, {"feather": 10}, {"dim": 0.5}):
+        o = make(**kw).build()
+        assert o.source not in keys, kw
+        keys.add(o.source)
+    (d,) = make(shape="ellipse", feather=10)._params(base._spec() | {"dims": make(
+        shape="ellipse", feather=10)._spec()["dims"]})["dims"]
+    assert d["rho"] == 1.0 and d["feather"] == 10.0 and "e" not in d
+    # 積む順は鍵に入らない
+    a1 = A.annotate(src, size=(320, 240))
+    a1.focus(_Q, at=0.2, shape="band").focus(None, at=1.0)
+    a2 = A.annotate(src, size=(320, 240))
+    a2.focus(None, at=1.0).focus(_Q, at=0.2, shape="band")
+    assert a1.build().source == a2.build().source
+
+
+def test_focus_and_hide_errors():
+    _dry()
+    src = _page()
+    a = A.annotate(src, size=(320, 240), rects=_R)
+    with pytest.raises(ValueError, match="shape"):
+        a.focus("quote", shape="circle")
+    with pytest.raises(ValueError, match="dim"):
+        a.focus("quote", dim=0)
+    with pytest.raises(ValueError, match="feather"):
+        a.focus("quote", feather=-1)
+    a.focus("quote", at=1.0, dur=0.5)
+    with pytest.raises(ValueError, match="重なって"):
+        a.focus("code", at=1.2, shape="ellipse")
+    with pytest.raises(AttributeError):
+        a.dim("quote", at=3.0)                              # 古い名前（互換は作らない）
+    with pytest.raises(TypeError, match="amount"):
+        a.focus("quote", at=3.0, amount=0.5)                # 古い引数の名前
+    for hide, err, msg in (([(0, 0, 700, 10)], ValueError, "外"),
+                           ([(300, 100, 120, 40)], ValueError, "x, y, w, h"),
+                           (["nope"], ValueError, "rects"),
+                           ((10, 10, 50, 50), ValueError, "並び"),
+                           ("quote", TypeError, "並び")):
+        with pytest.raises(err, match=msg):
+            A.annotate(src, size=(320, 240), rects=_R, hide=hide)
+
+
+def test_sequential_and_fresh_frames_match_with_focus_and_hide():
+    """順に描いたコマと、そのコマだけを新しい描画役で描いたコマが画素まで同じ（focus・hide）"""
+    _dry(fps=30)
+    src = _page()
+
+    def make():
+        a = A.annotate(src, size=(320, 240), margin=12, rects=_R, hide=["code"])
+        a.focus("head", at=0.0, dur=0.3, shape="band", feather=16)
+        a.focus("quote", at=0.5, dur=0.4, shape="ellipse", feather=8)
+        a.focus(None, at=1.4, dur=0.3)
+        a.zoom("quote", at=0.6, dur=0.6)
+        return a.build(duration=2.0)
+    o = make()
+    seq = [fk.draw_frame(o, i).copy() for i in range(60)]
+    for i in (0, 5, 17, 24, 33, 45, 59):
+        assert np.array_equal(fk.draw_frame(make(), i), seq[i]), i
+
+
 # --- 実レンダ -----------------------------------------------------------------------------
 
 def test_real_render_frames_match_draw_frame(tmp_path):
@@ -731,7 +997,7 @@ def test_real_render_frames_match_draw_frame(tmp_path):
     a = A.annotate(_page(), size=(240, 180), margin=8)
     a.underline((32, 110, 400, 124), at=0.0, dur=0.2)
     a.box((32, 140, 300, 154), at=0.1, dur=0.1)
-    a.dim((32, 140, 300, 154), at=0.1, dur=0.1)
+    a.focus((32, 140, 300, 154), at=0.1, dur=0.1)
     obj = a.build(duration=0.4)                # Project が dry_run でないので実際に作る
     assert os.path.getsize(obj.source) > 0
     raw = subprocess.run(
@@ -758,7 +1024,7 @@ def test_golden_marks(request):
     a = _gold()
     a.underline((32, 110, 400, 124), at=0.0, dur=0.3, width=3, gap=2)
     a.box((32, 170, 300, 184), at=0.2, width=3, pad=3)
-    a.dim((32, 106, 420, 188), at=0.2, pad=3)
+    a.focus((32, 106, 420, 188), at=0.2, pad=3)
     assert_golden(request, "annotate", "marks", fk.draw_frame(a.build(duration=0.8), 23),
                   ver=A._ANNOTATE_VER)
 
@@ -773,7 +1039,7 @@ def test_golden_underline_mid(request):
 def test_golden_zoom_mid(request):
     a = _gold()
     a.box((48, 418, 220, 440), at=0.0, dur=0.1)
-    a.dim((48, 418, 220, 440), at=0.0, dur=0.1)
+    a.focus((48, 418, 220, 440), at=0.0, dur=0.1)
     a.zoom((20, 380, 380, 470), at=0.2, dur=0.6)
     assert_golden(request, "annotate", "zoom_mid", fk.draw_frame(a.build(), 15),
                   ver=A._ANNOTATE_VER)
@@ -807,3 +1073,38 @@ def test_golden_label_stripe(request):
     o = a.build()
     assert_golden(request, "annotate", "label_stripe", fk.draw_frame(o, 0),
                   ver=A._ANNOTATE_VER, font_ffp=a._labels[0]["_sp"].fonts[0].ffp)
+
+
+def test_golden_focus_ellipse(request):
+    """focus（楕円・鋭い縁）: 囲みの語のまわりだけを楕円に残す"""
+    a = _gold()
+    a.focus((32, 168, 300, 186), at=0.0, dur=0, shape="ellipse", pad=10)
+    assert_golden(request, "annotate", "focus_ellipse", fk.draw_frame(a.build(duration=0.1), 0),
+                  ver=A._ANNOTATE_VER)
+
+
+def test_golden_focus_band_feather(request):
+    """focus（帯・縁のぼかし）: 行だけを残して上下をなめらかに暗く"""
+    a = _gold()
+    a.focus((32, 108, 400, 126), at=0.0, dur=0, shape="band", feather=24, pad=4, dim=0.7)
+    assert_golden(request, "annotate", "focus_band", fk.draw_frame(a.build(duration=0.1), 0),
+                  ver=A._ANNOTATE_VER)
+
+
+def test_golden_focus_rect_feather_mid(request):
+    """focus（矩形・縁のぼかし）が楕円へ移る途中"""
+    a = _gold()
+    a.focus((32, 106, 420, 188), at=0.0, dur=0, feather=12)
+    a.focus((48, 418, 220, 440), at=0.2, dur=0.4, shape="ellipse", feather=30)
+    assert_golden(request, "annotate", "focus_mid", fk.draw_frame(a.build(), 12),
+                  ver=A._ANNOTATE_VER)
+
+
+def test_golden_hide(request):
+    """hide: 見出しの左と本文の右を隠し（升目の平均 → ぼかし）、寄った途中"""
+    _dry()
+    a = A.annotate(_page(), size=(320, 180), margin=12, frame="line", frame_width=2,
+                   hide=[(20, 50, 200, 100), (180, 130, 460, 200)])
+    a.zoom((20, 40, 440, 200), at=0.0, dur=0.4)
+    assert_golden(request, "annotate", "hide", fk.draw_frame(a.build(), 6),
+                  ver=A._ANNOTATE_VER)

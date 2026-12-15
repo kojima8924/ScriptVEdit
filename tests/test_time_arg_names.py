@@ -174,7 +174,7 @@ def test_figure_methods_reject_t():
     _need_figures()
     _dry()
     a = sv.annotate(_png(), size=(64, 48))
-    for name in ("box", "underline", "dim", "zoom"):
+    for name in ("box", "underline", "focus", "zoom"):
         with pytest.raises(TypeError, match="'t'"):
             getattr(a, name)((0, 0, 10, 10), t=0.5)
     g = sv.glint(_logo())
@@ -287,7 +287,7 @@ _OLD_KEYWORDS = {
     "freeze_frame": {"duration"}, "series": {"tag"}, "spin": {"t0", "t1"}, "flow_tree": {"t"},
     # 図の組み立て役のメソッド（annotate・glint・globe・flow_graph / flow_tree・slots）の時刻
     **{name: {"t"} for name in (
-        "box", "underline", "dim", "zoom",                          # annotate
+        "box", "underline", "dim", "focus", "zoom",                 # annotate
         "sweep", "enter", "exit",                                   # glint
         "turn", "points", "arc", "ripple", "label",                 # globe
         "send", "broadcast", "state", "cut",                        # flow
