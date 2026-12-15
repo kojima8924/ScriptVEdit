@@ -78,7 +78,9 @@ _FIGURE_FONT_DEPENDENT_TESTS = frozenset({"test126", "test120", "test121", "test
                                           # timeline（同梱フォント。鍵に Pillow の版が入る）
                                           "test137",
                                           # annotate の札（同梱フォント。鍵に Pillow の版が入る）
-                                          "test142"})
+                                          "test142",
+                                          # framed_text（同梱フォント。鍵に Pillow の版が入る）
+                                          "test143"})
 
 
 def _rel_to_root(s):

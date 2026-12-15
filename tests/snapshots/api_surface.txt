@@ -235,6 +235,27 @@ effect	fly_to	fly_to(target, blend=None, *, offset=(0, 0), max_pixels=12000, mat
 factory	formula	formula(latex, *, size=48, color='white', display=True, duration=None, padding=4, align='left')
 factory	formula_lines	formula_lines(latex_lines, *, size=48, color='white', display=True, duration=None, padding=4, gap=12, align='left')
 expr	frac	frac(x)
+factory	framed_text	framed_text(content, *, lines='box', line_width=3, line_color=None, gap=(48, 20), draw=0.35, fade=0.2, **fmt)
+kwarg	framed_text.align	align='left'
+kwarg	framed_text.background	background=None
+kwarg	framed_text.background_radius	background_radius=0
+kwarg	framed_text.border	border=0
+kwarg	framed_text.border_color	border_color='black'
+kwarg	framed_text.canvas	canvas=None
+kwarg	framed_text.color	color='white'
+kwarg	framed_text.font	font=None
+kwarg	framed_text.font_index	font_index=0
+kwarg	framed_text.line_spacing	line_spacing=1.5
+kwarg	framed_text.markup	markup=False
+kwarg	framed_text.max_width	max_width=None
+kwarg	framed_text.missing	missing='error'
+kwarg	framed_text.padding	padding=None
+kwarg	framed_text.shadow	shadow=[0, 0]
+kwarg	framed_text.shadow_blur	shadow_blur=0
+kwarg	framed_text.shadow_color	shadow_color='black@0.6'
+kwarg	framed_text.size	size=64
+kwarg	framed_text.styles	styles=None
+kwarg	framed_text.weight	weight=None
 factory	frames	frames(draw, n_frames=None, *, key, duration=None, size=None, fps=None)
 effect	freeze_frame	freeze_frame(at, dur)
 factory	glint	glint(image, *, size=None, matte='auto', radius=12, colors=None)

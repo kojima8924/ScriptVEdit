@@ -577,6 +577,11 @@ _SPECS = [
                 doc="annotate の札: rects= の名前・label（plate / stripe）・矩形の並びの下線・"
                     "dur=0 のカット・zoom(land=)（framekit.build の frames 生成物。鍵にフォントの"
                     "内容指紋が入るので比較では畳む）"),
+    ProjectSpec("test143", ["test143_framed_text.py"], needs=("morph",),
+                configure=_cfg(width=1280, height=720),
+                doc="framed_text: 線の長方形が先・字が後の決め言葉と、draw=0, fade=0 の1コマの判を "
+                    "time() で保持して rotate で傾ける（framekit.build の frames 生成物。鍵にフォントの"
+                    "内容指紋が入るので比較では畳む）"),
     # --- 以下は実レンダ専用（dry_run では踏めない経路） ---
     ProjectSpec("test92", ["test92_formula_scale.py"], snapshot=False,
                 configure=_cfg(width=640, height=360, fps=15), needs=("web",),

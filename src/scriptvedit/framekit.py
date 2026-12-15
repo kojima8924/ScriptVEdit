@@ -516,7 +516,7 @@ class Sprite:
     layout: textimage._build_layout の戻り値
     fonts: 使ったフォントの FontRef（基本書式のフォントを含む。build(fonts=) にそのまま渡せる）
     meta: 文字の申告（size・size_min・size_max・border・shadow・shadow_blur・background・
-      font・content_width・content_height・padding・lines・missing・content）
+      font・content_width・content_height・padding・lines・missing・content、基本書式の字の色 color）
     sig: 描いた絵の署名（16桁。text_image の鍵と同じ中身: 字の並びと位置・書式ごとの
       フォントの内容指紋・大きさ・軸の値・色、縁取り・影・下地、寸法、PIL の版）。
       build(fonts=) に Sprite を渡すと、これが鍵に入る（文字を直せば図も作り直される）
@@ -719,6 +719,7 @@ def label(fn, content, **fmt):
         "padding": layout["padding"],
         "lines": len(layout["lines"]),
         "missing": list(layout["missing"]),
+        "color": args["color"],
     }
     sprite = Sprite(rgba, base, layout, tuple(refs), meta, sig)
     if memo_key is not None:

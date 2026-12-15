@@ -114,6 +114,8 @@ __all__ = [
     "text_image",
     # 文字列の組み替え（字単位で滑る・回る・落ちる）
     "text_transition", "odometer",
+    # 枠つきの字（線が先に引かれ、字が後から現れる）
+    "framed_text",
     # 後戻り型の正規表現の照合（記録した手順・回数・図）
     "regex_trace", "regex_count", "regex_view",
     # 点で描いた地球と世界地図（正射影・正距円筒）
@@ -257,6 +259,9 @@ from scriptvedit.textimage import (  # noqa: F401
 )
 from scriptvedit.fx_textmove import (  # noqa: F401
     odometer, text_transition
+)
+from scriptvedit.fx_framedtext import (  # noqa: F401
+    framed_text
 )
 from scriptvedit.regex_vm import (  # noqa: F401
     regex_count, regex_trace

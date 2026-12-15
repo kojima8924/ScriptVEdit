@@ -70,7 +70,7 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(41) / `transforms`(8) / `audio_effects`(8) / `factories`(51) /
+- `effects`(41) / `transforms`(8) / `audio_effects`(8) / `factories`(52) /
   `objects`(20) / `object_methods`(12) / `project_methods`(15) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
@@ -986,8 +986,8 @@ compute のコマンド）は `__init__` を通さない。これらは
 
 ### 図解アニメ（`framekit.py` とその上の図）
 
-`regex_view` / `slots` / `text_transition` / `odometer` / `flow_graph` / `flow_tree` / `globe` / `annotate` / `glint` /
-`timeline` / `chart` は、
+`regex_view` / `slots` / `text_transition` / `odometer` / `framed_text` / `flow_graph` / `flow_tree` / `globe` / `annotate` /
+`glint` / `timeline` / `chart` は、
 Python で描いたコマを `framekit.build`（中身は `frames()`）へ渡して透過の .mov を1本作り、
 Object を1個返す。鍵・描画・時刻・文字・金型テストの規則は `framekit.py` の1か所に置く
 （内部モジュール。`from scriptvedit import *` には入らない）。
@@ -1027,7 +1027,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   `validate._require_number`。
 - 依存は numpy・opencv-python・Pillow（extra は `figures`。`framekit.need()` が遅延 import）。
   dry_run は `draw` を呼ばない。
-- スナップショット（test117〜128・132〜135・137）では、図の版を上げると frames の .mov の鍵ハッシュ
+- スナップショット（test117〜128・132〜135・137・142・143）では、図の版を上げると frames の .mov の鍵ハッシュ
   だけが変わる。**`_FRAMEKIT_VER` を上げたら全部の図のスナップショットを、差分を目視してから
   作り直す**（鍵にフォントか Pillow の版が入る図は `_FIGURE_FONT_DEPENDENT_TESTS` で畳まれる
   ので通るが、test127・128・132〜135 は畳まない）。
@@ -1057,6 +1057,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 | regex_view | `fx_regex.py`（照合は `regex_vm.py`） | `_REGEX_VIEW_VER`・`_REGEX_VM_VER` | `tests/golden/regex/` |
 | slots | `fx_slots.py` | `_SLOTS_VER` | `tests/golden/slots/` |
 | text_transition / odometer | `fx_textmove.py` | `_TEXTMOVE_VER` | `tests/golden/textmove/`（字は同梱の自作フォント `svtm_block.ttf`。作り直しは同じ所の `make_font.py`、fonttools が要る） |
+| framed_text（枠つきの字: 線が先・字が後） | `fx_framedtext.py` | `_FRAMED_TEXT_VER` | `tests/golden/framedtext/`（字は同梱の自作フォント `svtm_block.ttf`） |
 | flow_graph / flow_tree | `fx_flow.py` | `_FLOW_VER` | `tests/golden/flow/` |
 | globe | `fx_globe.py` | `_GLOBE_VER` | `tests/golden/globe/` |
 | annotate（画像の矩形に囲み・下線・照らし・寄り・札・隠す） | `fx_annotate.py` | `_ANNOTATE_VER` | `tests/golden/annotate/` |
@@ -1277,6 +1278,27 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   毎秒 drift px で整数の画素ずつずらして切り出す。流れる間は毎コマ絵が変わるので生成物は大きい。
 - 配置の手順（目盛りの間引き・札の段・札のずらし）も鍵に入らないので、変えたら `_CHART_VER` を上げて
   `tests/golden/chart/` を作り直す。
+
+`framed_text`（`fx_framedtext.py`。枠つきの字: 決め言葉の囲み・西暦の札・判）の規則:
+
+- API は小さく保つ（関数1つ。組み立て役は持たない）。出口の動き・角丸・角度は持たない（消すのは Object への
+  `fade()`、傾けるのは `rotate`）。年号札・判に専用の図は作らない（`lines="b"`・`draw=0, fade=0`）。
+- キャンバス = 字の Sprite（`fk.label`）+ 2×gap + 2×line_width（lines に依らない）。線の帯は外周の内側
+  line_width（整数の画素）、字の箱は帯の内側で帯と重ならない。
+- 線は「線の中心の道筋」（`_paths`。'box' は左上と右下から周を半分ずつ、'tb'・'b' はキャンバスの左右の端から端）を
+  `fk.cut_path` で切り、線分ごとに幅 line_width の塗りの矩形（`fk.rect`。角の側の端は line_width/2 延ばし、
+  伸びる先は延ばさない。長さ 0 は描かない）を不透明の色で1枚の層に描き、層を線の色の α で重ねる
+  （半透明の色でも角が二重に濃くならない）。引き終えた枠は `fk.rect(width=)` の枠と同じ画素。
+- 字は uint8 のまま字の箱へ写す（不透明度 1 は Sprite の画素そのもの。途中は α だけを四捨五入で掛け、
+  α が 0 になる画素は色も 0）。最後のコマの字は text_image と同じ画素。
+- コマ数は「draw + fade 以降の最初のコマ」まで（annotate.build と同じ式。`n_frames_for` だと最後のコマが
+  未完成）。draw=0, fade=0 は1コマ。動かないコマは前のコマを返す（署名は線の進み具合と字の不透明度）。
+- コマの秒は i / fps の float なので、draw + fade（線は draw）に 1e-9 秒の内で届いたコマは完成形にそろえる
+  （`_progress`。そろえないと 24fps・draw=0.08・fade=0.17 などで最後のコマの不透明度が 1 に届かない）。
+  line_color=None の色は `Sprite.meta["color"]`（label が解いた基本書式の色）から取り、字の色の既定を二重に持たない。
+- 鍵: Sprite（字の絵の署名・フォント）・lines・line_width・解いた線の色（None と字と同じ色の明示は同じ鍵）・
+  gap・draw・fade・寸法。part 'text'（rect = 字の箱、at = draw + fade）と text_meta は鍵に入らない。
+  描き方を変えたら `_FRAMED_TEXT_VER` を上げて `tests/golden/framedtext/` を作り直す。
 
 ### 区間結合（`render(video_segments=)`）とレンダの内容鍵（`render_key()`）
 

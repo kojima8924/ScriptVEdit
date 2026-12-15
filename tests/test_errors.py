@@ -7791,6 +7791,38 @@ ALL_TESTS += [
 ]
 
 
+# --- smallfigs M2: framed_text（枠つきの字）の引数エラー ---
+
+def check_framed_text_argument_errors():
+    """framed_text: lines の選択肢・line_width（1〜64 の整数）・gap（0 以上の整数か組）・
+    draw / fade（負・3600 超）・線の色 → ValueError。字の書式の知らない引数 → TypeError"""
+    pytest.importorskip("numpy", reason="numpy が無い環境")
+    pytest.importorskip("cv2", reason="opencv-python（numpy と一緒に入る図の依存）が無い環境")
+    pytest.importorskip("PIL", reason="Pillow が無い環境")
+    p = _mk_project()
+    p._dry_run = True
+    ft = sv.framed_text
+    return _expect_each_raises([
+        ("lines の選択肢", lambda: ft("A", lines="frame"), ValueError, "lines"),
+        ("line_width 0", lambda: ft("A", line_width=0), ValueError, "line_width"),
+        ("line_width 65", lambda: ft("A", line_width=65), ValueError, "line_width"),
+        ("line_width 小数", lambda: ft("A", line_width=2.5), ValueError, "line_width"),
+        ("line_width bool", lambda: ft("A", line_width=True), ValueError, "line_width"),
+        ("gap 負", lambda: ft("A", gap=-1), ValueError, "gap"),
+        ("gap 3つ", lambda: ft("A", gap=(1, 2, 3)), ValueError, "gap"),
+        ("gap 小数", lambda: ft("A", gap=(1.5, 2)), ValueError, "gap"),
+        ("draw 負", lambda: ft("A", draw=-0.1), ValueError, "draw"),
+        ("fade 負", lambda: ft("A", fade=-1), ValueError, "fade"),
+        ("draw が長すぎる", lambda: ft("A", draw=4000), ValueError, "draw"),
+        ("線の色", lambda: ft("A", line_color="nosuchcolor"), ValueError, "nosuchcolor"),
+        ("字の書式の誤記", lambda: ft("A", colour="red"), TypeError, "colour"),
+    ])
+
+ALL_TESTS += [
+    ("framed_text 引数エラー", check_framed_text_argument_errors),
+]
+
+
 
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):

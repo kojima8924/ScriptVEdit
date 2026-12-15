@@ -53,13 +53,20 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
   - 日時の軸の `label=True` は目盛りに当てた書式（`_Axis.tick_fmt`）。`cursor_value(t)` は日時の軸で datetime。
 
 **framed_text(content, \*, lines="box", line_width=3, line_color=None, gap=(48, 20), draw=0.35, fade=0.2, \*\*fmt)**
-- content と fmt は text_image と同じ（`fk.label`）。line_color の None は字の色（fmt の color）。line_width は 1〜64 の整数。
+- content と fmt は text_image と同じ（`fk.label`）。line_color の None は字の色（`fk.label` が解いた基本書式の色 `Sprite.meta["color"]`。color を省いたときの既定を framed_text に二重に持たない）。line_width は 1〜64 の整数。
 - キャンバス = 字の Sprite + 2×gap + 2×line_width（lines に依らず同じ）。線の帯は外周の内側 line_width（整数の画素。角は直角）。
 - 線の長さ = 全長 × ease_out_cubic(t / draw)。字の不透明度 = clamp((t − draw) / fade)。
 - **`draw=0` は線が最初から全部、`fade=0` は t ≥ draw で字が α 1。両方 0 は1コマの図**（`time(d)` で保持）。負は ValueError。
 - コマ数は「draw + fade 以降の最初のコマ」まで（`annotate.build` と同じ式。`n_frames_for` だと最後のコマが未完成）。
 - lines: `'box'`（左上から上辺 → 右辺、右下から下辺 → 左辺。周を半分ずつ）/ `'tb'`（上は左から、下は右から）/ `'b'`（下線が左から）。
 - 消すのは Object への `fade()`。`figure` は box・text_box・size・duration。
+- **M2 の実装で決めた細部**:
+  - 'tb'・'b' の線の道筋はキャンバスの左右の端から端（角が無いので延ばさない。全長はキャンバスの幅）。'box' の道筋は帯の中心（外周から line_width/2）の長方形で、全長はその周。各道筋は自分の全長 × 進み具合で切る（'box' の2本・'tb' の2本は同時に同じ割合で伸びる）。
+  - 角の延ばしは「始点が角」と「切った点が角の頂点に着いた」ときだけ。角を通り過ぎるまで角の外側の正方形の半分は空き、次の線分の始点の延ばしで埋まる。
+  - 字は uint8 のまま字の箱へ写す（字の箱と線の帯は重ならない）。不透明度 1 は Sprite の画素そのもの、途中は α だけを四捨五入で掛け、α が 0 になる画素は色も 0。
+  - gap は 0〜2000 の整数か (横, 縦)。draw・fade は `fk.dur(zero=True)`（0〜3600）。キャンバスの一辺は 8192px まで。line_color はパレットの名前（'accent' など）も受け、解いた (r, g, b, a) を鍵に入れる。線の色の誤りは字を描く前に止める。
+  - 字の書式（**fmt）は `fk.label` に全部そのまま渡す（canvas・background も可）。describe の kwarg は text_image の項を写す（manifest_data.py）。
+  - `figure.box` は線の外周 (0, 0, W, H)、`figure.duration` は描いたコマの秒（コマ数 / fps）。
 
 **chart(y_scale="log")**
 - 系列は line・step だけ（area・bar・candle は ValueError）。値・rule・zoom・`y=` は正。
@@ -81,7 +88,7 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
   - `cut_path(pts, length)`: `_cut_path`（1818行）の公開。始点から弧長 length までの折れ線。fx_timeline.py の `_cut` は長さ 0 で点1つを返す別物なので置き換えない。
 - **`fx_timeline.py`**: `_Axis.value_at(x)`（`x()` の逆）。`_end_time` に最後の動き。`_resolve` が stops の x・板の寸法と y を scene に載せる。`_Renderer.frame` の署名に（印の x・板の字・不透明度）、`_draw` の最後に丸 → 板。`_params` に `"cursor"`（あるときだけ）。fonts に `fk.font_ref`。
 - **`fx_chart.py`**: 札の板は refactor M2 が `fk.plate` に置き換え済み。新 `figure.head(t)`（`_Renderer.head` と `py` から。対数は `_YScale` を通す）。新 `_YScale`（値 → 位置・逆・補間）を `_Renderer.py`・`view`・`head` の点の間・build の `y_of`・`_y_range`・`_y_ticks` に通す。新 `_log_ticks`、補助線は `_base_layer`。kind は `series()` で弾く。書式は `_check_format` の fields と `_value_text`・`_y_text`、新 `_ja_text`・`_short_text`。
-- **新 `fx_framedtext.py`**: import は framekit・stillseq（`_resolve_fps`・`_fps_fraction`）・validate（SCC の外）。線の中心の道筋を `fk.cut_path` で切り、各線分を幅 line_width の塗りの矩形（`fk.rect`。角の側の端は line_width/2 延ばし、伸びる先は延ばさない）として不透明の色で1枚の層に描き、層を線の色の α で重ねる（完成形は `fk.rect(width=)` の枠と同じ画素）。長さ 0 は描かない。描画役は `fk.renderer_draw`、動かないコマは前のコマを返す。`fk.build(kind="framed_text", fonts=[Sprite], text=fk.text_meta(…), parts=[dict(name="text", rect=text_box, at=draw + fade, text=Sprite.meta["content"], size=size)])`（T4・T10）。`__init__.py` に再エクスポート。
+- **新 `fx_framedtext.py`**: import は framekit・stillseq（`_resolve_fps`・`_fps_fraction`）・validate（SCC の外）。線の中心の道筋を `fk.cut_path` で切り、各線分を幅 line_width の塗りの矩形（`fk.rect`。角の側の端は line_width/2 延ばし、伸びる先は延ばさない）として不透明の色で1枚の層に描き、層を線の色の α で重ねる（完成形は `fk.rect(width=)` の枠と同じ画素）。長さ 0 は描かない。描画役は `fk.renderer_draw`、動かないコマは前のコマを返す。コマの秒は i / fps の float なので、draw + fade（線は draw）に 1e-9 秒の内で届いたコマは完成形 (線 1, 字 1) にそろえる（`_progress`。そろえないと 24fps・draw=0.08・fade=0.17 のような組で最後のコマの不透明度が 0.9999999999999999 になる）。`fk.build(kind="framed_text", fonts=[Sprite], text=fk.text_meta(…), parts=[dict(name="text", rect=text_box, at=draw + fade, text=Sprite.meta["content"], size=size)])`（T4・T10）。`__init__.py` に再エクスポート。
 - **`fx_slots.py`**: 行全体の新しい種類 `"rotate"`（i・j・p を持たない）なので、`anims` を読む所の全部に分岐が要る: `_busy_now`、計画の `changes`（950行〜）、1601・2114・2677〜2682行、`state()`。
 - 文書: CLAUDE.md §5 の図の表、README（西暦の札・判・物差し・換字）、`manifest_data.py` の notes と choices。
 
@@ -107,7 +114,7 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 ## 8. 段階（全体の P3。どれも独立）
 前提: refactor M2（`fk.sec`・`fk.dur`・`fk.renderer_draw`・`fk.plate`・`fk.cut_path`・図の `at`・`series(readout=)`）、base M2（`fk.build(parts=)`。T21）。
 - **M1 中**: `Timeline.cursor`（実装済み。金型 `tests/golden/timeline/cursor*.png`。字は数字だけなので同梱の自作フォント `svtm_block.ttf` で描き、環境に依らず見張る）
-- **M2 小**: `framed_text`
+- **M2 小**: `framed_text`（実装済み。金型 `tests/golden/framedtext/` の4枚。字は同梱の自作フォント `svtm_block.ttf` の ASCII で、環境に依らず見張る。スナップショット test143）
 - **M3 中**: chart の対数の軸と書式、`figure.head(t)`（T29）
 - **M4 中**: `Slots.rotate`。**見本の後に採否**（T17）。先に、使う暗号の手順を既存の部品で README に書く
 
@@ -119,12 +126,12 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 - 縦書き、縦の物差し、timeline の対数の軸。
 
 決めてもらうこと:
-1. framed_text の既定の形（長方形 `'box'` か、上下の2本 `'tb'` か）。M2 の見本で。
-2. 年号札は「西暦に下線」と「`wipe` で出す字」で足りるか。足りなければ write を作る。
-3. `Slots.rotate` を作るか（静的にずらした2行と link だけでよいか）。M4 の見本で。
+1. 年号札は「西暦に下線」と「`wipe` で出す字」で足りるか。足りなければ write を作る。
+2. `Slots.rotate` を作るか（静的にずらした2行と link だけでよいか）。M4 の見本で。
 
 ## 10. 採らなかった案と理由（短く）
 - `'box'` を削る: 要望が「細線の長方形」。3種は同じ描画。
+- 既定の形を `'tb'` にする（旧・決めてもらうこと1。M2 で決めた）: 決め言葉・西暦の札・判の3例と長い語を、暗い背景と明るい背景で `'box'`・`'tb'`・`'b'` の完成形と途中のコマに描いて見比べた（見本は `tests/output/framedtext_samples/` に書き出した。リポジトリには入れない。入るのは金型 `tests/golden/framedtext/` の4枚）。どちらも字は読め、線は字に掛からないが、`'tb'` は短い語（「1956」・「FAKE」）で上下の線が字から離れた2本の区切り線に見え、字と枠が1つの札にまとまらない。`'box'` は短い語でも長い語でも字を囲んでつり合い、太い枠の判とも同じ形になる。迷うほどの差ではなく、計画の既定 `'box'` のまま。
 - 枠を `fk.polyline` で描く: 継ぎ目が丸く、太い線（判）で角がそろわない。
 - cursor の `enter=秒`: 同じ図の mark の `enter`（出方の種類）と意味が割れる。
 

@@ -16,7 +16,7 @@
   実測（2分56秒・87オブジェクトの実プロジェクトを20コアPCで計測）で**逐次 1012 秒 → 並列8 で 106 秒**（→「時間分割並列レンダ」節）
 - **AI が読める機能マニフェスト** — `python -m scriptvedit describe` で全機能のシグネチャ・引数レンジを JSON / Markdown 出力（→「ケイパビリティ・マニフェスト」節）
 - **Blender 切り絵アニメーション** — `puppet_clip()` で画像パーツの親子リグと秒単位のキーを JSON から動かし、透過動画として合成する。通常機能への bpy 依存は追加しない（[使用方法](docs/blender_puppet.md)）
-- **図解アニメ** — 正規表現の照合の後戻り（`regex_view`）・番号つきの箱の列（`slots`）・文字列の組み替え（`text_transition` / `odometer`）・
+- **図解アニメ** — 正規表現の照合の後戻り（`regex_view`）・番号つきの箱の列（`slots`）・文字列の組み替え（`text_transition` / `odometer`）・線が先に引かれる枠つきの字（`framed_text`）・
   点と線の上を流れるパケット（`flow_graph` / `flow_tree`）・点で描いた地球（`globe`）・スクリーンショットの矩形に
   時刻つきで足す囲み・下線・暗くする・寄り（`annotate`）・ロゴに光の帯が一度走る演出（`glint`）・年表と時刻の帯（`timeline`）・データのグラフ（`chart`。線・階段・面・ローソク足・棒）を、コマごとに Python で描いた透過動画の
   Object として1行で置ける。共通部品 `scriptvedit.framekit` で自作の図も描ける（→「図を描く部品（framekit）」節）
@@ -46,7 +46,7 @@ FFmpeg 8 の機能を使うため、初回実行時にメジャーバージョ�
 - Playwright + Chromium（テンプレート / web Object / slide / `formula` 使用時。KaTeX は同梱のためネットワーク不要）
 - numpy + scipy（`beat_sync` 使用時。scipy はビート検出に必須）
 - numpy + PIL（`scriptvedit.testkit` の SSIM検証。scipy は任意で高速化）
-- numpy + opencv-python + Pillow（図解アニメ `regex_view` / `slots` / `text_transition` / `odometer` /
+- numpy + opencv-python + Pillow（図解アニメ `regex_view` / `slots` / `text_transition` / `odometer` / `framed_text` /
   `flow_graph` / `flow_tree` / `globe` / `annotate` / `glint` / `timeline` / `chart` と、その部品 `scriptvedit.framekit`。`pip install "scriptvedit[figures]"`）
 - numpy + scipy + opencv-python + Pillow + tqdm（`morph_to` / `explode_to` / `assemble_from` / `fly_to`。`pip install "scriptvedit[morph]"`）
 - Pillow（`storyboard` 使用時）
@@ -1425,6 +1425,28 @@ odometer.text("2038-01-19 03:14:07", "1901-12-13 20:45:52", roll_dir="down")
 - `odometer(from_, to, *, base=10, digits=None, signed=False, group=None, sep=None, duration=1.5, carry="ripple", ripple=0.04, roll_dir="auto", **fmt)` は糖衣（位置で対応・`anchor="right"`）。`carry="together"` で全部同時。`odometer.text(a, b)` は書式つきの文字列の数字の位置だけを回す
 - 使いすぎると忙しくなる。「答えが変わる」瞬間だけに置く。長い日本語の字幕には向かない
 
+### 枠つきの字（framed_text）
+
+決め言葉を細い線の長方形で囲む・西暦に下線を引く・判を押す、を1つの図で書く。**線が先に引かれ、引き終わってから字がフェードで現れる**
+透過の動画 Object（framekit.build。`frames()` と同じ qtrle の .mov）。字は `text_image` と同じ描き方で、最後のコマの字は `text_image` と画素が一致する。
+
+```python
+kp = framed_text("止められたはずだった", size=84)            # 決め言葉（線の長方形が先、字が後）
+kp.time(3) <= move(x=0.5, y=0.5, anchor="center")
+yr = framed_text("1956", lines="b", size=96)                 # 西暦の札（下線）
+stamp = framed_text("FAKE", size=120, color="#e0241b", line_width=10, draw=0, fade=0)
+stamp.time(2) <= rotate(deg=-12, expand=True)                # 判（最初から出ている。傾けるのは rotate）
+```
+
+- `framed_text(content, *, lines="box", line_width=3, line_color=None, gap=(48, 20), draw=0.35, fade=0.2, **fmt)`。`content` と `fmt` は `text_image` と同じ（`size`・`font`・`weight`・`color`・`border` など）
+- 線の形 `lines`: `"box"`（既定。長方形。左上から上辺 → 右辺、右下から下辺 → 左辺へ、周を半分ずつ同時に引く）・`"tb"`（上下の2本。上は左から、下は右から）・`"b"`（下線だけ。左から）
+- 寸法: キャンバス = 字の寸法 + 2×`gap` + 2×`line_width`（`lines` に依らず同じ）。線の帯はキャンバスの外周の内側 `line_width` px（整数の画素・角は直角）で、引き終えた枠は `framekit.rect(width=line_width)` と同じ画素。`line_width` は 1〜64 の整数、`gap` は整数か `(横, 縦)`
+- 時刻: 線の長さ = 全長 × ease_out_cubic(t / `draw`)、字の不透明度 = clamp((t − `draw`) / `fade`)。`draw=0` は線が最初から全部、`fade=0` は `draw` の秒で字が一度に出る。**両方 0 は1コマの図**（判。`time(d)` で出す間だけ保持される）。コマ数は `draw + fade` 以降の最初のコマまで
+- `line_color`: 線の色（色の表記・`(r, g, b[, a])`・framekit のパレットの名前 `"accent"` など）。`None` は字の色。半透明の色でも角が二重に濃くならない
+- 消すのは Object への `fade()`。出口の動き・角丸・角度は持たない
+- 戻り値の `obj.figure`: `box`（線の外周）・`text_box`（字の箱）・`size`・`duration`。字を `p.audit()` へ申告し、part `"text"`（rect は字の箱、at は字が現れ終わる秒）を付ける
+- 鍵: 字の絵の署名とフォント・`lines`・`line_width`・解いた線の色（`None` と同じ色の明示は同じ鍵）・`gap`・`draw`・`fade`・寸法・版 `_FRAMED_TEXT_VER`
+
 ### 数式レンダリング（formula / formula_lines）
 
 LaTeX 数式を透過PNGにして配置する。**KaTeX をリポジトリに同梱**しているため完全オフラインで動作し（CDN 参照なし・TeX 処理系不要）、
@@ -2546,6 +2568,7 @@ ScriptVEdit/
 │   ├── fx_regex.py regex_vm.py  正規表現の照合を描く（regex_view） / 手順を記録する照合器（regex_trace / regex_count）
 │   ├── fx_slots.py      番号つきの箱の列（slots。上限の線・あふれ・範囲外を読む針・比べて入れ替え）
 │   ├── fx_textmove.py   文字列の組み替え（text_transition / odometer）
+│   ├── fx_framedtext.py 枠つきの字（framed_text。線が先に引かれ、字が後から現れる。決め言葉・西暦の札・判）
 │   ├── fx_flow.py       点と線の図の上を流れるパケット（flow_graph / flow_tree）
 │   ├── fx_globe.py      点で描いた地球と世界地図（globe。正射影・正距円筒・弧・昼夜）
 │   ├── fx_annotate.py   画像の矩形に時刻つきの囲み・下線・暗くする・寄り（annotate。スクリーンショットの引用）

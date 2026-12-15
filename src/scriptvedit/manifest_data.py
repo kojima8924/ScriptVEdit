@@ -38,7 +38,8 @@ _MANIFEST_CATEGORY_MEMBERS = {
     "生成効果": ["morph_to", "explode_to", "assemble_from", "fly_to"],
     "テキスト・字幕": ["text", "typewriter", "counter", "subtitles", "karaoke",
                        "subtitle", "subtitle_box", "bubble", "diagram",
-                       "text_image", "text_transition", "odometer"],
+                       "text_image", "text_transition", "odometer",
+                       "framed_text"],
     "数式": ["formula", "formula_lines"],
     "オーディオ": ["avolume", "duck_under", "loop", "mute", "audio_sequence",
                    "sfx", "audio_viz", "voice", "narrate", "normalize_audio"],
@@ -820,6 +821,25 @@ _MANIFEST_PARAM_META = {
     ("chart", "weight"): {"type": "any", "default": None, "desc": "字の太さ（可変フォントの wght）"},
     ("chart", "colors"): {"type": "any", "default": None,
                           "desc": "図の色の差し替え {名前: 色}（fg / accent / muted / line / dim / panel）"},
+    # 枠つきの字（fx_framedtext.py）。choices は fx_framedtext の _LINES と同じ
+    # （tests/test_fx_framedtext.py が突き合わせる）。字の書式（**fmt）は text_image と同じで、
+    # 下の _MANIFEST_PARAM_META の後ろで text_image の項から写す
+    ("framed_text", "content"): {
+        "type": "any", "required": True,
+        "desc": "文字（text_image と同じ。区間のリスト・markup も可）"},
+    ("framed_text", "lines"): {"type": "choice", "default": "box", "choices": ["box", "tb", "b"],
+                               "desc": "線の形。box=長方形（左上から上辺→右辺、右下から下辺→左辺へ周を半分ずつ）/ "
+                                       "tb=上下の2本（上は左から、下は右から）/ b=下線だけ（左から）"},
+    ("framed_text", "line_width"): {"type": "int", "default": 3, "min": 1, "max": 64,
+                                    "desc": "線の太さ px（整数。線の帯はキャンバスの外周の内側、角は直角）"},
+    ("framed_text", "line_color"): {"type": "any", "default": None,
+                                    "desc": "線の色（色の表記・(r, g, b[, a])・図のパレットの名前）。None は字の色（color）"},
+    ("framed_text", "gap"): {"type": "any", "default": [48, 20],
+                             "desc": "字と線の間のあき px（整数か (横, 縦)）"},
+    ("framed_text", "draw"): {"type": "number", "default": 0.35, "min": 0, "max": 3600, "unit": "秒",
+                              "desc": "線を引く秒（0 は最初から全部）。線の長さ = 全長 × ease_out_cubic(t / draw)"},
+    ("framed_text", "fade"): {"type": "number", "default": 0.2, "min": 0, "max": 3600, "unit": "秒",
+                              "desc": "線を引き終えてから字が現れる秒（0 は draw の秒で一度に）"},
     # ロゴの光（fx_glint.py）。choices は fx_glint の _MATTES と同じ（tests/test_fx_glint.py が
     # 突き合わせる）。sweep / enter / exit の引数は notes
     ("glint", "matte"): {"type": "choice", "default": "auto",
@@ -1171,6 +1191,11 @@ _MANIFEST_PARAM_META = {
     ("beat_sync", "audio_source"): {"type": "string", "required": True, "desc": "音声ファイルパス"},
 }
 
+# framed_text の字の書式（**fmt）は text_image と同じ名前・既定値・意味（framekit.label）
+_MANIFEST_PARAM_META.update({
+    ("framed_text", _k[1]): _v for _k, _v in list(_MANIFEST_PARAM_META.items())
+    if _k[0] == "text_image" and _k[1] not in ("content", "duration")})
+
 # エントリごとの注記（AI が踏みがちな地雷。constraints の該当分をここにも展開する）
 _MANIFEST_NOTES = {
     "scene": [
@@ -1486,6 +1511,22 @@ _MANIFEST_NOTES = {
         "odometer.text(from_text, to_text, **kw): 書式つきの文字列（日時など）の数字の"
         "位置だけを回す。roll_dir='auto' は数字の並びで比べる（巻き戻すと下）",
     ],
+    "framed_text": [
+        "戻り値は透過の動画 Object（framekit.build。配置は move(x=, y=, anchor=)）。線が先に引かれ、"
+        "引き終わってから字がフェードで現れる。消すのは Object への fade()、傾けるのは rotate",
+        "キャンバス = 字の寸法 + 2×gap + 2×line_width（lines に依らず同じ）。線の帯は外周の内側 line_width"
+        "（整数の画素・角は直角）で、引き終えた枠は framekit.rect(width=line_width) と同じ画素。"
+        "最後のコマの字は text_image と同じ画素",
+        "線の長さ = 全長 × ease_out_cubic(t / draw)、字の不透明度 = clamp((t − draw) / fade)。"
+        "draw=0 は線が最初から全部、fade=0 は draw の秒で字が一度に出る。両方 0 は1コマの図"
+        "（判。time(d) で保持）",
+        "コマ数は draw + fade 以降の最初のコマまで。time() で長く出すと最後のコマが残る",
+        "obj.figure.box（線の外周）・text_box（字の箱）・size・duration。字を p.audit() へ申告し、"
+        "part 'text'（rect は字の箱、at は字が現れ終わる秒）を付ける",
+        "鍵は字の絵の署名・フォント・lines・line_width・解いた線の色（None と同じ色の明示は同じ鍵）・"
+        "gap・draw・fade・寸法",
+        "numpy・opencv-python・Pillow が要る（framekit と同じ。描画のときに遅延 import）",
+    ],
     "counter": ["size は定数のみ（text と同じ制約）",
                 "最初のコマは from_、最後のコマは必ず to を表示する"
                 "（総尺がフレーム格子に乗らない動画の末尾でも、出力される最後のコマが to。"
@@ -1782,6 +1823,12 @@ _MANIFEST_EXAMPLES = {
         "odometer(2**31 - 1, 2**31, base=2, digits=32, signed='twos', group=8, sep=' ')\n"
         "odometer(2147483647, -2147483648, group=3)\n"
         "odometer.text('2038-01-19 03:14:07', '1901-12-13 20:45:52', roll_dir='down')"),
+    "framed_text": (
+        "kp = framed_text('止められたはずだった', size=84)        # 線の長方形が先、字が後\n"
+        "kp.time(3) <= move(x=0.5, y=0.5, anchor='center')\n"
+        "yr = framed_text('1956', lines='b', size=96)             # 西暦の札（下線）\n"
+        "stamp = framed_text('FAKE', size=120, color='#e0241b', line_width=10, draw=0, fade=0)\n"
+        "stamp.time(2) <= rotate(deg=-12, expand=True)            # 判（最初から出ている）"),
     "counter": ("counter(0, 100, format='%d%%').time(3)\n"
                 "counter(0, 1234567, format='¥%,d', easing='ease_out_cubic', border=3).time(3)"),
     "subtitles": "subtitles('subs.srt', style='FontName=Meiryo,FontSize=36', fontsdir=here('fonts'))",
