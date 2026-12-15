@@ -519,6 +519,9 @@ class Object:
         self._on_screen = False
         # compute() で焼いたときの重ねる先の寸法（_canvas_dims。焼いていなければ None）
         self._compute_canvas = None
+        # レイヤーキャッシュから再生した Object の印（再生したレイヤーのファイル名。
+        # layercache._load_cached_layer が置く。p.audit() の layer-cache-uninspected が読む）
+        self._cache_replay = None
 
     @classmethod
     def _bare(cls, source, media_type, *, has_video, has_audio):

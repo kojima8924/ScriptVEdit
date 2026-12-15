@@ -163,9 +163,17 @@ p.audit()                             # 品質チェック（文字が小さい�
 流し読みでよい字として外す。読み上げない字が 20 字以上で 8 字/秒を超えて見える（単独の字と、
 見え始めが 0.5 秒以内に揃う字の組）と `unread-too-fast`。warning になるのは `part(spoken=False)` の字か、
 読み上げる字のある Project だけで、ほかと `part(skim=True)` の字は info。`part(size=)` の字にも
-`text-too-small` が効く（字の申告を持つ `text_image`・図では、申告の一番小さい字より小さい部品だけ。同じ字を二重に知らせない）。code ごとの重さと規則の数は
+`text-too-small` が効く（字の申告を持つ `text_image`・図では、申告の一番小さい字より小さい部品だけ。同じ字を二重に知らせない）。
+画面と同じ寸法の生成物（`stills`・`frames`・図・`text_image`）で、配置・寸法の op（`move`・`scale`・
+`resize` など。色・不透明度・時間の op は可）が無く、カメラの world のメンバーでない Object の
+`part(rect=…, text=…)` は矩形が画面の px と確定し、画面の外へ出ると `text-outside-safe`（warning。
+各辺 2.5% の安全域から出るだけなら info）、2つの字が 0.3 秒以上同時に見えて、あきが
+max(12px × 高さ/1080, 0.5 × 小さい方の size) より狭い（重なりも）と `text-crowded`（不足が 1px 以内なら info。
+両方が読み上げる字の組と、同じ `part(block=…)` の組は比べない）。ほかの Object の矩形は不明として見ない。
+レイヤーキャッシュから再生したレイヤーは中身を点検できないので `layer-cache-uninspected`（info。
+レイヤーごとに1件）。code ごとの重さと規則の数は
 `p.configure(audit={"levels": {"text-too-brief": "off"}, "min_show": 1.5, "unread_cps": 8,
-"unread_min_chars": 20})` で変える
+"unread_min_chars": 20, "text_gap": 12})` で変える
 （levels は全 code に効き、strict と render の要約にも効く。`audit=None` で既定へ戻す）。
 
 ```

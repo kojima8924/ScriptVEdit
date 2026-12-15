@@ -1552,7 +1552,7 @@ ffmpeg も PIL も走らない）なので検査から呼んで安全。**ここ
   `Project.audit` の表に足す**（`tests/test_audit_readability.py` が見張る）。表示の1行は
   `format_finding`（`format_report` と strict の2か所が使う）。
 - `configure(audit=)` の検証と足し込みは `audit._merge_rules` の1か所（キーは `levels` と、規則を入れた
-  段が `_DEFAULT_RULES` に足した数だけ。今は `min_show`・`unread_cps`・`unread_min_chars`）。値は `Project._audit_rules` に置き、
+  段が `_DEFAULT_RULES` に足した数だけ。今は `min_show`・`unread_cps`・`unread_min_chars`・`text_gap`）。値は `Project._audit_rules` に置き、
   出力にも鍵にも入れない（属性 `audit` に setattr すると `p.audit()` を潰すので configure が先に取り出す）。
 - **字の項目は `_text_items` の1か所で作る**（text・subtitles の .srt / .vtt の行・karaoke の行
   （`_text_spec["cues"]`）・text_image・`obj.part(text=)`）。読み上げる字の印は `_text_spec["spoken"]`
@@ -1563,6 +1563,14 @@ ffmpeg も PIL も走らない）なので検査から呼んで安全。**ここ
   part の size の text-too-small（`_audit_part_sizes`）は text_image と同じ `_text_image_scale` の縦の倍率を
   掛ける（装飾の規則は当てない）。字の申告（`_text_image`）を持つ Object では、申告の `size_min` 以上の
   part は出さない（annotate の札のように同じ字が `_audit_text_images` と二重に出ないように）。
+- **画面の矩形（M3）は恒等の判定だけ**（`_identity_rect`）: `_generated_dims` が画面と同じで、Transform は
+  blur・eq だけ、Effect は `_IDENTITY_EFFECTS`（色・不透明度・時間・合成の仕方だけを変える op）だけ
+  （チェックポイントで焼いた op は `_pre_checkpoint_ops`）、カメラつきの場面のメンバー（画面に固定の物を除く）・
+  web・映像を消した Object でないときだけ、part の rect を画面の px とする（`_text_items` の項目の `rect`）。
+  ほかは不明で矩形の規則を出さない。**配置を計算しない・素材を probe しない**（M4 で時刻表の
+  `_Placement` から読む。`_identity_rect` は M4 で消す）。`_audit_rects` が text-outside-safe・text-crowded を、
+  まとめる前の項目（`_merged_text` の1つ目）で見る。layer-cache-uninspected は再生した Object の印
+  `Object._cache_replay`（`layercache._load_cached_layer` が置くレイヤーのファイル名）を読む。
 
 ### pad でキャンバスを広げたら `pad_size` を更新する
 

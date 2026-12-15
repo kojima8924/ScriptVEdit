@@ -214,6 +214,8 @@ def _load_cached_layer(project, spec):
     # 同じ False だが、has_audio を読んだときに webm へ ffprobe が余計に走る）。
     cached_obj = Object._bare(webm_path, "video", has_video=True, has_audio=False)
     cached_obj.priority = spec["priority"]
+    # 再生した印（p.audit() はこのレイヤーの中身を見ないので layer-cache-uninspected を出す）
+    cached_obj._cache_replay = spec["filename"]
     # anchors.jsonからduration/anchorsを読み込み
     # （_layer_cache_is_freshでパース済みならそのメタを流用し二重読みを避ける）
     cache_meta = project._layer_meta_cache.get(json_path)

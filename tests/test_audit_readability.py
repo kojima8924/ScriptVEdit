@@ -8,6 +8,10 @@
 - 既存の指摘（code と重さ）が変わらないこと、part・audit の設定が出力と鍵に効かないこと
 - M2: unread-too-fast（単独・同時・境目・重さ・設定）、part の size の text-too-small、
   fk.build(parts=) と annotate の札からも流れること、compute を含む Project の cold / warm の一致
+- M3: 恒等の矩形（画面と同じ寸法の stills の part）の text-outside-safe・text-crowded（境目・
+  1px 以内の info・0.3 秒・重なり・spoken・block・size）、矩形が不明な Object（move・scale・
+  寸法の違う stills・カメラの world のメンバー）、layer-cache-uninspected、text_gap の設定、
+  cold・warm・実レンダ後の一致
 """
 import os
 import shutil
@@ -346,7 +350,7 @@ def test_existing_rules_unchanged(tmp_path):
 
 def test_merge_rules_errors():
     with pytest.raises(ValueError, match="不明なキー"):
-        A._merge_rules({}, {"text_gap": 12})
+        A._merge_rules({}, {"text_gaps": 12})
     with pytest.raises(ValueError, match="不明な code"):
         A._merge_rules({}, {"levels": {"no-such-code": "off"}})
     with pytest.raises(ValueError, match="'warning' / 'info' / 'off'"):
@@ -620,6 +624,211 @@ def test_findings_same_cold_warm_and_after_render_with_compute(tmp_path, monkeyp
             ("text-too-small", "注"), ("text-too-brief", "短い")} <= codes, codes
     assert any(f["code"] == "unread-too-fast" and (f["data"] or {}).get("count", 0) >= 2
                for f in cold), cold
+    again, p = found()
+    assert again == cold
+    p.render(str(tmp_path / "o.mp4"))
+    assert os.listdir(tmp_path / "__cache__" / "artifacts" / "stills")
+    warm, _p = found()
+    assert warm == cold
+
+
+# =============================================================================
+# audit M3: 恒等の矩形・text-outside-safe・text-crowded・layer-cache-uninspected
+# =============================================================================
+
+def _codes(findings, *codes):
+    return [f for f in findings if f["code"] in codes]
+
+
+def _stills_layer(parts, *, size=(320, 180), extra="", dur=3.0, head=""):
+    """画面と同じ寸法（既定）の stills に part を並べたレイヤーの本文"""
+    img = asset("images/shape_badge.png")
+    lines = [f"s = stills([({img!r}, {dur})], size={size!r}).tag('絵')", head]
+    lines += [f"s.part({p})" for p in parts]
+    return "\n".join(lines) + "\n" + extra
+
+
+def test_outside_safe_warning_info_and_boundary(tmp_path):
+    """320x180 の安全域は (8, 4.5, 312, 175.5)。境目ちょうどは出ない"""
+    body = _stills_layer([
+        "'外', (300, 150, 321, 170), text='画面の外へ出る字'",
+        "'端', (7, 40, 100, 60), text='安全域から出る字'",
+        "'境', (8, 4.5, 312, 30), text='境目ちょうどの字'",
+        "'下', (100, 160, 200, 175.6), text='下の安全域の字'",
+    ])
+    p = _project(tmp_path, body, width=320, height=180)
+    got = {f["part"]: f for f in _codes(p.audit(quiet=True), "text-outside-safe")}
+    assert set(got) == {"外", "端", "下"}, got
+    assert got["外"]["severity"] == "warning" and got["端"]["severity"] == "info"
+    assert got["下"]["severity"] == "info"
+    f = got["外"]
+    assert f["rect"] == (300.0, 150.0, 321.0, 170.0)
+    assert f["start"] == 0.0 and f["end"] == pytest.approx(3.0) and f["ref"] == "絵"
+    assert f["data"]["safe"] == [8.0, 4.5, 312.0, 175.5]
+
+
+def test_crowded_gap_boundaries_and_soft_info(tmp_path):
+    """あきの下限は max(12 × 180/1080 = 2, 0.5 × 小さい方の size)。不足 1px 以内は info"""
+    body = _stills_layer([
+        # size なし: 下限 2px。あき 1px（不足 1px → info）
+        "'a1', (20, 20, 100, 30), text='左上の一つ目の字'",
+        "'a2', (20, 31, 100, 41), text='左上の二つ目の字'",
+        # size 10 と 20: 下限 5px。あき 5px ちょうど → 出ない
+        "'b1', (120, 20, 200, 30), text='右上の一つ目の字', size=10",
+        "'b2', (120, 35, 200, 55), text='右上の二つ目の字', size=20",
+        # size 20 と 20: 下限 10px。あき 3px → warning
+        "'c1', (20, 80, 100, 100), text='左下の一つ目の字', size=20",
+        "'c2', (20, 103, 100, 123), text='左下の二つ目の字', size=20",
+        # 重なり → warning
+        "'d1', (200, 80, 280, 100), text='右下の一つ目の字'",
+        "'d2', (260, 90, 300, 110), text='右下の二つ目の字'",
+    ])
+    p = _project(tmp_path, body, width=320, height=180)
+    got = {tuple(f["data"]["parts"]): f for f in _codes(p.audit(quiet=True), "text-crowded")}
+    assert set(got) == {("a1", "a2"), ("c1", "c2"), ("d1", "d2")}, got
+    assert got[("a1", "a2")]["severity"] == "info"
+    assert got[("a1", "a2")]["data"]["min_gap"] == pytest.approx(2.0)
+    assert got[("c1", "c2")]["severity"] == "warning"
+    assert got[("c1", "c2")]["data"]["gap"] == 3.0
+    d = got[("d1", "d2")]
+    assert d["severity"] == "warning" and d["data"]["overlap"] is True
+    assert "重なって" in d["message"] and d["part"] == "d1" and d["rect"] == (200, 80, 280, 100)
+
+
+def test_crowded_needs_point_three_seconds_together(tmp_path):
+    body = _stills_layer([
+        "'a1', (20, 20, 100, 30), text='短く重なる一つ目', until=1.0",
+        "'a2', (20, 30, 100, 40), text='短く重なる二つ目', at=0.71",
+        "'b1', (120, 20, 200, 30), text='ちょうど重なる一', until=1.0",
+        "'b2', (120, 30, 200, 40), text='ちょうど重なる二', at=0.7",
+    ])
+    p = _project(tmp_path, body, width=320, height=180)
+    got = [f for f in _codes(p.audit(quiet=True), "text-crowded")]
+    assert [f["data"]["parts"] for f in got] == [["b1", "b2"]], got
+    assert got[0]["start"] == pytest.approx(0.7) and got[0]["end"] == pytest.approx(1.0)
+
+
+def test_crowded_skips_spoken_pairs_and_same_block(tmp_path):
+    body = _stills_layer([
+        "'s1', (20, 20, 100, 30), text='読み上げる一つ目', spoken=True",
+        "'s2', (20, 30, 100, 40), text='読み上げる二つ目', spoken=True",
+        "'k1', (120, 20, 200, 30), text='同じ塊の一つ目の字', block='表'",
+        "'k2', (120, 30, 200, 40), text='同じ塊の二つ目の字', block='表'",
+        "'m1', (20, 100, 100, 110), text='片方だけ読む字', spoken=True",
+        "'m2', (20, 110, 100, 120), text='片方は読まない字'",
+    ])
+    p = _project(tmp_path, body, width=320, height=180)
+    got = [f["data"]["parts"] for f in _codes(p.audit(quiet=True), "text-crowded")]
+    assert got == [["m1", "m2"]], got
+
+
+_RECT_PARTS = [
+    "'外', (300, 150, 330, 170), text='画面の外へ出る字'",
+    "'c1', (20, 80, 100, 100), text='左下の一つ目の字', size=20",
+    "'c2', (20, 103, 100, 123), text='左下の二つ目の字', size=20",
+]
+
+
+@pytest.mark.parametrize("variant", ["move", "scale", "size", "resize", "camera"])
+def test_rect_rules_need_identity_rect(tmp_path, variant):
+    """矩形が画面と恒等でない Object（move・scale つき・寸法の違う stills・resize・カメラの
+    world のメンバー）の part では矩形の規則を出さない（M4 で時刻表から読む）"""
+    size, extra, head = (320, 180), "", ""
+    if variant == "move":
+        extra = "s <= move(x=0.5, y=0.5)\n"
+    elif variant == "scale":
+        extra = "s <= scale(1.0)\n"
+    elif variant == "resize":
+        extra = "s <= resize(sx=1.0, sy=1.0)\n"
+    elif variant == "size":
+        size = (322, 180)
+    body = _stills_layer(_RECT_PARTS, size=size, extra=extra)
+    if variant == "camera":
+        body = ("from scriptvedit import *\nwith scene('場', size=(640, 360)):\n"
+                + "".join("    " + ln + "\n" for ln in body.splitlines() if ln.strip()))
+    p = _project(tmp_path, body, width=320, height=180)
+    found = p.audit(quiet=True)
+    assert not _codes(found, "text-outside-safe", "text-crowded"), found
+
+
+def test_identity_rect_allows_color_and_time_ops(tmp_path):
+    """色・不透明度だけの op（fade）なら矩形は確定のまま"""
+    body = _stills_layer(_RECT_PARTS, extra="s <= fade(alpha=lambda u: u)\n")
+    p = _project(tmp_path, body, width=320, height=180)
+    codes = [f["code"] for f in _codes(p.audit(quiet=True), "text-outside-safe", "text-crowded")]
+    assert codes == ["text-outside-safe", "text-crowded"], codes
+
+
+def test_rect_rules_configure_text_gap_and_levels(tmp_path):
+    body = _stills_layer(_RECT_PARTS[1:])
+    # text_gap 120 → 下限 20px（size の 10px より大きい）
+    p = _project(tmp_path, body, width=320, height=180, audit={"text_gap": 120})
+    f = _codes(p.audit(quiet=True), "text-crowded")[0]
+    assert f["data"]["min_gap"] == pytest.approx(20.0)
+    # 下限 2px（size の 10px が勝つ）
+    p = _project(tmp_path, body, width=320, height=180, audit={"text_gap": 12})
+    assert _codes(p.audit(quiet=True), "text-crowded")[0]["data"]["min_gap"] == 10.0
+    p = _project(tmp_path, body, width=320, height=180,
+                 audit={"levels": {"text-crowded": "info"}})
+    assert [f["severity"] for f in _codes(p.audit(quiet=True), "text-crowded")] == ["info"]
+    p = _project(tmp_path, body, width=320, height=180,
+                 audit={"levels": {"text-crowded": "off"}})
+    assert not _codes(p.audit(quiet=True), "text-crowded")
+    assert A._merge_rules({}, {"text_gap": 8}) == {"text_gap": 8.0}
+    for bad in (0, -1, float("nan"), True):
+        with pytest.raises(ValueError, match="正の有限数"):
+            A._merge_rules({}, {"text_gap": bad})
+
+
+def test_layer_cache_uninspected_one_per_replayed_layer(tmp_path, monkeypatch):
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg が無い環境")
+    monkeypatch.chdir(tmp_path)   # __cache__ は cwd 相対。リポジトリの __cache__ に触らない
+    img = asset("images/shape_badge.png")
+    layers = []
+    for name in ("a.py", "b.py"):
+        path = tmp_path / name
+        path.write_text("from scriptvedit import *\n"
+                        f"Object({img!r}).time(0.5)\n"
+                        f"Object({img!r}).time(0.5)\n", encoding="utf-8")
+        layers.append(str(path))
+    plain = tmp_path / "c.py"
+    plain.write_text("from scriptvedit import *\n"
+                     f"Object({img!r}).time(0.5)\n", encoding="utf-8")
+
+    def project(cache):
+        p = Project()
+        p.configure(width=64, height=36, fps=10)
+        for path in layers:
+            p.layer(path, cache=cache)
+        p.layer(str(plain))
+        return p
+
+    assert not _codes(project("make").audit(quiet=True), "layer-cache-uninspected")
+    project("make").render(str(tmp_path / "m.mp4"), timeout=120)
+    found = _codes(project("auto").audit(quiet=True), "layer-cache-uninspected")
+    assert [(f["severity"], f["data"]) for f in found] == [
+        ("info", {"layer": "a.py"}), ("info", {"layer": "b.py"})], found
+    assert all(f["data"]["layer"] in f["message"] for f in found), found
+    assert found[0]["start"] == 0.0
+
+
+def test_rect_findings_same_cold_warm_and_after_render(tmp_path, monkeypatch):
+    """矩形の指摘（code・severity・start・end・ref・part・rect・data）が、cold・もう一度・
+    実レンダの後（warm）で同じ（_generated_dims は構築時の値で、probe しない）"""
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg が無い環境")
+    monkeypatch.chdir(tmp_path)
+    body = _stills_layer(_RECT_PARTS, dur=0.7, extra="s <= fade(alpha=0.9)\n")
+
+    def found():
+        p = _project(tmp_path, body, width=320, height=180)
+        return [{k: f.get(k) for k in ("code", "severity", "start", "end", "ref", "part",
+                                        "rect", "data")} for f in p.audit(quiet=True)], p
+
+    cold, _p = found()
+    assert not os.path.isdir(tmp_path / "__cache__" / "artifacts" / "stills")
+    assert {f["code"] for f in cold} >= {"text-outside-safe", "text-crowded"}, cold
     again, p = found()
     assert again == cold
     p.render(str(tmp_path / "o.mp4"))

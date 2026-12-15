@@ -42,13 +42,20 @@
                                    unread_cps（既定 8）字/秒を超える（単独の字と、見え始めが
                                    0.5 秒以内に揃う字の組）。warning は spoken=False の字か
                                    読み上げる字のある Project だけ。skim の字はいつも info
+  text-outside-safe (warning/info) … 画面の矩形が確定した part の字（_identity_rect）が画面の外へ
+                                   出る（warning）／各辺 2.5% の安全域から出る（info）
+  text-crowded (warning/info)    … 確定の矩形の字どうしが 0.3 秒以上同時に見え、あきが
+                                   max(text_gap × 高さ/1080, 0.5 × 小さい方の size) 未満（重なりも。
+                                   不足 1px 以内は info。両方が読み上げる字・同じ block の組は比べない）
+  layer-cache-uninspected (info) … レイヤーキャッシュから再生したレイヤー（中身を点検しない。
+                                   レイヤーごとに1件）
   ※ text-too-small は obj.part(size=) の字にも効く（Object の resize / scale の縦の倍率を掛けた
     画面上の大きさ。装飾の規則は当てない）
 
 指摘の形: {severity, code, message} に、あるものだけ start・end（タイムラインの秒）・
-ref（名札の ID。nametags.object_ids）・part（部品名）・data（字数・秒・基準など）。
+ref（名札の ID。nametags.object_ids）・part（部品名）・rect（画面の px）・data（字数・秒・基準など）。
 code と既定の重さの表は _CODES。configure(audit={"levels": {code: 'warning'|'info'|'off'},
-"min_show": 秒, "unread_cps": 字/秒, "unread_min_chars": 字}) で重さと数を変える（levels は
+"min_show": 秒, "unread_cps": 字/秒, "unread_min_chars": 字, "text_gap": px}) で重さと数を変える（levels は
 全 code に効く。_merge_rules が検証する）。
 
 severity の使い分け: warning=過去に人間レビューで実際に差し戻された類、
@@ -73,6 +80,7 @@ from scriptvedit.filters.audio import (
     _audio_window, _has_time_shift, _is_bed, _silent_spans, _sounding_intervals)
 from scriptvedit.nametags import _shown_duration, object_ids as _object_ids
 from scriptvedit.nametags import cues as _nametag_cues
+from scriptvedit.timeline import _camera_scene_of, _is_screen_fixed
 from scriptvedit.validate import _parse_color_rgb
 
 
@@ -1109,7 +1117,9 @@ def _clip(span, window):
 def _text_items(project, objects):
     """字の項目を作る唯一の場所。戻り値 (項目のリスト, 読み上げる字があるか)。
 
-    項目は {text, spans, spoken, skim, obj, part, size}（spans はタイムラインの秒の区間）:
+    項目は {text, spans, spoken, skim, obj, part, size, rect, block}（spans はタイムラインの秒の
+    区間。rect は画面の矩形が確定した part（_identity_rect）だけ画面の px、ほかは None。block は
+    part の info の 'block'）:
     - text(): 文は _text_spec["content"]（typewriter・counter・progress_bar は外す）。
       narrate の字幕は _text_spec["spoken"] が True
     - subtitles(): .srt / .vtt の時刻行ごと（読み上げる字）。karaoke() は _text_spec["cues"] の
@@ -1157,6 +1167,7 @@ def _text_items(project, objects):
                               spoken=None, size=image.get("size_min")))
         if parts and not _has_time_shift(obj) and not getattr(obj, "_web_source", None):
             start, end = window
+            identity = _identity_rect(project, obj)
             for p in parts:
                 at = p.get("at")
                 until = p.get("until")
@@ -1164,9 +1175,12 @@ def _text_items(project, objects):
                               start + until if until is not None else end), window)
                 if span is None:
                     continue
+                rect = p.get("rect")
                 items.append(dict(obj=obj, part=p["name"], text=p["text"], spans=[span],
                                   spoken=p.get("spoken"), skim=bool(p.get("skim")),
-                                  size=p.get("size")))
+                                  size=p.get("size"),
+                                  rect=tuple(float(v) for v in rect) if rect and identity else None,
+                                  block=(p.get("info") or {}).get("block")))
     if any(it["spoken"] for it in items):
         has_spoken = True
     return items, has_spoken
@@ -1255,9 +1269,10 @@ def _short_text(text, n=20):
 
 
 def _merged_text(project, objects):
-    """字の項目をまとめたもの（_merge_items）と、読み上げる字があるか。規則どうしで共用する"""
+    """字の項目（_text_items）・それをまとめたもの（_merge_items）・読み上げる字があるか。
+    規則どうしで共用する（矩形の規則はまとめる前の項目を、時刻の規則はまとめた項目を読む）"""
     items, has_spoken = _text_items(project, objects)
-    return (_merge_items(items, project.fps) if items else []), has_spoken
+    return items, (_merge_items(items, project.fps) if items else []), has_spoken
 
 
 def _visible(m, total):
@@ -1401,6 +1416,161 @@ def _audit_unread(project, merged, has_spoken, findings, rules):
                   "texts": [_short_text(x["text"]) for x in ms]}))
 
 
+# --- 画面の矩形（恒等の矩形。M3）・レイヤーキャッシュの再生 -------------------
+
+# 安全域: 画面の各辺からこの比の内側（text-outside-safe の info）
+_SAFE_INSET_RATIO = 0.025
+# text-crowded: 2つの字がこの秒以上同時に見えるときだけ比べる
+_CROWDED_MIN_SEC = 0.3
+# text-crowded: あきの不足がこの px 以内なら info
+_CROWDED_SOFT_PX = 1.0
+# text-crowded: 字の大きさに掛ける、あきの下限の比
+_CROWDED_SIZE_RATIO = 0.5
+# 画面の矩形を動かさない op（これ以外の op が1つでもあれば矩形は不明）。
+# 色・不透明度・時間・合成の仕方だけを変え、絵の画素の位置と寸法を変えないもの
+_IDENTITY_TRANSFORMS = frozenset({"blur", "eq"})
+_IDENTITY_EFFECTS = frozenset({
+    "fade", "opacity", "wipe", "color_shift", "chroma_key", "vignette", "pixelize", "glow",
+    "lut", "glitch", "tint", "mask", "mask_wipe", "rounded", "blend_mode",
+    "trim", "speed", "reverse", "freeze_frame", "repeat",
+})
+
+
+def _identity_rect(project, obj):
+    """obj の元の画素がそのまま画面の px か（part の rect を画面の矩形として確定してよいか。M3）。
+
+    確定するのは、生成物の寸法（_generated_dims。T6）が画面と同じで、配置・寸法の op が無い
+    （Transform は blur・eq だけ、Effect は _IDENTITY_EFFECTS だけ。チェックポイントで焼いた
+    op は焼く前の控え _pre_checkpoint_ops を見る）Object だけ。中央に置かれた画面と同じ寸法の絵
+    なので、元の画素の座標が画面の px になる。カメラつきの場面のメンバー（world へ重なる）・
+    web・映像を消した Object・寸法の宣言の無い Object（素材の画像など。probe しない）は不明。
+    配置は計算しない（M4 で時刻表の _Placement から読む）。"""
+    gd = getattr(obj, "_generated_dims", None)
+    if not gd or (int(gd[0]), int(gd[1])) != (int(project.width), int(project.height)):
+        return False
+    if getattr(obj, "_video_deleted", False) or getattr(obj, "_web_source", None):
+        return False
+    if _camera_scene_of(obj) is not None and not _is_screen_fixed(obj):
+        return False
+    ops = getattr(obj, "_pre_checkpoint_ops", None)
+    transforms, effects = ops if ops else (obj.transforms, obj.effects)
+    return (all(getattr(t, "name", None) in _IDENTITY_TRANSFORMS for t in transforms)
+            and all(getattr(e, "name", None) in _IDENTITY_EFFECTS for e in effects))
+
+
+def _rect_text(r):
+    return "(" + ", ".join(f"{v:g}" for v in r) + ")"
+
+
+def _rect_gap(a, b):
+    """2つの矩形のあき（軸ごとの離れの大きい方。px）。負なら重なる（0 は接する）"""
+    return max(b[0] - a[2], a[0] - b[2], b[1] - a[3], a[1] - b[3])
+
+
+def _together(a, b):
+    """2つの区間の列が同時に見えている区間の列"""
+    out = []
+    for s1, e1 in a:
+        for s2, e2 in b:
+            s, e = max(s1, s2), min(e1, e2)
+            if e > s:
+                out.append((s, e))
+    return sorted(out)
+
+
+def _audit_rects(project, items, findings, rules):
+    """text-outside-safe・text-crowded: 画面の矩形が確定した字の項目（_text_items の rect）。
+
+    - text-outside-safe: 矩形が画面の外へ出れば warning、画面の各辺 2.5% の内側（安全域）から
+      出れば info（境目ちょうどは出ない）
+    - text-crowded: 2つの字が 0.3 秒以上同時に見え、あき（_rect_gap）が
+      max(text_gap × 画面の高さ / 1080, 0.5 × 小さい方の size) より小さい（重なりも）。
+      不足が 1px 以内なら info。両方が読み上げる字（spoken=True）の組と、同じ block
+      （part の info）の組は比べない
+    見えている区間は動画の総尺の中だけ。"""
+    rects = [it for it in items if it.get("rect") is not None]
+    if not rects:
+        return
+    total = _project_total_duration(project) or float("inf")
+    W, H = float(project.width), float(project.height)
+    ix, iy = W * _SAFE_INSET_RATIO, H * _SAFE_INSET_RATIO
+    safe = (ix, iy, W - ix, H - iy)
+    shown = []
+    for it in rects:
+        spans = [sp for sp in (_clip(sp, (0.0, total)) for sp in it["spans"]) if sp]
+        if spans:
+            shown.append((it, spans))
+    for it, spans in shown:
+        r = it["rect"]
+        where = _obj_label(it["obj"]) + f" の部品 '{it['part']}'"
+        if r[0] < -1e-9 or r[1] < -1e-9 or r[2] > W + 1e-9 or r[3] > H + 1e-9:
+            level, what = "warning", f"画面（{W:g}x{H:g}）の外へ出ます"
+        elif (r[0] < safe[0] - 1e-9 or r[1] < safe[1] - 1e-9
+              or r[2] > safe[2] + 1e-9 or r[3] > safe[3] + 1e-9):
+            level, what = "info", f"安全域（各辺 {_SAFE_INSET_RATIO:.1%} の内側 {_rect_text(safe)}）から出ます"
+        else:
+            continue
+        findings.append(_finding(
+            level, "text-outside-safe",
+            f"{where}: '{_short_text(it['text'])}' の矩形 {_rect_text(r)} が{what}"
+            f"（再生する画面や字幕で端が隠れることがあります。字を内側へ寄せる）",
+            obj=it["obj"], start=spans[0][0], end=spans[-1][1], part=it["part"], rect=r,
+            data={"rect": list(r), "screen": [W, H], "safe": list(safe)}))
+    base_gap = float(rules["text_gap"]) * H / 1080.0
+    order = sorted(range(len(shown)), key=lambda i: (shown[i][1][0][0], i))
+    for n, i in enumerate(order):
+        a, sa = shown[i]
+        end_a = sa[-1][1]
+        for j in order[n + 1:]:
+            b, sb = shown[j]
+            if sb[0][0] >= end_a:
+                break
+            if a["spoken"] is True and b["spoken"] is True:
+                continue
+            if a["block"] is not None and a["block"] == b["block"]:
+                continue
+            both = _together(sa, sb)
+            seconds = sum(e - s for s, e in both)
+            if seconds < _CROWDED_MIN_SEC - 1e-9:
+                continue
+            sizes = [float(x["size"]) for x in (a, b) if x["size"] is not None]
+            need = max([base_gap] + ([_CROWDED_SIZE_RATIO * min(sizes)] if sizes else []))
+            gap = _rect_gap(a["rect"], b["rect"])
+            if gap >= need - 1e-9:
+                continue
+            level = "info" if need - gap <= _CROWDED_SOFT_PX + 1e-9 else "warning"
+            what = (f"重なっています（{-gap:g}px）" if gap < 0
+                    else f"あきが {gap:g}px しかありません（{need:g}px 以上を目安に）")
+            findings.append(_finding(
+                level, "text-crowded",
+                f"{_obj_label(a['obj'])} の部品 '{a['part']}' と "
+                f"{_obj_label(b['obj'])} の部品 '{b['part']}': '{_short_text(a['text'], 12)}' と "
+                f"'{_short_text(b['text'], 12)}' が同時に {_floor_cs(seconds):.2f} 秒見え、{what}"
+                f"（離すか、出す時をずらす。同じ塊の字は part(block=…) で申告するか、"
+                f"configure(audit={{'text_gap': …}}) で変える）",
+                obj=a["obj"], start=both[0][0], end=both[-1][1], part=a["part"], rect=a["rect"],
+                data={"gap": gap, "min_gap": need, "overlap": gap < 0,
+                      "seconds": round(seconds, 6), "parts": [a["part"], b["part"]],
+                      "rects": [list(a["rect"]), list(b["rect"])]}))
+
+
+def _audit_cache_replay(objects, findings):
+    """layer-cache-uninspected: レイヤーキャッシュから再生したレイヤーは中身を点検していない
+    （レイヤーごとに1件。info）"""
+    seen = set()
+    for obj in objects:
+        layer = getattr(obj, "_cache_replay", None)
+        if not layer or layer in seen:
+            continue
+        seen.add(layer)
+        name = os.path.basename(str(layer))
+        findings.append(_finding(
+            "info", "layer-cache-uninspected",
+            f"レイヤー {name}: レイヤーキャッシュから再生したので、中の字・音・配置は点検していません"
+            f"（点検するときは p.layer(..., cache='off') か cache='make' で実行し直す）",
+            obj=obj, data={"layer": name}))
+
+
 def _floor_cs(seconds):
     """表示用に秒を 0.01 秒へ切り捨てる（0.999 秒を「1.00 秒しか」と出さない。浮動小数の端は 1e-6 で吸う）"""
     return math.floor(seconds * 100 + 1e-6) / 100
@@ -1427,10 +1597,14 @@ _CODES = {
     "cue-approx": "info",
     "text-too-brief": "info",
     "unread-too-fast": "warning",
+    "text-outside-safe": "warning",
+    "text-crowded": "warning",
+    "layer-cache-uninspected": "info",
 }
 
 # 規則の数の既定（configure(audit=) のキー。levels のほかに、その規則を入れた段が足す）
-_DEFAULT_RULES = {"min_show": 1.0, "unread_cps": 8.0, "unread_min_chars": 20.0}
+_DEFAULT_RULES = {"min_show": 1.0, "unread_cps": 8.0, "unread_min_chars": 20.0,
+                  "text_gap": 12.0}
 
 _LEVELS = ("warning", "info", "off")
 
@@ -1554,9 +1728,11 @@ def audit_project(project, *, transparent=False):
     _audit_web(objects, findings)
     _audit_morph(objects, findings)
     _audit_cues(project, findings)
-    merged, has_spoken = _merged_text(project, objects)
+    items, merged, has_spoken = _merged_text(project, objects)
     _audit_brief(project, merged, findings, rules)
     _audit_unread(project, merged, has_spoken, findings, rules)
+    _audit_rects(project, items, findings, rules)
+    _audit_cache_replay(objects, findings)
     return _finish(project, findings, rules)
 
 

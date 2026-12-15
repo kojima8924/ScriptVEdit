@@ -965,7 +965,8 @@ _MANIFEST_PARAM_META = {
         "type": "dict", "default": None,
         "desc": "p.audit() の設定。キーは levels（{code: 'warning' | 'info' | 'off'}。全 code に効く）と"
                 "min_show（読み上げない字が見えているべき秒。既定 1.0）・unread_cps（読み上げない字の"
-                "速さの上限 字/秒。既定 8）・unread_min_chars（unread-too-fast を見る字数の下限。既定 20）。"
+                "速さの上限 字/秒。既定 8）・unread_min_chars（unread-too-fast を見る字数の下限。既定 20）・"
+                "text_gap（text-crowded のあきの下限 px。1080p 換算。既定 12）。"
                 "どれも正の有限数。呼ぶたびにキーごと"
                 "（levels は code ごと）に足し込み、None で既定へ戻す。出力・鍵には効かない"},
     ("Project.render", "video_segments"): {
@@ -1667,7 +1668,8 @@ _MANIFEST_NOTES = {
         "outside-duration（warning）・font-missing-glyph（warning）・audio-overlap-no-duck（warning）・"
         "bgm-loop（info）・bgm-too-short（warning）・no-normalize-audio（info）・"
         "web-content-uninspected（info）・morph-sdf-crossfade（warning）・cue-approx（info）・"
-        "text-too-brief（info）・unread-too-fast（warning / info）",
+        "text-too-brief（info）・unread-too-fast（warning / info）・text-outside-safe（warning / info）・"
+        "text-crowded（warning / info）・layer-cache-uninspected（info）",
         "text-too-small は obj.part(size=) の字にも効く（Object の resize / scale の縦の倍率を掛けた"
         "画面上の大きさ。装飾の規則は当てない。字の申告を持つ text_image・図では、申告の一番小さい字以上の"
         "part は出さない＝同じ字を二重に知らせない）",
@@ -1680,6 +1682,16 @@ _MANIFEST_NOTES = {
         " unread_cps 字/秒（既定 8）を超える（ちょうどは出ない）。単独の字と、見え始めの差が 0.5 秒"
         "以内の字の組（skim を除き、消えるのが早い順に足した字数 ÷ その字の見えている秒）を見る。"
         "warning は part(spoken=False) の字か、読み上げる字のある Project だけ（ほかと skim の字は info）",
+        "画面の矩形が確定するのは、寸法が画面と同じ生成物（stills / frames / 図・text_image）で、"
+        "配置・寸法の op（move・scale・resize・crop など。色・不透明度・時間の op は可）が無く、"
+        "カメラの world のメンバーでない Object の part(rect=…, text=…) だけ（ほかは矩形の規則を出さない）",
+        "text-outside-safe: 確定の矩形が画面の外へ出れば warning、各辺 2.5% の内側（安全域）から"
+        "出れば info（境目ちょうどは出ない）",
+        "text-crowded: 確定の矩形の字どうしが 0.3 秒以上同時に見え、あきが max(text_gap × 画面の高さ"
+        " / 1080, 0.5 × 小さい方の size) より小さい（重なりも）。不足が 1px 以内なら info。両方が"
+        "読み上げる字（spoken=True）の組と、同じ part(block=…) の組は比べない",
+        "layer-cache-uninspected: レイヤーキャッシュから再生したレイヤーは中身を点検しない"
+        "（レイヤーごとに1件）",
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
         "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"
