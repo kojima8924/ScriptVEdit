@@ -24,6 +24,11 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   `@`・`until`・`show_until`・`pause.until`・`p.marker`・`anchor(名前, at=)` が数値・アンカー名・
   Cue を受け、図の中の秒（図の `at=`・`sfx(at=)`）は float だけ（語へは `Cue − Cue`）。
   語りの文を直すと、語に着いた物が付いて動く（§5「Cue」）。
+- **名札と部品**: `obj.tag(名前, **info)` は名札（ID は「文脈/名前」。文脈は Object を作ったときの
+  `with scene(...)` と `with tag(名前, **info):` の入れ子）。名前は同じ文脈で一意で、アンカー
+  「ID.start」「ID.end」を兼ねる。名札の無い Object は自動の「文脈/種類#n」（手掛かりで、正ではない）。
+  `obj.part(name, rect, at=, until=, text=, …)` は図・絵の列の中の要素の申告。名札・info・site・部品・
+  文脈は**どの鍵にも入れない**（§5「名札と部品」）。
 - レイヤー .py の中で作った `Object` は exec 中に `Project` へ**自動登録**される。
   `p.objects.append()` の手動追加はしない（render 時のレイヤー再実行で消える）。
 - **タイムラインの順次カーソルはレイヤーごとに 0 秒へリセットされる**
@@ -35,14 +40,14 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   これは DSL で最も事故が多い規則なので `describe` の constraints
   （`layer_timeline_independent`）にも載せてある。
 - **Object はコンストラクタを呼んだ時点のカーソル位置で登録される**（`Object.__init__`、
-  text 系は `text.py` の `_new_text_object` が `proj.objects.append` し、
+  text 系は `text.py` の `_new_text_object` が `objects._register_object` で登録し、
   `_resolve_anchors` はこの登録順で順次カーソルを進める）。
   後から呼んだ `time()` / `show()` では並び順は動かない。音声 `v` を作って `v.time(4)` した後に
   字幕 `text()` を作ると字幕は4秒後ろへずれるので、**字幕の text を先、音声 Object を後に作る**
   （または `narrate()`）。describe の constraints（`object_registered_at_creation`）にも載せてある。
 - **priority が同じ Object は登録順に重なる**（`sorted(key=priority)` が安定ソートなので、
   `p.layer()` を呼んだ順・レイヤー内は作った順で、後が上）。
-- パッケージ本体は `src/scriptvedit/`（61モジュール）。`pip install -e .` で
+- パッケージ本体は `src/scriptvedit/`（62モジュール）。`pip install -e .` で
   どのディレクトリからでも `from scriptvedit import *`。
 
 ## 2. 最初に読むもの（最重要）
@@ -64,8 +69,8 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(41) / `transforms`(8) / `audio_effects`(7) / `factories`(49) /
-  `objects`(20) / `object_methods`(10) / `project_methods`(15) / `expr`(101) / `plugins`(3)
+- `effects`(41) / `transforms`(8) / `audio_effects`(7) / `factories`(50) /
+  `objects`(20) / `object_methods`(12) / `project_methods`(15) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
 組み立て役を返すファクトリ（annotate / chart / flow_graph / flow_tree / glint / globe /
@@ -167,8 +172,9 @@ scriptvedit 内の import（パッケージ本体・相対 import・関数の中
 
 - `context.py` は **scriptvedit 内 import ゼロの葉**。`current_project()` /
   `activate()` / `push_exec()` / `pop_exec()` / `exec_parent()` / `in_layer_exec()` /
-  `is_project()` と、文脈のスタック `_scope`（`with scene(...)` の入れ子）の
-  `push_scope()` / `pop_scope()` / `swap_scope()`（レイヤーの実行の頭で `swap_scope([])` する）を持つ。
+  `is_project()` と、文脈のスタック `_scope`（`with scene(...)` と `with tag(...)` の入れ子）の
+  `push_scope()` / `pop_scope()` / `swap_scope()`（レイヤーの実行の頭で `swap_scope([])` する）・
+  `current_scope()`（Object を作ったときに文脈を控える写し）を持つ。
   ここに依存を足すと集約した意味が消えるので、**絶対に import を増やさない**。
 - `warn.py`（`_warn` / `_WARN_LOCK`）も同じ扱いの葉。レイヤーキャッシュを
   `layercache.py` へ分離したとき「project.py を import せずに警告を出す」必要が生じて
@@ -877,6 +883,8 @@ compute のコマンド）は `__init__` を通さない。これらは
   `has_audio` を読んだときに素材を probe しに行く（text は合成 ID の probe が失敗して警告が出る。
   `__cache__` の生成物を source に持つ Object では、未生成の間は probe しないので cold / warm が
   食い違いうる）。一時 Object のように読まれないものは None（未判定）を渡す。
+- 名札の属性（`_scope`・`_scene`・`_info`・`_site`・`_kind`）は `__init__` と text 系だけが
+  `Object._stamp_context()` で文脈から置き直す（`_bare` の一時 Object は `_init_fields` の既定のまま）。
 - `tests/test_object_bare.py` が、`vars(Object._bare(…))` と `vars(Object(画像))` の属性の
   名前が同じこと、src の中で `__new__` を参照するのが `_bare` の中だけであること
   （ソースの走査。Object 以外のクラスが自分の `__new__` の中で呼ぶ `super().__new__`、つまり
@@ -938,6 +946,8 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   Pillow の版も）。`draw` のコードは鍵に入らないので、**描き方を変えたら版を上げる**（下の表）。
   `draw` の中で作る文字や `fonts=` に渡さない文字は params に入れる（入れないと古い図が命中する）。
   配置の結果（座標）のように params から決まる値は鍵に入れない（同一出力なら同一鍵）。
+- `fk.build(parts=[…])` は図の中の要素の申告（`obj.part()` へ渡すだけ。鍵・画素は変わらない）。build は
+  名札の自動の葉の種類（`obj._kind`）を kind に置く。
 - **絵は金型テスト（`tests/golden/<種類>/`）で守る**。作り直しは絵を目視してから
   `pytest tests/<その図のテスト> -k golden --golden-update`。`--golden-update` は版定数が金型と
   同じまま絵だけ変わったものを**書き換えずに失敗させる**（版を上げずに小さな変化が積もらない
@@ -1237,11 +1247,12 @@ segments → parallel の一方向で、逆向きにしない）。
   `until("a.end")` が同じ float）。数値の `@ 2` と名前の `@ "a.end"` が同じ秒で型が違うのは前から。
   回帰は `tests/test_cue.py` の `test_same_time_gives_same_commands`（dry_run のコマンドまで比べる）。
 - repr（＝ `_sig()`）はアドレスを出さない（`_layer_structure_signature` が until を repr で比べる）。
-  Object の Cue は「<time(name=) の名前 か #n>.<端>±<秒 小数6桁>」、アンカー名の Cue は「<アンカー名>±<秒>」
+  Object の Cue は「<名札の ID か time(name=) の名前 か #n>.<端>±<秒 小数6桁>」、アンカー名の Cue は「<アンカー名>±<秒>」
   （点の時刻なので端を付けない。`q2.end` のように名前が端を含み、名前つきの Object の `b.end` と
   `cue("b.end")` は同じ repr になる）。`#n` はレイヤーの1回の実行の中で Cue の持ち主になった順
   （`timeline._cue_number`。`Project._exec_layer` が `_cue_no_next` を 0 に戻す。キャッシュ再生で前のレイヤーを
-  実行しなくても後のレイヤーの番号が変わらない）。名札（base M2）が入ると名札の ID に置き換わる。
+  実行しなくても後のレイヤーの番号が変わらない）。持ち主に名札（`obj.tag`）があれば名札の ID を出す
+  （`timeline._owner_label`。名札の ID も実行ごとに同じなので構造の比較を通る）。
 - `Cue − Cue` はレイヤーの実行時に秒へ畳むので、同じ持ち主・同じ端だけ（端・持ち主が違えば ValueError。
   尺は `X.duration`）。`float(cue)`・比較は TypeError。図の中の秒（図の `at=`・`sfx(at=)`）に Cue の
   受け口は作らない（語へは `Cue − Cue`）。
@@ -1250,8 +1261,9 @@ segments → parallel の一方向で、逆向きにしない）。
   語の秒は wav と同じ鍵の marks.json から読む（**dry_run もキャッシュに依らない**: 控えが無くエンジンにも
   届かなければ ConnectionError。仮の表記にしない）。持ち主か連結の持ち主に時間を変える op（state.py の
   `_TIME_SHIFT_EFFECTS` / `_TIME_SHIFT_AUDIO_EFFECTS`。audit の sfx の発音区間と同じ集合）があれば解くときに
-  ValueError。精度 approx の語は audit の info `cue-approx`（`Project._word_cues`。パスごとに作り直す。
-  キャッシュ再生したレイヤーの語はまだ控えに無いので出ない。base M2 でレイヤーキャッシュのメタに控える）。
+  ValueError。精度 approx の語は audit の info `cue-approx`（語の記録は `nametags.cues`。実行したレイヤーの語は
+  `Project._word_cues`（パスごとに作り直す）、キャッシュ再生したレイヤーの語は `cache='make'` のメタに控えた記録
+  （`Project._layer_cache_cues`）。§5「名札と部品」）。
 - `audio_sequence` は消費した音声に、連結の中の位置 `_sequence_slot = (連結の Object, 頭からの秒)` を控える
   （字幕の `_timeline_owner`・`_timeline_offset` と同じ値）。**配置の控え（`_timeline_owner`）とは分ける**:
   `_sequence_slot` を読むのは Cue（`_owner_start`・`_check_word_owner`）と循環の検出だけで、
@@ -1260,7 +1272,8 @@ segments → parallel の一方向で、逆向きにしない）。
   連結の位置へ黙って固定された）。
 - `_detect_start_after_cycles` は開始時刻の依存を1本の鎖でたどる（`timeline._start_dependency`）:
   `_sequence_slot`・字幕の `_timeline_owner`・`>>`・`@` と `anchor(名前, at=)` の時刻（Object の Cue なら持ち主、
-  アンカー名・アンカー名の Cue なら、その名前を定義した anchor() のマーカーか time(name=) の Object。
+  アンカー名・アンカー名の Cue なら、その名前を定義した anchor() のマーカーか time(name=)・名札の Object
+  （audio_sequence に消費された音声の名札も。`timeline._offline_tag_owners`）。
   表は `timeline._anchor_definers`）。名前の先までたどらないと、値が動かない循環（`a @ cue('x')` と
   `anchor('x', at=a.start)`）を固定点反復が初期値（0 秒）のまま「収束した」と受け取る。
 - Cue の書き方はどの鍵にも入らない（解いた秒だけがコマンドに出る。型の決まりは上）。レイヤーキャッシュの
@@ -1277,6 +1290,82 @@ segments → parallel の一方向で、逆向きにしない）。
 - 場面: `Scene.__enter__` が `proj._scenes` に登録し、文脈のスタック（`context.py` の `push_scope` /
   `pop_scope`。レイヤーの実行の頭で `swap_scope([])` し、from_project の子へ持ち込まない）に積む。
   `__exit__` は例外でも文脈を戻す。`scene.start` / `end` / `at` は名前（`scene:名前` / `scene:名前.end`）の Cue。
+
+### 名札と部品（`obj.tag` / `with tag` / `obj.part`。`nametags.py`）
+
+- **属性は `Object._init_fields` に置く**（クラス属性にしない）: `_tag`（明示の名札の ID）・`_scope`（作ったときの
+  文脈の列。`context.current_scope()` の tuple）・`_scene`（その一番内側の Scene か None。カメラが読む。T27）・
+  `_info`（文脈から継いだ info。`obj.tag` の値が勝つ）・`_site`（作った行）・`_parts`（`obj.part` の表）・
+  `_serial`（Project へ登録した連番）・`_kind`（自動の葉の種類）。`Object.__init__` と text 系
+  （`text.py` の `_new_text_object`）は `Object._stamp_context()` で文脈・行・種類を置き、
+  `objects._register_object` で登録して連番を振る（キャッシュ再生の Object も連番だけ振る）。
+  `_bare` の一時 Object（チェックポイント・compute のコマンド用）は既定のまま。
+- **`_kind` は作ったときの media_type**（図は `framekit.build` が kind に置き直す）。チェックポイント・web の
+  差し替えで media_type が変わっても自動の葉が変わらないように、作ったときに控える。
+- **ID = 文脈＋葉**。文脈は `with scene(...)`（Scene）と `with tag(名前, **info):`（`timeline._TagScope`）の
+  入れ子で、同じ文脈のスタック（`context.py` の `_scope`）に積む。葉は空でない str で `/`・`:` を含まない
+  （`timeline._require_tag_name`）。明示の葉の重複は `timeline._register_tag_owner` が ValueError で止める
+  （アンカーと同じ2段: 同じレイヤーの1回の実行は `Project._layer_tag_sites`（`_exec_layer` が空にする）、別の
+  レイヤーは `Project._tag_defined_in`）。通れば「ID.start」「ID.end」を `_register_anchor_owner` に載せ、
+  `_resolve_anchors` が `timeline._item_anchor_bases`（`time(name=)` の名前と名札の ID）の両方を張る。
+  循環の検出の表（`_anchor_definers`）も同じ関数を読む。別の名前への付け替えは ValueError（古いアンカーを
+  残さないため）。`with tag` の文脈はアンカーを張らない。場面の名前も ID の段になるので、`Scene.__init__` が
+  同じ `_require_tag_name`（`what="場面の名前"`）で検証する（`scene("s/x")` が `scene("s")` の中の `with tag("x")`
+  と同じ ID を作らないように。`scene:名前` のアンカーの扱いは base M3 で直す）。
+- **タイムラインに無い名札の Object**: `_register_tag_owner` はパスごとの `Project._tag_owners`（ID → Object。
+  Plan / Render のパスの頭で空にする）にも控える。audio_sequence に消費された音声（`_sequence_slot` を持つ）の
+  名札は、`_resolve_anchors` が反復の中で `timeline._offline_tag_owners` から「ID.start」「ID.end」を
+  `_abs_seconds(Cue(持ち主, 端), partial=True)` で張り（Cue の `y.start` / `y.end` と同じ値。end は尺が
+  決まっているときだけ）、`_detect_start_after_cycles` も同じ持ち主を `_anchor_definers` に載せて連結まで
+  たどる。transition・video_sequence・morph_to などに消費された Object の名札と、尺の決まらない end は
+  時刻が決まらず、参照すると `_anchor_time` が `_tag_anchor_reason` で原因を言う RuntimeError。
+- **info は平らに渡す**: `obj.tag` / `with tag` / `obj.part` の `**info` にキー `'info'` は ValueError
+  （`timeline._require_info(…, flat=True)`。`info={…}` と書くと行の info の中に `'info'` が入れ子になり、
+  読む側（点検の block など）に黙って届かない）。`scene(…, info={…})` だけは dict で受ける。
+- **自動の葉は `nametags` が数える**（作ったときには数えない。`nametags._number`）: 同じ文脈・種類の Object を
+  `_serial` の順に 1 から（「文脈/種類#n」）。**明示の名札の Object も番号を1つ使う**（名乗らないだけ）ので、
+  名札を付け足してもほかの自動の ID は動かない。自動の ID が明示の名札と同じになるときだけ、その文脈・種類の
+  数より後ろの番号を使う（行の ID を重ねない）。種類は図なら framekit の kind。控えの無い古いメタのレイヤーは
+  数に入らないので、同じ文脈・種類の後ろの自動の ID がずれる（`cache='make'` で作り直すと戻る）。
+- **`nametags.py` は project を第1引数に取る自由関数**（SCC の外。import は cache・context・expr・objects・
+  timeline への一方向。ここを import するのは layercache.py・audit.py と時刻表だけ）。
+  - `rows(project)` は Object ごとに `{id, auto, sig, scene, site, info, kind, start, duration, parts}` を
+    作った順に返す。`object_rows(project)` は `(Object か None, 再生の Object か None, 行)` の組（時刻表・
+    点検が行から Object へ戻る。自動の ID を自前で数え直さない）。`cues(project)` は語の Cue の記録
+    `{ref, word, nth, precision, text, t}`（ref は持ち主の行の ID。p.audit() の cue-approx と時刻表が読む。
+    ID だけを引き、署名・尺は求めない）。
+  - `sig` は `_sig_key([種類, 素材の署名, op の署名…])`。素材は `_src_signature`（text 系は合成 source）、
+    op は鍵と同じ `_op_fingerprint_str` だが、params の中の Object（duck_under の相手）・入れ子の Expr・既定の
+    repr（アドレス入り）の値だけを、`_OpView` で「種類:素材の署名」・`to_ffmpeg('u')` などに替えて渡す
+    （`nametags._op_sig`。`Object.__repr__` は素材の絶対パスと op の params を含み、Expr の repr はアドレス
+    なので、そのままでは組むたび・置き場所で sig が変わった）。**鍵の関数は変えない**。**焼く前の値**
+    （web は `_web_source`、チェックポイントは `_audio_source` と `_pre_checkpoint_ops`）で作る（dry_run の
+    前後・cold / warm・組むたび・置き場所を変えても同じ。policy は `_op_fingerprint_str` に入らない）。
+  - `duration` はレンダが使う尺（`Project._resolve_obj_duration`。enable の窓と同じ値。time() の無い動画・
+    音声は素材の長さ、静止画・字は既定の 5 秒）。length() の probe のため、その間だけ project を現在の
+    Project にする（`nametags._shown_duration`）。
+  - site はレイヤーのフォルダからの相対「パス:行」で、外のファイルは basename（`timeline._site_label`。
+    **絶対パスを行に出さない**）。部品の ID は「行の id:name」。
+- **レイヤーキャッシュ**: `cache='make'` のメタ（anchors.json）に `nametags`（`nametags.layer_rows`。生の行。
+  自動の葉は数えず `ctx`・`kind` を持ち、尺はレンダの尺）と `cues`（`nametags.layer_cues`。語・nth・精度・文・
+  解いた秒・持ち主のそのレイヤーの行の添字）を控える（`layercache._nametag_meta`）。再生（`_load_cached_layer`）は
+  `Project._layer_cache_rows[id(再生の Object)]` と `Project._layer_cache_cues[id(再生の Object)]` に戻し、
+  `object_rows` が再生の Object の位置（連番）に行を出し、`cues` が添字をそのレイヤーの行の ID へ引く（自動の葉は
+  同じ規則で数え直すので、実行したときと同じ行）。控えは1行でも壊れていればそのレイヤーの分を全部出さない
+  （添字がずれるため）。**鮮度には使わない**（出力に効かないので、控えの無い古いメタも陳腐にしない。
+  そのレイヤーの行・語を出さないだけ）。
+- **どの鍵にも入れない**: 名札・info・site・部品・文脈・`_kind`・`_serial`。`tests/test_nametags.py` が
+  「有無で dry_run の出力と render_key が同じ」（`fk.build(parts=)` も）を見張る。ただしレイヤー .py の中身が
+  鍵に入るもの（`p.layer(cache=)` のレイヤーキャッシュと、`Object.from_project` の子のレイヤー。後者は
+  生成物の webm のパスが変わるので、親の dry_run の出力と render_key も変わる）は、名札を書き足すと（ほかの
+  編集と同じく）作り直しになる。
+- `obj.part(name, rect=None, *, at=None, until=None, text=None, size=None, spoken=None, skim=False, **info)`
+  （T4）: 表 `obj._parts` に引数名そのままの dict で控える（rect は数の tuple、at・until は float、info は
+  JSON に通した写し）。型の検証は `objects._part_row`（§3 のエラーは ValueError、型違いは TypeError）。
+  自作の図からは `fk.build(parts=[obj.part() のキーワード引数の dict, …])` が Object を作った後に
+  `obj.part(**d)` を順に呼ぶだけ（params・鍵に入れない）。annotate・chart などの図の build() は parts を
+  受けないので、戻り値の Object に `obj.part()` を呼ぶ。
+- viz（`p.inspect()`）にはまだ名札を出さない（review の W で時刻表と一緒に `nametags.object_rows` をつなぐ）。
 
 ### 検査系（viz.py / p.inspect()）は本体の規則を再実装しない
 

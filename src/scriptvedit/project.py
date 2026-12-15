@@ -32,7 +32,8 @@ from scriptvedit.plugins import _autoload_plugins
 from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORMALIZE_AUDIO_MODES, _PRESETS, _TERMINAL_TIMING_KEYS, _detect_media_type, _suggest_hint
 from scriptvedit.timeline import (
     Cue, Pause, Scene, _AnchorMarker, _ScenePad, _abs_seconds, _anchor_definers,
-    _check_until_zero_duration, _cue_sig, _placement_value, _start_dependency, _when_text)
+    _check_until_zero_duration, _cue_sig, _item_anchor_bases, _offline_tag_owners,
+    _placement_value, _start_dependency, _when_text)
 from scriptvedit.validate import _require_number, _require_time, _validate_ffmpeg_color
 from scriptvedit.warn import _warn
 # 分割サブシステム（audit.py と同じ「project を第1引数に受ける自由関数」方式）
@@ -51,7 +52,7 @@ from scriptvedit.checkpoint import (
     _plan_object_checkpoints as _plan_object_checkpoints_impl,
     _process_checkpoints as _process_checkpoints_impl)
 from scriptvedit.layercache import (
-    _collect_cache_cmds, _generate_pending_caches, _validate_cache_specs,
+    _collect_cache_cmds, _generate_pending_caches, _nametag_meta, _validate_cache_specs,
     _build_layer_cache_cmd as _build_layer_cache_cmd_impl,
     _current_layer_sources_meta as _current_layer_sources_meta_impl,
     _get_layer_data as _get_layer_data_impl,
@@ -105,6 +106,23 @@ class Project:
         # （p.audit() の cue-approx が読む）。どちらもレイヤーを実行し直すたびに作り直す
         self._scenes = []
         self._word_cues = []
+        # 名札（base M2）。_serial_next は Object を登録した連番の次の値（パスの頭で 0 に戻す。
+        # objects._register_object）。_layer_tag_sites は実行中のレイヤー1回分の名札の ID →
+        # (Object, ファイル, 行)、_tag_defined_in は名札の ID → レイヤーファイル（同じ文脈の
+        # 葉の重複の検査。timeline._register_tag_owner。アンカーの2つの表と同じ扱い）。
+        # _tag_owners はこのパスの名札の ID → Object（タイムラインに無い名札の Object の
+        # アンカーを _resolve_anchors が張る。timeline._offline_tag_owners）。
+        # _layer_word_cues はレイヤー → その実行で作った語の Cue（キャッシュのメタへ控える）。
+        # _layer_cache_rows / _layer_cache_cues はキャッシュから再生した Object の id → メタに
+        # 控えた名札の行 / 語の記録（nametags.object_rows・nametags.cues が読む。p.audit() の
+        # cue-approx は nametags.cues を読む）
+        self._serial_next = 0
+        self._layer_tag_sites = {}
+        self._tag_defined_in = {}
+        self._tag_owners = {}
+        self._layer_word_cues = {}
+        self._layer_cache_rows = {}
+        self._layer_cache_cues = {}
         self._layer_specs = []  # [{"filename": str, "priority": int, "cache": str}]
         self._mode = "render"  # "plan" or "render"
         self._current_layer_file = None  # 現在実行中のレイヤーファイル
@@ -346,14 +364,15 @@ class Project:
 
     # --- シーン ---
 
-    def scene(self, name, duration):
+    def scene(self, name, duration, *, info=None):
         """シーンのコンテキストマネージャを返す（with p.scene("intro", 5): ...）。
 
         with 内で定義したObjectはシーン相対の時刻になり、シーンは時間軸上に
         順次配置される（既存の time anchor / pause 機構を土台に、シーン末尾を
         duration までパディングする）。返す Scene の start / end / at(秒) は Cue。
+        info は中の Object の名札の info へ継ぐ（JSON にできる値の dict。鍵には入らない）。
         """
-        return Scene(self, name, duration)
+        return Scene(self, name, duration, info=info)
 
     # --- デバッグ ---
 
@@ -439,6 +458,13 @@ class Project:
         self._layer_anchor_sites = {}
         self._scenes = []
         self._word_cues = []
+        self._serial_next = 0
+        self._layer_tag_sites = {}
+        self._tag_defined_in = {}
+        self._tag_owners = {}
+        self._layer_word_cues = {}
+        self._layer_cache_rows = {}
+        self._layer_cache_cues = {}
         # probe失敗(None)エントリのみ破棄（renderをまたいだ再試行を許す）
         self._probe_cache = {k: v for k, v in self._probe_cache.items()
                              if v is not None}
@@ -568,6 +594,11 @@ class Project:
         self._layers = []
         self._scenes = []
         self._word_cues = []
+        self._serial_next = 0
+        self._tag_owners = {}
+        self._layer_word_cues = {}
+        self._layer_cache_rows = {}
+        self._layer_cache_cues = {}
         self._mode = "render"
         used_cache_files = set()
         for spec in self._layer_specs:
@@ -713,17 +744,21 @@ class Project:
         prev_layer_file = self._current_layer_file
         self._current_layer_file = filename
         # 同名アンカーの重複検査は「このレイヤーの今回の実行」単位
-        # （Plan/Render の再実行は別の実行なので重複ではない）
+        # （Plan/Render の再実行は別の実行なので重複ではない）。名札の葉の重複も同じ
         self._layer_anchor_sites = {}
+        self._layer_tag_sites = {}
         # Cue の持ち主の番号（repr の「#n」）もレイヤーの実行ごとに 0 から振る
         # （キャッシュ再生で前のレイヤーを実行しなくても、後のレイヤーの番号が変わらない）
         self._cue_no_next = 0
         # このレイヤーが前の実行（Plan pass・前のレンダ）で打った marker を外して打ち直す
         _forget_layer_markers(self, filename)
+        word_cue_start = len(self._word_cues)
         try:
             self._exec_layer_body(filename, priority, start_idx)
         finally:
             self._current_layer_file = prev_layer_file
+        # この実行で作った語の Cue（cache='make' のメタへ控える。layercache.py）
+        self._layer_word_cues[filename] = list(self._word_cues[word_cue_start:])
 
     def _exec_layer_body(self, filename, priority, start_idx):
         """_exec_layer の本体（current layer context 設定済みで呼ばれる）"""
@@ -849,6 +884,8 @@ class Project:
                     # until の目標は Cue の repr（アドレスを出さない）で比べる
                     _cue_sig(getattr(item, "_until", None)),
                     getattr(item, "_anchor_name", None),
+                    # 名札の ID（アンカー「ID.start」「ID.end」を兼ねる）
+                    getattr(item, "_tag", None),
                 ))
             sig[spec["filename"]] = items
         return sig
@@ -895,7 +932,10 @@ class Project:
         それを定義した anchor() のマーカー・time(name=) の Object）を辿り、経路内で
         再訪したら関係アイテムを列挙してエラーにする。
         """
-        names = _anchor_definers(self.objects)
+        # 名札のアンカーは、タイムラインに無い名札の Object（audio_sequence に消費された音声）も
+        # 定義したアイテムに載せる（その先の連結までたどる）
+        names = _anchor_definers(
+            list(self.objects) + [o for _tid, o in _offline_tag_owners(self)])
         done = set()
         for item in self.objects:
             node, path, path_ids = item, [], set()
@@ -924,6 +964,9 @@ class Project:
         # 長い連鎖で収束前に打ち切られ、誤った開始時刻のまま受理されていた
         # (監査 issue #14)。アイテム総数まで引き上げ、非収束は末尾で検出する
         max_iter = len(self.objects) + len(self._layers) + 2
+        # タイムラインに無い名札の Object（audio_sequence に消費された音声）。アンカーは
+        # 下の反復の中で Cue と同じ解き方で張る
+        offline_tags = _offline_tag_owners(self)
         changed = False
         for iteration in range(max_iter):
             changed = False
@@ -987,9 +1030,10 @@ class Project:
                     if item.start_time != new_start:
                         item.start_time = new_start
                         changed = True
-                    # name anchor: X.start 登録（浮動配置でも実開始時刻を張る）
-                    anchor_name = getattr(item, '_anchor_name', None)
-                    if anchor_name:
+                    # name anchor: X.start 登録（浮動配置でも実開始時刻を張る）。
+                    # time(name=) の名前と名札の ID（obj.tag）の両方（同じ名前は1回）
+                    anchor_names = _item_anchor_bases(item)
+                    for anchor_name in anchor_names:
                         start_key = f"{anchor_name}.start"
                         old_val = self._anchors.get(start_key)
                         self._anchors[start_key] = item.start_time
@@ -1012,13 +1056,26 @@ class Project:
                         if advance:
                             current_time += item.duration
                         # name anchor: X.end 登録
-                        if anchor_name:
+                        for anchor_name in anchor_names:
                             end_key = f"{anchor_name}.end"
                             end_time = item.start_time + item.duration
                             old_val = self._anchors.get(end_key)
                             self._anchors[end_key] = end_time
                             if old_val != end_time:
                                 changed = True
+            # 名札のアンカー（ID.start / ID.end）のうち、持ち主がタイムラインに無いもの
+            # （audio_sequence に消費された音声）: 連結の開始 + 連結の中の位置（Cue の
+            # obj.start / obj.end と同じ値。end は尺が決まっているときだけ）。未確定は据え置き
+            for tid, owner in offline_tags:
+                for edge in ("start", "end"):
+                    t = _abs_seconds(self, Cue(owner, edge), partial=True,
+                                     what=f"tag('{tid}')")
+                    if t is None:
+                        continue
+                    key = f"{tid}.{edge}"
+                    if self._anchors.get(key) != t:
+                        self._anchors[key] = t
+                        changed = True
             if not changed:
                 break
         if changed:
@@ -1404,6 +1461,11 @@ class Project:
         self._layers = []
         self._scenes = []
         self._word_cues = []
+        self._serial_next = 0
+        self._tag_owners = {}
+        self._layer_word_cues = {}
+        self._layer_cache_rows = {}
+        self._layer_cache_cues = {}
         self._mode = "plan"
         for spec in self._layer_specs:
             # Plan passではレイヤーキャッシュを使わず常に実行
@@ -1741,6 +1803,8 @@ class Project:
             "audio_sources": self._layer_audio_sources.get(spec["filename"], []),
             "unknown_audio_sources": self._layer_unknown_audio_sources.get(
                 spec["filename"], []),
+            # 名札の行（開始秒と尺つき）と語の Cue。再生のときはここから行と語を出す
+            **_nametag_meta(self, spec_index),
         }
         # アトミック書き込み（webmと同様、中断による壊れたメタの残留を防ぐ。
         # tmp→os.replace の作法は ffmpeg.py の共通ヘルパに集約）

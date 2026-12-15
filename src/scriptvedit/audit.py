@@ -51,8 +51,8 @@ import unicodedata
 
 from scriptvedit.audio import _duck_targets
 from scriptvedit.cache import _respects_fast_hint
+from scriptvedit.nametags import cues as _nametag_cues
 from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS
-from scriptvedit.timeline import _abs_seconds
 from scriptvedit.validate import _parse_color_rgb
 
 
@@ -944,23 +944,14 @@ def _audit_morph(objects, findings):
 def _audit_cues(project, findings):
     """say.at("語") の語のうち、時刻の精度が近似（approx）のものを知らせる。
 
-    語の Cue は narrate の語り（Narration._word_cue）が Project._word_cues に控える。
-    同じ語りの同じ語（nth も同じ）は1件にまとめる。秒はタイムラインを解いた値
-    （解けなければ出さない）。キャッシュ再生したレイヤー（Render pass で実行しない）の語は
-    控えに無いので出ない（base M2 でレイヤーキャッシュのメタに語の Cue を控える）。
+    語の記録は nametags.cues（実行したレイヤーの Project._word_cues と、キャッシュから再生した
+    レイヤーの cache='make' のメタに控えた記録。同じ語りの同じ語（nth も同じ）は1件）。秒は
+    タイムラインを解いた値（再生の語は作ったときに解いた値。解けなければ出さない）。
     """
-    seen = set()
-    for c in getattr(project, "_word_cues", None) or ():
-        word, nth, precision, text = c._word
-        key = (id(c._owner), word, nth)
-        if precision != "approx" or key in seen:
-            continue
-        seen.add(key)
-        try:
-            t = _abs_seconds(project, c)
-            when = f"（{t:.2f} 秒）"
-        except Exception:
-            when = ""
+    items = [(c["word"], c["nth"], c["text"], c["t"])
+             for c in _nametag_cues(project) if c["precision"] == "approx"]
+    for word, nth, text, t in items:
+        when = f"（{t:.2f} 秒）" if isinstance(t, (int, float)) else ""
         which = f"（{nth + 1} 個目）" if nth else ""
         short = text[:20] + ("…" if len(text) > 20 else "")
         findings.append(_finding(

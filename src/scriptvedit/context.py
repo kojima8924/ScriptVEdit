@@ -93,6 +93,15 @@ def pop_scope(entry):
             return
 
 
+def current_scope():
+    """今の文脈のスタックの写し（tuple。外側から内側の順）を返す。
+
+    Object を作ったとき（objects.py の Object._stamp_context）に、その Object の文脈
+    （_scope。名札の ID の文脈と、一番内側の場面 _scene）として控える。
+    """
+    return tuple(_scope)
+
+
 def swap_scope(scope):
     """文脈のスタックを scope（list）へ差し替え、それまでのスタックを返す。
 

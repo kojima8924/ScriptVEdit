@@ -2,6 +2,7 @@
 
 import os
 import math as _math
+import numbers as _numbers
 import builtins as _builtins
 import shutil as _shutil
 
@@ -9,7 +10,7 @@ import shutil as _shutil
 # from_project の型判定（is_project）も context 経由にすることで
 # objects → project の辺を落とし、18モジュールの循環を解いている。
 from scriptvedit.context import (
-    activate, current_project, exec_parent, is_project)
+    activate, current_project, current_scope, exec_parent, is_project)
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.state import _ARTIFACT_DIR, _BAKE_PIX_FMT, _BAKE_PIXFMT_VER, _CACHE_DIR, _ENGINE_VER, _GEN_COUNTER, _GEN_COUNTER_LOCK, _TERMINAL_FRAME_EFFECTS, _TIME_LIVE_EFFECTS, _detect_media_type, _suggest_hint
@@ -309,6 +310,94 @@ def _text_terminal_effect_message(effect_name):
         f"<= explode_to(max_pixels=8000, expand=300)")
 
 
+def _register_object(proj, obj):
+    """obj を proj のタイムラインの末尾へ登録する（まだ無ければ登録の連番 _serial を振る）。
+
+    Object.__init__・_ensure_registered・text 系（text.py）・キャッシュ再生のレイヤー
+    （layercache.py）が通る。連番は Project の1回のパスの中で登録した順（Project._serial_next。
+    パスの頭で 0 に戻す）。登録し直し（compute の後の time() など）は最初の連番を保つ。
+    """
+    if obj._serial is None:
+        n = getattr(proj, "_serial_next", 0)
+        obj._serial = n
+        proj._serial_next = n + 1
+    proj.objects.append(obj)
+
+
+def _part_number(name, value, *, positive=False):
+    """part の数（rect の座標・size）の検証。int / float へそろえて返す（numpy の数も受ける）"""
+    if isinstance(value, bool) or not isinstance(value, _numbers.Real):
+        raise TypeError(f"part: {name} は数で指定してください: {value!r}")
+    value = int(value) if isinstance(value, _numbers.Integral) else float(value)
+    if not _math.isfinite(value):
+        raise ValueError(f"part: {name} に NaN / Infinity は使えません: {value!r}")
+    if positive and value <= 0:
+        raise ValueError(f"part: {name} は正の数にしてください: {value!r}")
+    return value
+
+
+def _part_sec(name, value):
+    """part の at / until（Object の頭からの秒）の検証。None はそのまま、数は float にする"""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, _numbers.Real):
+        raise TypeError(f"part: {name} は秒（数）で指定してください: {value!r}"
+                        f"（Cue は渡せません。Object の頭からの秒は Cue − Cue で作る）")
+    value = float(value)
+    if not _math.isfinite(value):
+        raise ValueError(f"part: {name} に NaN / Infinity は使えません: {value!r}")
+    return value
+
+
+def _part_row(parts, name, rect, at, until, text, size, spoken, skim, info):
+    """obj.part() の引数を検証して表の1行（T4 の引数名そのままの dict）にする。
+
+    ValueError: name が空・':' を含む・同じ Object で重複、rect の右下が左上以下、at < 0、
+    until ≤ at（at の省略は 0）、text が str でない、info のキー 'info'（info={…} と書いた。
+    info はキーを平らに渡す）。型違い（name・rect の座標・at・until・size の数・spoken・skim）は
+    TypeError。info は JSON に通した写し（timeline._require_info）。
+    """
+    if not isinstance(name, str):
+        raise TypeError(f"part: name は文字列で指定してください: {name!r}")
+    if not name.strip():
+        raise ValueError(f"part: name は空でない文字列にしてください: {name!r}")
+    if ":" in name:
+        raise ValueError(
+            f"part: name に ':' は使えません（部品の ID は「名札の ID:部品名」）: {name!r}")
+    if any(p["name"] == name for p in parts):
+        raise ValueError(
+            f"part: 部品名 '{name}' はこの Object で既に使われています"
+            f"（部品名は同じ Object の中で一意にしてください）")
+    if rect is not None:
+        if isinstance(rect, (str, bytes)) or not hasattr(rect, "__len__") or len(rect) != 4:
+            raise ValueError(
+                f"part: rect は Object の元の画素の (x0, y0, x1, y1) の4つの数です: {rect!r}")
+        x0, y0, x1, y1 = (_part_number("rect", v) for v in rect)
+        if x1 <= x0 or y1 <= y0:
+            raise ValueError(
+                f"part: rect の右下 (x1, y1) は左上 (x0, y0) より右・下にしてください"
+                f"（(x0, y0, x1, y1) の形。(x, y, 幅, 高さ) ではありません）: {tuple(rect)!r}")
+        rect = (x0, y0, x1, y1)
+    at = _part_sec("at", at)
+    until = _part_sec("until", until)
+    if at is not None and at < 0:
+        raise ValueError(f"part: at は 0 以上の秒（Object の頭から）にしてください: {at!r}")
+    if until is not None and until <= (0.0 if at is None else at):
+        raise ValueError(
+            f"part: until（{until!r}）は at（{0.0 if at is None else at!r}）より後の秒にしてください")
+    if text is not None and not isinstance(text, str):
+        raise ValueError(f"part: text は文字列で指定してください: {text!r}")
+    if size is not None:
+        size = _part_number("size", size, positive=True)
+    if spoken is not None and not isinstance(spoken, bool):
+        raise TypeError(f"part: spoken は True / False / None で指定してください: {spoken!r}")
+    if not isinstance(skim, bool):
+        raise TypeError(f"part: skim は True / False で指定してください: {skim!r}")
+    return {"name": name, "rect": rect, "at": at, "until": until, "text": text,
+            "size": size, "spoken": spoken, "skim": skim,
+            "info": _require_info("part", info, flat=True)}
+
+
 class Object:
     # 下のクラス属性（_defined_in_layer 〜 _pre_checkpoint_ops）は、__init__ を通さずに
     # 組み立てた Object にも既定を行き渡らせるために置いたもので、動かさない。
@@ -395,6 +484,26 @@ class Object:
         self._priority_override = None
         self._video_deleted = False
         self._audio_deleted = False
+        # 名札（base M2）。どれも鍵に入れない（同一出力なら同一鍵）。
+        #   _tag    明示の名札の ID（「文脈/葉」。obj.tag が置く。無ければ None）
+        #   _scope  作ったときの文脈の列（with scene / with tag の段。外側から内側の tuple）
+        #   _scene  その一番内側の Scene（無ければ None。カメラ・時刻表が読む。T27）
+        #   _info   名札の info（文脈から継ぎ、obj.tag の値が勝つ。JSON に通した値）
+        #   _site   作った行（「パス:行」。レイヤーのフォルダからの相対、外なら basename）
+        #   _parts  obj.part の表（引数名そのままの dict の list。T4）
+        #   _serial Project へ登録したときの連番（自動の葉「種類#n」の作った順）
+        #   _kind   自動の葉の種類（作ったときの media_type。図は framekit の kind。
+        #           チェックポイント・web の差し替えで media_type が変わっても変えない）
+        # __init__ と text 系は _stamp_context で文脈から置き直し、登録で _serial を振る。
+        # _bare の一時 Object（チェックポイント・compute のコマンド用）は既定のまま
+        self._tag = None
+        self._scope = ()
+        self._scene = None
+        self._info = {}
+        self._site = None
+        self._parts = []
+        self._serial = None
+        self._kind = None
         # web専用属性（常に初期化。web Object は __init__ が引数で上書きする）
         self._web_source = None
         self._web_size = None
@@ -430,6 +539,20 @@ class Object:
         obj._has_video = has_video
         obj._has_audio = has_audio
         return obj
+
+    def _stamp_context(self):
+        """作ったときの文脈（_scope・_scene・_info）・行（_site）・種類（_kind）を置く。
+
+        __init__ と text 系（text.py の _new_text_object）が呼ぶ。_bare で作る一時 Object
+        （チェックポイント・compute のコマンド用）とキャッシュ再生のレイヤーは呼ばない
+        （名札の行はメタの控えから出す。nametags.py）。
+        """
+        scope = current_scope()
+        self._scope = scope
+        self._scene = _scope_scene(scope)
+        self._info = _scope_info(scope)
+        self._site = _user_site()
+        self._kind = self.media_type
 
     def __init__(self, source, **kwargs):
         self.source = source
@@ -480,10 +603,12 @@ class Object:
         else:  # video
             self._has_video = True
             self._has_audio = None  # 未判定→ffprobeで解決
+        # 作ったときの文脈・行・種類（名札。base M2）
+        self._stamp_context()
         # 現在のProjectに自動登録
         proj = current_project()
         if proj is not None:
-            proj.objects.append(self)
+            _register_object(proj, self)
 
     @property
     def has_video(self):
@@ -534,7 +659,8 @@ class Object:
         if proj is None:
             return
         if not any(o is self for o in proj.objects):
-            proj.objects.append(self)
+            # 登録の連番（_serial）は最初の登録のものを保つ（作った順）
+            _register_object(proj, self)
             self._sequence_slot = None
 
     def time(self, duration=None, *, name=None):
@@ -711,6 +837,50 @@ class Object:
         （obj.at(2.5) - obj.start == 2.5）。
         """
         return Cue(self, "start", _cue_seconds("at", "sec", sec))
+
+    # --- 名札と部品（base M2）---------------------------------------------------
+
+    def tag(self, name, **info):
+        """この Object に名札（ID は「文脈/名前」）を付け、同じ Object を返す。
+
+        文脈は Object を作ったときの with scene(...) / with tag(...) の入れ子（/ でつなぐ。
+        場面 "sales" の中の obj.tag("図") は "sales/図"）。名前は空でない文字列で '/' と ':' を
+        含まない。同じ文脈の中で一意（重複は ValueError。別のレイヤーどうしも同じ）。
+        1つの Object に付ける名札は1つ（同じ名前で付け直すと info を足すだけ）。
+        名札はアンカー「ID.start」「ID.end」を兼ね（別のレイヤーから cue("ID.end")・
+        @ "ID.start" で引ける。audio_sequence に消費された音声は連結の中の位置）、Cue の repr にも
+        ID が出る。
+        info（JSON にできる値）は時刻表・点検・レビューへ渡す情報で、tag("x", src="台本.md:3") の
+        ようにキーを平らに渡す（info={…} は ValueError）。外の文脈（scene の info・with tag の
+        info）から継ぎ、ここの値が勝つ。作った行（site）は自動で控える。
+        名札の無い Object にも自動の ID（「文脈/種類#n」。手掛かりで、正ではない）が付く。
+        名札・info はどの鍵にも入らない（付けても出力・render_key は変わらない）。
+        """
+        _apply_tag(self, name, info)
+        return self
+
+    def part(self, name, rect=None, *, at=None, until=None, text=None, size=None,
+             spoken=None, skim=False, **info):
+        """この Object の中の要素（部品）を申告し、同じ Object を返す。
+
+        絵の列（stills / frames）や図の中の「表」「注」「札」を、名前・矩形・見えている秒・字で
+        申告する（点検・当たり判定・時刻表が読む。絵は変わらない）。
+        name: 部品名（空でない文字列。':' は不可。同じ Object の中で一意）。部品の ID は
+          「Object の名札の ID:name」。
+        rect: Object の元の画素の (x0, y0, x1, y1)（右下は左上より右下）。None は全面。
+        at / until: Object の頭からの秒（見えている区間。at は 0 以上、until は at より後）。
+          省略は全区間。
+        text: 部品の字（文字列）。size: 字の高さ（px）。spoken: 読み上げる字か（True / False /
+          None）。skim: 流し読みでよい字なら True。字の引数の意味は p.audit() の点検が決める。
+        info: 部品の info（JSON にできる値。block='A' のようにキーを平らに渡す。info={…} は
+          ValueError）。
+        表 obj._parts に引数名そのままの dict（info はキー 'info' の dict）で控える。自作の図からは
+        fk.build(parts=[obj.part() のキーワード引数の dict, …])（info のキーも平らに書く）。
+        どの鍵にも入らない（付けても出力・render_key は変わらない）。
+        """
+        self._parts.append(_part_row(self._parts, name, rect, at, until, text, size,
+                                     spoken, skim, info))
+        return self
 
     def __mul__(self, count):
         """`obj * 3`: 3回連続再生（映像はloopフィルタ、音声はaloop）。
@@ -1582,4 +1752,4 @@ from scriptvedit.cache import _alpha_cmd_sigs, _build_unified_ops, _fold_time_ef
 from scriptvedit.ffmpeg import _decoder_input_args, _run_ffmpeg_to_cache, _unique_tmp_path
 from scriptvedit.filters.video import _build_effect_filters, _build_transform_filters, _build_video_pre_filters, _get_base_dimensions, _hold_source_filters
 from scriptvedit.plugins import _EFFECT_PLUGINS
-from scriptvedit.timeline import Cue, _cue_seconds, _link_after, _register_anchor_owner, _require_when, _unregister_anchor_site, _until_target, pause
+from scriptvedit.timeline import Cue, _apply_tag, _cue_seconds, _link_after, _register_anchor_owner, _require_info, _require_when, _scope_info, _scope_scene, _unregister_anchor_site, _until_target, _user_site, pause

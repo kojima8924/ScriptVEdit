@@ -599,8 +599,11 @@ def _new_text_object(spec):
     obj = Object._bare(spec["synthetic_source"], "text",
                        has_video=True, has_audio=False)
     obj._text_spec = spec
-    if current_project() is not None:
-        current_project().objects.append(obj)
+    # 作ったときの文脈・行・種類（名札）は __init__ と同じく置き、登録で連番を振る
+    obj._stamp_context()
+    proj = current_project()
+    if proj is not None:
+        _register_object(proj, obj)
     return obj
 
 
@@ -1098,4 +1101,4 @@ def karaoke(lines, *, style=None, fontsdir=None):
 from scriptvedit.cache import _file_fingerprint
 from scriptvedit.ffmpeg import _atomic_write_text
 from scriptvedit.filters.video import _u_expr
-from scriptvedit.objects import Object
+from scriptvedit.objects import Object, _register_object

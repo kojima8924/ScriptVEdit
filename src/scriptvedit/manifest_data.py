@@ -45,6 +45,8 @@ _MANIFEST_CATEGORY_MEMBERS = {
     "シーケンス生成": ["slideshow", "transition", "video_sequence", "slide",
                        "stills", "frames"],
     "同期・タイムライン": ["anchor", "pause", "scene", "beat_sync", "marker", "cue", "Cue"],
+    # 名札（obj.tag / with tag）と部品（obj.part）。Object.tag・Object.part もこのカテゴリ
+    "名札・部品": ["tag", "part"],
     "グループ": ["group", "tile"],
     "図形ビルダー": ["circle", "rect", "arrow", "label", "spotlight"],
     "ノイズ": ["perlin"],
@@ -956,14 +958,42 @@ _MANIFEST_PARAM_META = {
                        "desc": "アンカーを打つ時刻（秒・アンカー名・Cue）。None はレイヤーの順次カーソルの位置。"
                                "語の時刻を別のレイヤーへ渡す: anchor('答え', at=say.at('答え'))"},
     ("cue", "name"): {"type": "string", "required": True,
-                      "desc": "アンカー名（anchor() の名前・time(name=) の '名前.start' / '名前.end'・"
-                              "scene の 'scene:名前' / 'scene:名前.end'）"},
+                      "desc": "アンカー名（anchor() の名前・time(name=) と名札 obj.tag の '名前.start' / "
+                              "'名前.end'（場面の中の名札は '場面/名前.start'）・scene の 'scene:名前' / "
+                              "'scene:名前.end'）"},
     ("Object.until", "name"): {"type": "any", "required": True,
                                "desc": "尺を伸ばす先の時刻（アンカー名・秒・Cue。例 'intro.end' / say.end + 0.8）"},
     ("Object.show_until", "name"): {"type": "any", "required": True,
                                     "desc": "表示を終える時刻（アンカー名・秒・Cue）"},
     ("Object.at", "sec"): {"type": "number", "required": True, "unit": "秒",
                            "desc": "この Object の頭からの秒（負なら頭より前）"},
+    # 名札と部品（base M2。どの鍵にも入らない）
+    ("tag", "name"): {"type": "string", "required": True,
+                      "desc": "名札の文脈の名前（空でない文字列。'/' と ':' は不可）。中で作った Object の ID は「名前/葉」"},
+    ("Object.tag", "name"): {"type": "string", "required": True,
+                             "desc": "名札の名前（葉。空でない文字列で '/' と ':' は不可。同じ文脈の中で一意）。"
+                                     "ID は「文脈/名前」で、アンカー「ID.start」「ID.end」を兼ねる"},
+    ("Object.part", "name"): {"type": "string", "required": True,
+                              "desc": "部品名（空でない文字列で ':' は不可。同じ Object の中で一意）。部品の ID は「名札の ID:name」"},
+    ("Object.part", "rect"): {"type": "any", "default": None, "unit": "px",
+                              "desc": "Object の元の画素の (x0, y0, x1, y1)（右下は左上より右下）。None は全面"},
+    ("Object.part", "at"): {"type": "number", "default": None, "unit": "秒",
+                            "desc": "見え始め（Object の頭からの秒。0 以上）。None は Object の頭から"},
+    ("Object.part", "until"): {"type": "number", "default": None, "unit": "秒",
+                               "desc": "見え終わり（Object の頭からの秒。at より後）。None は Object の終わりまで"},
+    ("Object.part", "text"): {"type": "string", "default": None,
+                              "desc": "部品の字（文字列。点検が字の速さ・短すぎる表示を見る）"},
+    ("Object.part", "size"): {"type": "number", "default": None, "unit": "px",
+                              "desc": "字の高さ（正の数。点検の字の大きさの規則が読む）"},
+    ("Object.part", "spoken"): {"type": "any", "default": None,
+                                "desc": "読み上げる字か（True / False。None は点検が推定する）"},
+    ("Object.part", "skim"): {"type": "bool", "default": False,
+                              "desc": "流し読みでよい字なら True（出典・一時停止のページなど）"},
+    ("scene", "info"): {"type": "any", "default": None,
+                        "desc": "名札の info（JSON にできる値の dict。例 {'src': '台本.md:120'}）。"
+                                "中で作った Object の名札の info へ継ぐ（内側が勝つ）。鍵には入らない"},
+    ("Project.scene", "info"): {"type": "any", "default": None,
+                                "desc": "名札の info（JSON にできる値の dict）。scene(info=) と同じ"},
     ("Project.marker", "label"): {
         "type": "string", "required": True, "desc": "チャプター名（YouTube 目次の見出し）"},
     # choices は実装（audio.py の audio_viz）と同じ集合を参照する
@@ -1106,6 +1136,36 @@ _MANIFEST_PARAM_META = {
 
 # エントリごとの注記（AI が踏みがちな地雷。constraints の該当分をここにも展開する）
 _MANIFEST_NOTES = {
+    "tag": [
+        "with tag('名前', **info): は名札の文脈。中で作った Object の名札の ID は「名前/葉」"
+        "（with scene(...) と同じ文脈のスタックに積み、入れ子の名前を / でつなぐ）。info は"
+        "中の Object へ継ぐ（外の文脈から継ぎ、内側が勝つ）。文脈の名札はアンカーを張らない",
+        "名札・info・site・部品・文脈はどの鍵にも入らない（付けても dry_run の出力・render_key は"
+        "変わらない）。名札の行は scriptvedit.nametags.rows(p)（render() / dry_run の後）",
+        "with tag と scene の名前も ID の段になるので、葉と同じく空でない str で '/'・':' を含まない"
+        "（違えば ValueError）",
+    ],
+    "Object.tag": [
+        "ID は「文脈/名前」（文脈は Object を作ったときの with scene / with tag の入れ子）。"
+        "名前は同じ文脈の中で一意（重複は ValueError。別のレイヤーどうしも同じ）。"
+        "1つの Object に名札は1つ（別の名前への付け替えは ValueError）",
+        "名札はアンカー「ID.start」「ID.end」を兼ねる（別のレイヤーから cue('ID.end')・"
+        "@ 'ID.start' で引ける。audio_sequence に消費された音声は連結の中の位置）。Cue の repr にも ID が出る",
+        "info は src='…' のようにキーを平らに渡す（info={…} は ValueError。scene(…, info={…}) とは書き方が違う）",
+        "名札の無い Object の ID は自動の「文脈/種類#n」（種類は図なら kind、ほかは media_type。"
+        "n は同じ文脈・種類で作った順に 1 から。名札を付けた Object も番号を1つ使うので、名札を足しても"
+        "ほかの自動の ID は動かない）。手掛かりで、正ではない（照合は 明示の ID → "
+        "文脈＋種類＋sig → 時刻）。作った行（site）と内容の署名（sig）は自動で控える",
+    ],
+    "Object.part": [
+        "部品の ID は「Object の名札の ID:name」。表 obj._parts に引数名そのままの dict で控える"
+        "（点検・当たり判定・時刻表が読む）。絵・鍵は変わらない",
+        "自作の図（framekit.build で作る図）は fk.build(parts=[obj.part() のキーワード引数の dict, …])"
+        " で申告できる。annotate・chart などの図の Object には、build() の戻り値に obj.part() を呼ぶ",
+        "info は block='A' のようにキーを平らに渡す（info={…} は ValueError）",
+        "ValueError: name が空・':' を含む・同じ Object で重複、rect の右下が左上以下、at < 0、"
+        "until ≤ at、text が str でない",
+    ],
     "cue": [
         "Cue（後で解ける時刻）は obj.start / obj.end / obj.at(秒)・say.start / say.end / "
         "say.at('語', nth=0)・scene.start / scene.end / scene.at(秒)・cue('アンカー名') で作る。"
@@ -1671,7 +1731,15 @@ _MANIFEST_EXAMPLES = {
             "mark.show(2) @ (say.at('十二倍') - 0.7)     # 語の 0.7 秒前に置く\n"
             "anchor('十二倍', at=say.at('十二倍'))       # 別のレイヤーへ渡す\n"
             "bgm2 @ (cue('十二倍') - 0.8)               # 別のレイヤーで（cue は名前から）"),
-    "scene": "with scene('導入', 5.0):\n    ...",
+    "scene": "with scene('導入', 5.0, info={'src': '台本.md:12'}):\n    ...",
+    "tag": ("with scene('sales', 10):\n"
+            "    with tag('図', block='A'):\n"
+            "        doc = Object(asset('images/report.png')).time(3).tag('報告書')   # ID 'sales/図/報告書'\n"
+            "Object(asset('images/arrow.png')).show(1) @ cue('sales/図/報告書.end')   # 名札はアンカーを兼ねる"),
+    "Object.tag": "Object(asset('images/report.png')).time(3).tag('報告書', src='資料.pdf:4')",
+    "Object.part": ("col = stills(items, total=T).tag('図の列')\n"
+                    "col.part('表', (120, 200, 900, 640), at=col.starts[3], until=col.starts[4],\n"
+                    "         text='出典: 統計年報', size=30, skim=True)"),
     "flow_graph": ("g = flow_graph({'lb': {'label': 'ロードバランサー', 'shape': 'box'},\n"
                    "                's1': {'label': 'サーバー1'}, 's2': {'label': 'サーバー2'}},\n"
                    "               [('lb', 's1'), ('lb', 's2')], layout='layered')\n"
@@ -1744,6 +1812,19 @@ _MANIFEST_CONSTRAINTS = [
                 "決め、at=say.at('語') - t0 のように Cue − Cue で秒にして渡す。"
                 "タイムラインの口（@・until・show_until・pause.until・p.marker・anchor(名前, at=)）は "
                 "Cue をそのまま受け、タイムラインを解くとき（timeline._abs_seconds）に秒になる",
+    },
+    {
+        # 名札（obj.tag）は ID がアンカー名（ID.start / ID.end）を兼ねるので、同じ文脈で2回付けると
+        # 時刻が1つに決まらない（timeline._register_tag_owner が ValueError で止める）
+        "id": "tag_unique_in_context",
+        "topic": "名札",
+        "severity": "info",
+        "applies_to": ["tag", "Object.tag", "Object.part", "scene"],
+        "text": "名札の ID は「文脈/名前」（文脈は Object を作ったときの with scene / with tag の入れ子）で、"
+                "名前は同じ文脈の中で一意（別のレイヤーどうしも同じ。重複は ValueError）。ID はアンカー"
+                "「ID.start」「ID.end」を兼ねる。名札の無い Object は自動の「文脈/種類#n」（手掛かりで、正ではない）。"
+                "部品（obj.part）の名前は同じ Object の中で一意で、ID は「名札の ID:name」。"
+                "名札・info・site・部品・文脈はどの鍵にも入らない（付けても出力・render_key は変わらない）",
     },
     {
         "id": "group_time_is_sequential",
@@ -2047,6 +2128,9 @@ _MANIFEST_USAGE = {
         "cue": "mark @ (say.at('語') - 0.7)            # Cue（後で解ける時刻）: obj.start / obj.end / obj.at(秒) / "
                "say.at('語') / cue('名前')。@・until・show_until・pause.until・p.marker・anchor(名前, at=) が受ける。"
                "語りの文を直すと、語に着いた物が付いて動く",
+        "tag": "doc.tag('報告書')                     # 名札: ID は「文脈/名前」（with scene / with tag の入れ子）。"
+               "アンカー 'ID.start' / 'ID.end' を兼ねる。obj.part('表', (x0, y0, x1, y1), at=, until=) は部品の申告。"
+               "どちらも鍵に入らない",
         "sequence": "a >> b                             # b を a の終了直後に開始。a >> pause.time(0.5) >> b で間も可（要・先行の尺確定）",
         "repeat": "clip * 3                             # 3回連続再生（表示尺=実効尺×3。映像loop+音声aloop）",
         "reverse": "-clip                               # 逆再生（reverse()の糖衣。音声は反転されない）",

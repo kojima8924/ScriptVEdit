@@ -2357,7 +2357,7 @@ def _font_refs(fn, fonts):
 
 
 def build(fn, *, kind, ver, params, draw, n_frames, size, fps=None, fonts=(), files=(),
-          text=None, info=None):
+          text=None, info=None, parts=None):
     """図のコマを描く draw(i) から、キャッシュつきの透過動画 Object を作る。
 
     kind: 図の種類（'regex_view' など）。ver: その図の描画の版（描き方を変えたら上げる）。
@@ -2374,6 +2374,10 @@ def build(fn, *, kind, ver, params, draw, n_frames, size, fps=None, fonts=(), fi
     files: draw が読むファイル（画像・データ）。内容指紋が鍵に入る（渡す順には依らない）。
     text: p.audit() への文字の申告（text_meta の戻り値）。表示名の先頭に kind を添える
       （content が kind で始まっていなければ「kind: 」を足す）。info: obj.figure に付ける情報。
+    parts: 図の中の要素の申告（obj.part() のキーワード引数の dict の並び。info のキーも平らに書く。例
+      [dict(name="札1", rect=(x0, y0, x1, y1), at=2, until=6, text="…", size=32, block="A")]）。
+      Object を作った後に obj.part(**d) を順に呼ぶだけ（dry_run でも呼ぶ）。鍵・params には入らない
+      （付けても図の鍵・画素は変わらない）。
 
     鍵 = ['fig', kind, ver, framekit の版, norm(params), 切り上げ前の寸法, フォント,
     Sprite の署名, files の内容指紋, PIL の版（フォントを使うときだけ）]。
@@ -2382,10 +2386,15 @@ def build(fn, *, kind, ver, params, draw, n_frames, size, fps=None, fonts=(), fi
     ので、time() で尺より長く出すと最後のコマが残る）。dry_run では draw を呼ばない。
     フォントと files のパスは、生成物の .mov と一緒にレイヤーの依存に載る（cache='auto' の
     レイヤーキャッシュは、鍵が変われば .mov のパスが変わるので作り直す）。
-    戻り値の Object に obj.figure（info）・obj._text_image（text）・obj._figure_draw を付ける。
+    戻り値の Object に obj.figure（info）・obj._text_image（text）・obj._figure_draw を付け、
+    名札の自動の葉の種類（obj._kind）を kind にする。
     """
     if not callable(draw):
         raise TypeError(f"{fn}: draw は draw(i) の形の関数で指定してください: {draw!r}")
+    if parts is not None and (isinstance(parts, (str, bytes, dict))
+                              or not hasattr(parts, "__iter__")):
+        raise TypeError(
+            f"{fn}: parts は obj.part() の引数の dict の並び（list）で指定してください: {parts!r}")
     if not isinstance(kind, str) or not kind:
         raise ValueError(f"{fn}: kind は図の種類の名前（文字列）で指定してください: {kind!r}")
     if isinstance(ver, bool) or not isinstance(ver, (str, int)):
@@ -2454,6 +2463,13 @@ def build(fn, *, kind, ver, params, draw, n_frames, size, fps=None, fonts=(), fi
     obj.figure = info
     obj._text_image = text
     obj._figure_draw = frame
+    # 名札の自動の葉（「種類#n」）の種類は図の kind（nametags.rows）
+    obj._kind = kind
+    for d in parts or ():
+        if not isinstance(d, dict):
+            raise TypeError(
+                f"{fn}: parts の各要素は obj.part() の引数の dict にしてください: {d!r}")
+        obj.part(**d)
     return obj
 
 

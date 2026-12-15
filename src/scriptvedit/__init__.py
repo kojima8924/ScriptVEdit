@@ -68,6 +68,8 @@ __all__ = [
     "anchor", "pause", "scene", "Pause", "Scene",
     # 後で解ける時刻（obj.start・say.at("語")・cue("名前") が返す型と、名前から作る口）
     "cue", "Cue",
+    # 名札の文脈（with tag("名前"): の中で作った Object の ID は「名前/葉」。obj.tag は Object のメソッド）
+    "tag",
     # Expr
     "Expr", "Const", "Var",
     # 数学関数
@@ -207,7 +209,7 @@ from scriptvedit.objects import (  # noqa: F401
     TransformChain, VideoView, group, tile
 )
 from scriptvedit.timeline import (  # noqa: F401
-    Cue, Pause, Scene, anchor, cue, pause, scene
+    Cue, Pause, Scene, anchor, cue, pause, scene, tag
 )
 from scriptvedit.project import (  # noqa: F401
     Project

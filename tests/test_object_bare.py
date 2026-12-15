@@ -36,6 +36,10 @@ _SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 # _bare が引数から置く属性（_init_fields が置かないもの）
 _BARE_ARGS = {"source", "media_type", "_has_video", "_has_audio"}
 
+# __init__ が作ったときの文脈・行・種類から置き直す属性（Object._stamp_context。名札。base M2）。
+# _bare の一時 Object は _init_fields の既定のまま（名札の行を持たない）
+_STAMPED = {"_scope", "_scene", "_info", "_site", "_kind"}
+
 
 @pytest.fixture(autouse=True)
 def _restore_project_globals():
@@ -79,12 +83,17 @@ def test_init_sets_the_same_attribute_names_for_every_media_type(make):
 
 
 def test_bare_sets_the_init_values_and_the_given_arguments():
-    """_init_fields の値は __init__ と同じ。source・media_type・has_video・has_audio は渡した値"""
+    """_init_fields の値は __init__ と同じ。source・media_type・has_video・has_audio は渡した値。
+
+    __init__ が文脈から置き直す名札の属性（_STAMPED）は、_bare では _init_fields の既定のまま。
+    """
     reference = vars(Object(_image()))
     bare = Object._bare("text://x", "text", has_video=None, has_audio=None)
     for name, value in vars(bare).items():
-        if name not in _BARE_ARGS:
+        if name not in _BARE_ARGS | _STAMPED:
             assert value == reference[name], name
+    assert (bare._scope, bare._scene, bare._info, bare._site, bare._kind) == ((), None, {}, None, None)
+    assert reference["_kind"] == "image" and reference["_site"].startswith("test_object_bare.py:")
     assert (bare.source, bare.media_type) == ("text://x", "text")
     assert (bare._has_video, bare._has_audio) == (None, None)
     # None は未判定の印: has_video は True 扱い（has_audio は読むと probe する）

@@ -11,6 +11,7 @@
 - **素材キャッシュ** — 中間結果を**内容ハッシュ**の鍵で自動保存・復元し、変えていない部分は再レンダしない（→「チェックポイントキャッシュ」節）
 - **アンカーによる同期** — 「あの表示が終わってから」をレイヤーをまたいだ名前で参照でき、尺の変更が後続へ自動で波及する（→「anchor / pause / until」節）
 - **語への着地（Cue）** — 印・図・音を「語りのこの語の 0.7 秒前」に置ける。語りの文を直すと、語に着いた物が付いて動く（→「語への着地（Cue）」節）
+- **名札と部品** — Object に「場面/名前」の ID（`obj.tag`）を付け、図の中の要素（`obj.part`）を申告できる。名札はアンカーを兼ね、名札の無い Object にも自動の ID・作った行・内容の署名が付く。どの鍵にも入らない（→「名札と部品（tag / part）」節）
 - **時間分割並列レンダ** — 総尺をフレーム境界で N 分割し、別プロセスで並列レンダして無劣化 concat。
   実測（2分56秒・87オブジェクトの実プロジェクトを20コアPCで計測）で**逐次 1012 秒 → 並列8 で 106 秒**（→「時間分割並列レンダ」節）
 - **AI が読める機能マニフェスト** — `python -m scriptvedit describe` で全機能のシグネチャ・引数レンジを JSON / Markdown 出力（→「ケイパビリティ・マニフェスト」節）
@@ -740,6 +741,9 @@ p.layer("maku.py", cache="off")    # キャッシュしない（デフォルト�
   - `auto` ... 古いキャッシュを使わずレイヤーを再実行する。**キャッシュの再生成はしない**（生成するのは `make` だけ）
   - `use` ... 警告を出して古いキャッシュのまま続行（`cache="make"` での再生成を促す）
 - 音声の控え（`audio_sources`）の無い古い形式の anchors.json も、素材が更新された場合と同じく古いキャッシュとして扱う
+- `cache="make"` は anchors.json に名札の行（開始秒と尺つき）と `say.at("語")` の語を控え、再生のときは
+  そこから名札の行（`scriptvedit.nametags.rows`）と `p.audit()` の `cue-approx` を出す。控えの無い古い
+  anchors.json は鮮度には影響せず、そのレイヤーの行・語を出さないだけ
 
 #### 中間ファイルの品質（cache_quality）
 
@@ -894,7 +898,7 @@ anchor("十二倍", at=say.at("十二倍"))   # 別のレイヤーへは名前�
   エンジンにも届かなければ `tts()` と同じ `ConnectionError`。切り出し・速度・ループなど時間を変える op を付けた
   音声では、タイムラインを解くときに `ValueError`。精度が近似（漢字の途中など）の語は `p.audit()` の
   info `cue-approx` で知らせる（`p.layer(..., cache="use")` / `"auto"` でキャッシュから再生したレイヤーの
-  語は、いまは対象外）
+  語は、`cache="make"` のときキャッシュのメタに控えた語と秒から出す）
 - `audio_sequence` に入れた語りも、語の時刻は「連結の開始 + その語りの位置 + 語の秒」に解ける
   （連結に入れた音声を `time()`・`@` でタイムラインへ戻したら、戻した位置で解ける）
 - 未定義の名前（近い名前の候補つき）・0 秒より前・循環（`>>`・`@`・`anchor(名前, at=)`・`time(name=)` の
@@ -904,9 +908,65 @@ anchor("十二倍", at=say.at("十二倍"))   # 別のレイヤーへは名前�
   （`@ "a.end"`・`@ cue("a.end")`・`@ a.end`）、数値とずらしを足した Cue（`@ 3`・`@ (a.end + 1)`）は、
   それぞれ同じコマンドになる。until 系もどの書き方でも同じコマンド（名前と offset の形で、アンカーの値も
   offset も整数のとき（`until("a.end", 1)` など）だけ、整数の秒になる）
-- Cue の repr は、Object の Cue が `#0.start+1.250000`（`time(name=)` の名前があれば `intro.end-0.500000`）、
+- Cue の repr は、Object の Cue が `#0.start+1.250000`（名札があれば `s/図.end-0.500000`、`time(name=)` の
+  名前があれば `intro.end-0.500000`）、
   アンカー名の Cue が `q2.end+1.000000`（名前±秒。端は名前に含まれる）で、アドレスを出さない
   （Plan / Render の構造の比較を通る。`#n` はレイヤーの1回の実行の中で Cue の持ち主になった順）
+
+### 名札と部品（tag / part）
+
+Object に**名札**（安定した ID）を付け、絵の列・図の中の要素を**部品**として申告する。名札・部品は
+時刻表・点検・レビューが同じ ID で引くための申告で、**どの鍵にも入らない**（付けても出力・`render_key()` は
+変わらない。ただし、レイヤー .py の中身が鍵に入るもの、つまり `p.layer(..., cache=...)` のレイヤーキャッシュと
+`Object.from_project` の子のレイヤーは、名札を書き足すとほかの編集と同じく作り直しになる。後者は生成物の
+パスが変わるので、親の dry_run の出力と `render_key()` も変わる）。
+
+```python
+with scene("sales", 10, info={"src": "台本.md:120"}):
+    with tag("図", block="A"):
+        doc = Object(asset("images/report.png")).time(3).tag("報告書")   # ID は "sales/図/報告書"
+        Object(asset("images/arrow.png")).time(1)                         # 自動の ID "sales/図/image#2"
+col = stills(items, total=T).tag("図の列")
+col.part("表", (120, 200, 900, 640), at=col.starts[3], until=col.starts[4],
+         text="出典: 統計年報", size=30, skim=True)
+# 別のレイヤーで: bgm @ cue("sales/図/報告書.end")   # 名札はアンカーを兼ねる
+```
+
+- **ID = 文脈＋葉**。文脈は Object を作ったときの `with scene(...)` と `with tag(名前, **info):` の入れ子の
+  名前を `/` でつないだもの（場面の名前・`with tag` の名前も段になるので、葉と同じく `/`・`:` を含めない。
+  含めると `ValueError`）。`obj.tag(名前, **info)` の名前（葉）は空でない文字列で `/`・`:` を含まず、
+  **同じ文脈の中で一意**（重複は `ValueError`。別のレイヤーどうしも同じ）。1つの Object に名札は1つ
+  （別の名前への付け替えは `ValueError`、同じ名前で付け直すと info を足すだけ）
+- 名札はアンカー「ID.start」「ID.end」を兼ねる（`@ "ID.start"`・`cue("ID.end")`・`until("ID.end")`）。
+  Cue の repr にも名札の ID が出る。`with tag(...)` の文脈はアンカーを張らない。`audio_sequence` に入れた
+  音声の名札は連結の中の位置（`y.start` / `y.end` の Cue と同じ秒。end は尺を決めたときだけ）。
+  `transition`・`video_sequence`・`morph_to` などに消費された Object の名札は時刻が決まらない（参照すると、
+  原因を言う `RuntimeError`）
+- **名札の無い Object の ID は自動の「文脈/種類#n」**（種類は図なら kind（`annotate` など）、ほかは
+  作ったときの media_type（`image`・`video`・`audio`・`text`・`web`）。n は同じ文脈・種類で作った順に 1 から。
+  名札を付けた Object も番号を1つ使う（名乗らないだけ）ので、名札を付け足してもほかの自動の ID は動かない。
+  自動の ID が明示の名札と同じになるときだけ、その文脈・種類の数より後ろの番号を使う）。
+  手掛かりで、正ではない（別の場面・別の種類の Object を足しても変わらないが、同じ文脈・種類の前に足すと
+  ずれる。控えの無い古いレイヤーキャッシュを再生したレイヤーの Object は数に入らないので、同じ文脈・種類の
+  後ろの自動の ID もずれる）。照合は「明示の ID → 文脈＋種類＋内容の署名（sig）→ 時刻」の順
+- **info** は JSON にできる値（文字列・数・真偽・None・list・dict）。`obj.tag("x", src="台本.md:3")` のように
+  キーを平らに渡す（`info={...}` は `ValueError`。`scene(..., info={...})` だけは dict で渡す）。外の文脈
+  （`scene(..., info=)`・`with tag(..., **info)`）から継ぎ、内側が勝つ。**作った行（site）**は自動で控える
+  （レイヤーのフォルダからの相対「パス:行」、外のファイルは basename。絶対パスは出さない）
+- `obj.part(name, rect=None, *, at=None, until=None, text=None, size=None, spoken=None, skim=False, **info)`:
+  rect は Object の元の画素の `(x0, y0, x1, y1)`（None は全面）、at・until は Object の頭からの秒（省略は
+  全区間）。text・size・spoken・skim の意味は `p.audit()` の点検が決める。部品の ID は「名札の ID:name」で、
+  name は同じ Object の中で一意。表 `obj._parts` に引数名そのままの dict（info はキー `info` の dict）で控える。
+  自作の図からは `fk.build(parts=[obj.part() のキーワード引数の dict, …])`（info のキーも平らに書く。
+  「図を描く部品（framekit）」節）。annotate・chart などの図は、`build()` の戻り値に `obj.part()` を呼ぶ。
+  `ValueError`: name が空・`:` を含む・重複、rect の右下が左上以下、at < 0、until ≤ at、text が文字列でない、
+  `info={...}`
+- 名札の行は `scriptvedit.nametags.rows(p)`（render() / dry_run の後。Object ごとに
+  `{id, auto, sig, scene, site, info, kind, start, duration, parts}` の dict を作った順に返す。`duration` は
+  レンダが使う尺で、time() の無い動画・音声は素材の長さ、静止画は既定の 5 秒）。行と Object の組は
+  `nametags.object_rows(p)`、`say.at("語")` の語の記録（持ち主の行の ID・秒・精度）は `nametags.cues(p)`。
+  `p.layer(..., cache="use")` / `"auto"` でキャッシュから再生したレイヤーも、`cache="make"` のときメタに
+  控えた行と語から出す（控えの無い古いキャッシュのレイヤーは行を出さない。`cache="make"` で作り直すと出る）
 
 ### compute（タイムライン外素材生成）
 
@@ -1158,6 +1218,9 @@ fig.time(5)                                        # 3 秒より後は最後の�
 ```
 
 - 鍵は `['fig', kind, ver, framekit の版, params, size, フォントの内容指紋, Sprite の署名, files の内容指紋, PIL の版]`。`draw` のコードは入らないので、**描き方を変えたら `ver` を上げる**。図に描く文字は **`fonts=` に Sprite（`label` の戻り値）を渡す**（文字・書式・色・縁取りの署名が鍵に入る）か、`params` に入れる。`draw` の中で作る文字や `fonts=` に渡さない文字を直しても、鍵が変わらず古い図が使われる
+- `fk.build(..., parts=[dict(name="札1", rect=(x0, y0, x1, y1), at=2, until=6, text="…", size=32), …])` で図の中の
+  要素を部品として申告できる（各 dict は `obj.part()` のキーワード引数で、info のキーも平らに書く。Object を
+  作った後に `obj.part(**d)` を順に呼ぶだけ。鍵・画素は変わらない）。名札の自動の ID の種類は `kind`
 - `tests/framekit_golden.py` の金型テストが見張るのは本体の図（framekit と図解ファクトリ）の版定数で、`--golden-update` でも版を上げずに絵だけ変えたものは書き換えずに失敗させる。レイヤーで自作する図の `ver` は見張れないので、描き方を変えたら自分で上げる
 - 生成物の .mov はフォント・`files=` と一緒にレイヤーの依存に載るので、`params` が環境変数や import したデータから来ても、`cache='auto'` のレイヤーキャッシュは鍵が変われば作り直す
 - 座標は SVG と同じ連続座標（画素 (i, j) の中心は (i+0.5, j+0.5)）。線・円・多角形は縁までの距離と向きから画素の面積の被覆率を求めるので、端数位置・端数の幅でも幅どおりに描け、まっすぐな縁はどの角度でも α の量が揺れない（45° の線を 0.05px ずつ動かして 0.02%）。円・丸い端は半径 2px 以上で揺れ 0.4% 以下（もっと小さい点は `dots`）。`dots` は端数位相のスタンプを混ぜて α の量を保ったまま連続に動く。`blit` の縮小はどの倍率でも面積の平均で縮めてから置くので、ズームアウトの途中で急にぼけない
@@ -1810,7 +1873,7 @@ b.series([(2021, 113), (2022, 160), (2023, 321)], kind="bar", values="{v:,}件")
 
 ```python
 # シーン: with 内は相対時刻、シーンは時間軸上に順次配置される
-with scene("intro", 5):
+with scene("intro", 5, info={"src": "台本.md:3"}):   # info は中の Object の名札へ継ぐ（鍵には入らない）
     title.time(3) <= fade(lambda u: u)
 
 # 部分レンダ: 時間窓 [start, end) のみ出力（式の t 基準は保持）
@@ -1981,7 +2044,7 @@ p.audit(strict=True)              # warningが1件でもあればRuntimeError（
 | `quality-hint-ignored` | info | `~` 品質ヒントを付けたが、その op に軽い代替処理が無い（通常と同じ処理になる） |
 | `web-content-uninspected` | info | Web/Canvas の内部は静的検査の対象外（`storyboard()` での目視を促す） |
 | `morph-sdf-crossfade` | warning | `morph_to`（sdf）の2枚の不透明部が重ならない、または輪郭が取れない（形が動かず、実質クロスフェードになる） |
-| `cue-approx` | info | `say.at("語")` の語の時刻が近似（漢字・英数字の途中など。`readings={"語": "よみ"}` で読みを仮名にすると確実）。同じ語りの同じ語は1件にまとめる。キャッシュから再生したレイヤー（`cache="use"` / `"auto"`）の語は、いまは対象外 |
+| `cue-approx` | info | `say.at("語")` の語の時刻が近似（漢字・英数字の途中など。`readings={"語": "よみ"}` で読みを仮名にすると確実）。同じ語りの同じ語は1件にまとめる。キャッシュから再生したレイヤー（`cache="use"` / `"auto"`）の語は、`cache="make"` のときメタに控えた語と秒で出す |
 
 文字の4項目（`text-too-small` / `text-no-decoration` / `text-overflow` / `font-missing-glyph`）は `text()` 系に加えて
 `text_image()` の画像にも効く（`resize` / `scale` の倍率を掛けた画面上の実寸で見る）。自前の PNG・動画・HTML の中の文字は検査されない。
@@ -2211,6 +2274,8 @@ d = testkit.frame_diff("a.png", "b.png", out_png="diff.png")     # mean_abs/max_
 | `split` | `split()` | `(VideoView, AudioView)` を返す |
 | `grid` | `grid(cols, rows, *, gap=0)` | 画像を cols×rows に複製配置する Transform を足す（`tile(obj, cols, rows, gap)` も同じ） |
 | `from_project` | `Object.from_project(sub_project, *, cache="auto")` | サブ Project を透過 webm に焼いた1つの Object を返す（staticmethod。「合成・コンポジション」節） |
+| `tag` | `tag(name, **info)` | 名札（ID は「文脈/名前」。アンカー「ID.start」「ID.end」を兼ねる）を付けて同じ Object を返す（「名札と部品」節） |
+| `part` | `part(name, rect=None, *, at=None, until=None, text=None, size=None, spoken=None, skim=False, **info)` | 中の要素（部品）を申告して同じ Object を返す（「名札と部品」節） |
 
 プロパティ: `has_video`, `has_audio`, `source`, `audio_source`, `duration`, `start_time`, `priority`
 （`audio_source` は音声を取り出す素材のパス。チェックポイント等で `source` が映像専用の中間物へ
@@ -2325,11 +2390,11 @@ key = p.render_key("final.mp4")     # 16桁。出力が同じになるレンダ�
 
 ### ディレクトリ構成
 
-本体は `src/scriptvedit/` の61モジュール（合計約4.7万行）のパッケージ。
+本体は `src/scriptvedit/` の62モジュール（合計約4.7万行）のパッケージ。
 
 ```
 ScriptVEdit/
-├── src/scriptvedit/     パッケージ本体（61モジュール）
+├── src/scriptvedit/     パッケージ本体（62モジュール）
 │   ├── project.py       Project / render / ffmpegコマンド構築
 │   ├── checkpoint.py    チェックポイント計画・ベイク（project から抽出した自由関数）
 │   ├── layercache.py    レイヤーキャッシュの鮮度判定・生成・再生
@@ -2337,7 +2402,8 @@ ScriptVEdit/
 │   ├── segments.py      書き出し済みの映像区間の結合（render(video_segments=)）
 │   ├── chapters.py params.py   マーカー・チャプター出力 / テンプレート変数
 │   ├── objects.py       Object / Transform / Effect / group・tile（Group）
-│   ├── timeline.py      anchor / pause / scene（`>>` の連結とアンカーの重複検査も）
+│   ├── timeline.py      anchor / pause / scene / Cue / tag（`>>` の連結とアンカー・名札の重複検査も）
+│   ├── nametags.py      名札の行（ID・自動の葉・内容の署名・作った行・部品。project を受ける自由関数）
 │   ├── context.py      レンダ中の Project の参照（依存ゼロの葉。循環 import を防ぐ）
 │   ├── warn.py         レンダ警告の集約（同じく依存ゼロの葉）
 │   ├── effects/         basic / visual / composite / paths / time / terminal

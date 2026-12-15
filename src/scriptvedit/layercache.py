@@ -24,7 +24,8 @@ import concurrent.futures as _futures
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.cache import _file_fingerprint, _layer_cache_encode_args, _layer_cache_paths
 from scriptvedit.filters.video import _build_input_args, _build_video_overlay_parts, _visible_window
-from scriptvedit.objects import Object
+from scriptvedit.nametags import _meta_cues, _meta_rows, layer_cues, layer_rows
+from scriptvedit.objects import Object, _register_object
 from scriptvedit.plugins import _EFFECT_PLUGINS
 from scriptvedit.timeline import _AnchorMarker, _anchor_refs
 from scriptvedit.warn import _warn
@@ -224,6 +225,14 @@ def _load_cached_layer(project, spec):
         for name, time_val in cache_meta.get("anchors", {}).items():
             project._anchors[name] = time_val
             project._anchor_defined_in[name] = spec["filename"]
+    # 名札の行と語の Cue は、作ったときにメタへ控えた分から出す（このレイヤーは実行しないので、
+    # Object も語の Cue も無い）。どちらもこの再生の Object ごとに控え、nametags.rows が再生の
+    # Object の位置に行を出し、nametags.cues が語の持ち主（owner。そのレイヤーの行の添字）を
+    # 行の ID へ引く（p.audit() の cue-approx も cues を読む）。控えの無い古いメタ（base M2 より
+    # 前）・壊れた控えは行・語を出さない（鮮度には使わない。出力と鍵は変わらないため）
+    meta = cache_meta if isinstance(cache_meta, dict) else {}
+    project._layer_cache_rows[id(cached_obj)] = _meta_rows(meta.get("nametags"))
+    project._layer_cache_cues[id(cached_obj)] = _meta_cues(meta.get("cues"))
     filename = spec["filename"]
     audio_sources = project._layer_audio_sources.get(filename, [])
     unknown_audio_sources = project._layer_unknown_audio_sources.get(filename, [])
@@ -248,7 +257,8 @@ def _load_cached_layer(project, spec):
                 f"(cache='{spec['cache']}', {spec['filename']}): "
                 f"{', '.join(audio_sources)}。"
                 f"音声素材を cache='off' の別レイヤーへ分離してください。")
-    project.objects.append(cached_obj)
+    # 登録の連番（_serial）も振る（nametags.rows が、控えた行をこの位置の作った順に並べる）
+    _register_object(project, cached_obj)
     end_idx = len(project.objects)
     project._layers.append((start_idx, end_idx, spec["priority"]))
     project._stamp_layer_origin(start_idx, end_idx, spec["filename"])
@@ -286,6 +296,20 @@ def _get_layer_data(project, spec_index):
     anchors = {name: time_val for name, time_val in project._anchors.items()
                if project._anchor_defined_in.get(name) == filename}
     return objects, anchors
+
+
+def _nametag_meta(project, spec_index):
+    """cache='make' のメタ（anchors.json）に足す名札の行と語の Cue の記録。
+
+    "nametags": nametags.layer_rows（Object ごとの生の行。開始秒とレンダの尺つき。自動の葉は
+    再生のときに rows が数え直す）、"cues": nametags.layer_cues（say.at("語") の語・精度・解いた
+    秒・持ち主のこのレイヤーの行の添字）。
+    再生（_load_cached_layer）はここから行と語を出す。鮮度の判定には使わない（どちらも
+    出力に効かない。名札・語の書き方で鍵を変えない）。_render_layer_to_cache が、レイヤーの
+    時刻を解いた後（_resolve_anchors の後）に呼ぶ。
+    """
+    return {"nametags": layer_rows(project, spec_index),
+            "cues": layer_cues(project, spec_index)}
 
 
 def _collect_cache_cmds(project):

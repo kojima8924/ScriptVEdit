@@ -7099,6 +7099,203 @@ ALL_TESTS += [
 ]
 
 
+# =============================================================================
+# 名札と部品（base M2）: obj.tag・with tag・scene(info=)・obj.part の §3 のエラー
+# =============================================================================
+
+def _tag_layers_render(*bodies):
+    """名札を使うレイヤー（1つ以上）を dry_run でレンダする（例外はそのまま上へ）"""
+    paths = []
+    try:
+        for i, body in enumerate(bodies):
+            path = _tmp_file(f"_tmp_tag{i}.py")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("from scriptvedit import *\n" + body)
+            paths.append(path)
+        p = Project()
+        p.configure(width=320, height=180, fps=30, background_color="black")
+        for i, path in enumerate(paths):
+            p.layer(path, priority=i)
+        p.render("_tmp_tag.mp4", dry_run=True)
+        return p
+    finally:
+        for path in paths:
+            if os.path.exists(path):
+                os.unlink(path)
+        activate(None)
+
+
+def check_tag_name_rules():
+    """名札の名前は空でない str で '/'・':' を含まない（obj.tag も with tag も。型違いは TypeError）"""
+    try:
+        Project()
+        o = Object(asset(_CUE_IMG))
+        for fn in (lambda: o.tag(""), lambda: o.tag("  "), lambda: o.tag("a/b"),
+                   lambda: o.tag("a:b"), lambda: sv.tag("x/y"), lambda: sv.tag("")):
+            ok, msg = _cue_expect(fn, ValueError, ("名札",))
+            if not ok:
+                return ok, msg
+        for fn in (lambda: o.tag(1), lambda: sv.tag(None)):
+            ok, msg = _cue_expect(fn, TypeError, ("名札",))
+            if not ok:
+                return ok, msg
+        if o._tag is not None:
+            return False, f"検証で落ちた名札が付いています: {o._tag!r}"
+        return True, msg
+    finally:
+        activate(None)
+
+
+def check_tag_scene_name_rules():
+    """場面の名前も名札の ID の段なので、名札の名前と同じ規則（'/'・':'・空は ValueError、型違いは TypeError）"""
+    try:
+        Project()
+        for name in ("", "  ", "s/x", "s:x"):
+            ok, msg = _cue_expect(lambda: sv.scene(name, 3), ValueError, ("場面の名前",))
+            if not ok:
+                return ok, msg
+        ok, msg = _cue_expect(lambda: sv.scene(1, 3), TypeError, ("場面の名前",))
+        if not ok:
+            return ok, msg
+        # 正しい名前の場面では名札の ID が「場面/葉」になる
+        with sv.scene("s", 3):
+            o = Object(asset(_CUE_IMG)).tag("p")
+        if o._tag != "s/p":
+            return False, f"場面の中の名札の ID が違います: {o._tag!r}"
+        return True, msg
+    finally:
+        activate(None)
+
+
+def check_tag_duplicate_in_context_is_valueerror():
+    """同じ文脈で同じ名札は ValueError（先に付けた行を示す）。別の文脈なら同じ名前を使える"""
+    body = (f"Object(asset({_CUE_IMG!r})).time(1).tag('x')\n"
+            "with scene('s', 2):\n"
+            f"    Object(asset({_CUE_DOTS!r})).time(1).tag('x')\n"   # s/x（別の文脈なので通る）
+            f"Object(asset({_CUE_DOTS!r})).time(1).tag('x')\n")      # x の重複
+    return _cue_expect(lambda: _tag_layers_render(body), ValueError,
+                       ("名札 'x'", "2行目", "一意"))
+
+
+def check_tag_duplicate_across_layers_is_valueerror():
+    """別のレイヤーでも、同じ文脈の同じ名札は ValueError"""
+    a = f"Object(asset({_CUE_IMG!r})).time(1).tag('x')\n"
+    b = f"Object(asset({_CUE_DOTS!r})).time(1).tag('x')\n"
+    return _cue_expect(lambda: _tag_layers_render(a, b), ValueError, ("名札 'x'", "既に"))
+
+
+def check_tag_retag_and_info_errors():
+    """名札の付け替えは ValueError。info は JSON にできる値だけ（型違いは TypeError、NaN は ValueError）"""
+    try:
+        p = Project()
+        o = Object(asset(_CUE_IMG)).tag("x")
+        ok, msg = _cue_expect(lambda: o.tag("y"), ValueError, ("既に名札 'x'",))
+        if not ok:
+            return ok, msg
+        for fn in (lambda: o.tag("x", f=lambda: 1), lambda: sv.tag("t", s={1, 2}),
+                   lambda: scene("s", 1, info=["a"]), lambda: p.scene("s", 1, info={"o": o})):
+            ok, msg = _cue_expect(fn, TypeError, ("info",))
+            if not ok:
+                return ok, msg
+        # info={…} と書くと info の中に 'info' が入れ子になる → キーは平らに渡す（scene の info= とは違う）
+        for fn in (lambda: o.tag("x", info={"src": "a.md:1"}), lambda: sv.tag("t", info={"a": 1})):
+            ok, msg = _cue_expect(fn, ValueError, ("info={…}", "平らに"))
+            if not ok:
+                return ok, msg
+        if o._info:
+            return False, f"検証で落ちた info が残っています: {o._info}"
+        return _cue_expect(lambda: sv.tag("t", v=float("nan")), ValueError, ("info", "NaN"))
+    finally:
+        activate(None)
+
+
+def _tag_audio_assets():
+    """消費された音声の名札のエラー用の音声素材2つ（連結の尺の probe に ffprobe が要る）"""
+    if shutil.which("ffprobe") is None:
+        _skip("ffprobe が無い環境（ffmpeg の同梱）")
+    return (_require_asset("audio/bgm_loop.mp3").replace("\\", "/"),
+            _require_asset("audio/効果音.mp3").replace("\\", "/"))
+
+
+def check_tag_of_consumed_object_says_why():
+    """transition などに消費された Object の名札のアンカーは、原因（タイムラインに無い）を言う RuntimeError"""
+    a = (f"a = Object(asset({_CUE_IMG!r})).time(1).tag('T')\n"
+         f"b = Object(asset({_CUE_DOTS!r})).time(1)\n"
+         "transition(a, b, kind='fade', duration=0.5)\n")
+    b = f"Object(asset({_CUE_IMG!r})).show(0.5) @ 'T.start'\n"
+    return _cue_expect(lambda: _tag_layers_render(a, b), RuntimeError,
+                       ("名札 'T'", "タイムラインに置かれていません"))
+
+
+def check_tag_consumed_audio_end_needs_duration():
+    """audio_sequence に消費された音声の名札の ID.end は、尺が決まっていなければ原因つきの RuntimeError"""
+    bgm, se = _tag_audio_assets()
+    a = (f"x = Object({bgm!r}).time(1.0)\n"
+         f"y = Object({se!r}).tag('A')\n"
+         "audio_sequence(x, y, crossfade=0.1)\n")
+    b = f"Object(asset({_CUE_IMG!r})).show(0.5) @ cue('A.end')\n"
+    return _cue_expect(lambda: _tag_layers_render(a, b), RuntimeError,
+                       ("名札 'A'", "尺が確定していません"))
+
+
+def check_tag_consumed_audio_cycle_is_runtimeerror():
+    """連結を、その連結に消費された音声の名札のアンカーへ置くと循環の RuntimeError（黙って 0 秒にしない）"""
+    bgm, se = _tag_audio_assets()
+    a = (f"x = Object({bgm!r}).time(1.0)\n"
+         f"y = Object({se!r}).tag('A')\n"
+         "seq = audio_sequence(x, y, crossfade=0.1)\n"
+         "seq @ cue('A.start')\n")
+    return _cue_expect(lambda: _tag_layers_render(a), RuntimeError, ("循環",))
+
+
+def check_part_errors():
+    """part の §3 のエラー（ValueError）: name が空・':' を含む・重複、rect の右下が左上以下、
+    at < 0、until ≤ at、text が str でない。型違い（name・数・spoken・skim）は TypeError"""
+    try:
+        Project()
+        o = Object(asset(_CUE_IMG)).time(2).part("表")
+        cases = [
+            (lambda: o.part(""), ("name",)),
+            (lambda: o.part("a:b"), ("':'",)),
+            (lambda: o.part("表"), ("既に使われています",)),
+            (lambda: o.part("r", (10, 10, 5, 20)), ("右下",)),
+            (lambda: o.part("r", (10, 10, 10, 20)), ("右下",)),
+            (lambda: o.part("a", at=-0.5), ("at",)),
+            (lambda: o.part("u", at=1.0, until=1.0), ("until",)),
+            (lambda: o.part("u0", until=0), ("until",)),
+            (lambda: o.part("t", text=12), ("text",)),
+            # info={…} は入れ子になる（行の info の中に 'info'）→ キーは平らに渡す
+            (lambda: o.part("i", info={"block": "A"}), ("info={…}", "平らに")),
+        ]
+        for fn, words in cases:
+            ok, msg = _cue_expect(fn, ValueError, words)
+            if not ok:
+                return ok, msg
+        for fn in (lambda: o.part(3), lambda: o.part("s", skim=None),
+                   lambda: o.part("p", spoken="yes"), lambda: o.part("q", (0, 0, "1", 2))):
+            ok, msg = _cue_expect(fn, TypeError, ("part",))
+            if not ok:
+                return ok, msg
+        if [pt["name"] for pt in o._parts] != ["表"]:
+            return False, f"検証で落ちた部品が表に残っています: {o._parts}"
+        return True, "part の §3 のエラーは ValueError、型違いは TypeError"
+    finally:
+        activate(None)
+
+
+ALL_TESTS += [
+    ("名札の名前の決まり", check_tag_name_rules),
+    ("場面の名前も名札の段の決まり", check_tag_scene_name_rules),
+    ("同じ文脈の名札の重複は ValueError", check_tag_duplicate_in_context_is_valueerror),
+    ("別のレイヤーの名札の重複も ValueError", check_tag_duplicate_across_layers_is_valueerror),
+    ("名札の付け替えと info の型", check_tag_retag_and_info_errors),
+    ("消費された Object の名札は原因を言う", check_tag_of_consumed_object_says_why),
+    ("消費された音声の名札の end は尺が要る", check_tag_consumed_audio_end_needs_duration),
+    ("消費された音声の名札を通る循環", check_tag_consumed_audio_cycle_is_runtimeerror),
+    ("part のエラー", check_part_errors),
+]
+
+
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):
     """各エラーケースを pytest 経由で検証する（失敗時はメッセージを表示）

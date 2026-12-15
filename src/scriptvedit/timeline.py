@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 import itertools as _itertools
+import json as _json
 import math as _math
 import os
 import sys as _sys
@@ -32,7 +33,8 @@ def _cue_number(owner):
     番号は「レイヤーの1回の実行の中で、Cue の持ち主になった順」（Project._exec_layer が
     レイヤーの頭で 0 に戻す）。Plan と Render は同じレイヤーを同じ順に実行するので同じ番号に
     なり、Cue を持つ until の構造の比較（_layer_structure_signature）を通る。
-    アドレス（id）は repr に出さない。名札（base M2）が入ると名札の ID に置き換わる。
+    アドレス（id）は repr に出さない。持ち主に名札（obj.tag）があれば repr は名札の ID を使う
+    （_owner_label。番号は振るが表示には出ない）。
     """
     n = getattr(owner, "_cue_no", None)
     if n is None:
@@ -71,10 +73,10 @@ class Cue:
     図の中の秒（図の at=・sfx(at=)）は float だけなので、語へは Cue − Cue で渡す
     （例: t0 = say.start; a.box(r, at=say.at("語") - t0); a.build().show(3) @ t0）。
     別のレイヤーへは名前で渡す（anchor("語", at=say.at("語")) → 別のレイヤーで cue("語")）。
-    repr は、Object の Cue が「<time(name=) の名前 か #n>.<端>±<秒 小数6桁>」（#n はレイヤーの
-    1回の実行の中で Cue の持ち主になった順）、アンカー名の Cue が「<アンカー名>±<秒>」（点の時刻
-    なので端を付けない。"q2.end" のように名前が端を含む）。アドレスを出さないので Plan / Render の
-    比較を通る。
+    repr は、Object の Cue が「<名札の ID か time(name=) の名前 か #n>.<端>±<秒 小数6桁>」（#n は
+    レイヤーの1回の実行の中で Cue の持ち主になった順）、アンカー名の Cue が「<アンカー名>±<秒>」
+    （点の時刻なので端を付けない。"q2.end" のように名前が端を含む）。アドレスを出さないので
+    Plan / Render の比較を通る。
     offset の既定は int の 0: ずらしを書かない Cue（obj.end・cue("名前")）を解いた秒は、端・アンカーの
     値の型（int のこともある）のまま（名前で書いた @ "名前" と同じコマンドの文字列になる）。
     """
@@ -206,8 +208,8 @@ class Cue:
 
 
 def _owner_label(obj):
-    """Cue の repr に出す持ち主の名前（time(name=) の名前か「#作った順」）"""
-    name = getattr(obj, "_anchor_name", None)
+    """Cue の repr に出す持ち主の名前（名札の ID か time(name=) の名前か「#作った順」）"""
+    name = getattr(obj, "_tag", None) or getattr(obj, "_anchor_name", None)
     if name:
         return name
     return f"#{_cue_number(obj)}"
@@ -217,7 +219,8 @@ def cue(name):
     """アンカー名の時刻（Cue）を返す（別のレイヤーの語・場面・名前つきの Object に合わせる）。
 
     name はアンカー名（anchor("答え", at=say.at("答え")) の "答え"・time(name="intro") の
-    "intro.start" / "intro.end"・場面の "scene:名前" / "scene:名前.end"）。
+    "intro.start" / "intro.end"・名札 obj.tag("x") の "x.start" / "x.end"（場面の中なら
+    "場面/x.start"）・場面の "scene:名前" / "scene:名前.end"）。
     cue("答え") - 0.8 のように秒をずらせる。名前はタイムラインを解くときに引き、未定義なら
     候補つきの RuntimeError。同じレイヤーの Object・語りは obj.start / say.at("語") で直に書ける。
     """
@@ -266,6 +269,9 @@ def _anchor_time(project, name, what, partial):
     if partial:
         return None
     if name in (getattr(project, "_anchor_defined_in", None) or {}):
+        reason = _tag_anchor_reason(project, name)
+        if reason is not None:
+            raise RuntimeError(f"{what}: アンカー '{name}' の時刻が決まりません。{reason}")
         raise RuntimeError(
             f"{what}: アンカー '{name}' の時刻が決まりません（定義はありますが、"
             f"参照が循環しているか、決まらない時刻に依存しています）。"
@@ -274,9 +280,9 @@ def _anchor_time(project, name, what, partial):
     raise RuntimeError(
         f"{what}: アンカー '{name}' が定義されていません。{_suggest_hint(name, anchors)}\n"
         f"定義済みアンカー: {defined}\n"
-        f"anchor('名前') か time(秒, name='名前') で定義した名前"
-        f"（time(name=) は '名前.start' / '名前.end'、scene は 'scene:名前' / "
-        f"'scene:名前.end'）を指定してください。")
+        f"anchor('名前')・time(秒, name='名前')・obj.tag('名前') で定義した名前"
+        f"（time(name=) と名札は '名前.start' / '名前.end'。場面の中の名札は "
+        f"'場面/名前.start'。scene は 'scene:名前' / 'scene:名前.end'）を指定してください。")
 
 
 def _owner_start(project, obj, what, partial, seen):
@@ -459,7 +465,7 @@ def _start_dependency(item, names=None):
     （_sequence_slot）→ 字幕の連結（_timeline_owner）→ `>>`（_start_after）→ `@` の時刻
     （anchor(名前, at=) のマーカーは at）。時刻が Object の Cue なら持ち主、名前（アンカー名と、
     アンカー名の Cue）なら names（アンカー名 → それを定義したアイテム。anchor() のマーカーか
-    time(name=) の Object）で引いた先。循環の検出（_detect_start_after_cycles）が読む。
+    time(name=)・名札の Object）で引いた先。循環の検出（_detect_start_after_cycles）が読む。
     数値の時刻・順次カーソルの位置（at の無い anchor()）は依存なし。
     """
     slot = getattr(item, "_sequence_slot", None)
@@ -481,8 +487,21 @@ def _start_dependency(item, names=None):
     return None
 
 
+def _item_anchor_bases(item):
+    """アイテムが「名前.start」「名前.end」を張る名前の列（time(name=) の名前と名札の ID）。
+
+    _resolve_anchors（値を張る）と _anchor_definers（循環の検出）が同じ列を読む。
+    同じ名前は1回だけ（time(name='x') と tag('x') を同じ Object に付けたとき）。
+    """
+    names = []
+    for name in (getattr(item, "_anchor_name", None), getattr(item, "_tag", None)):
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def _anchor_definers(items):
-    """アンカー名 → それを定義したアイテム（anchor() のマーカー・time(name=) の Object）の表。
+    """アンカー名 → それを定義したアイテム（anchor() のマーカー・time(name=) と名札の Object）の表。
 
     循環の検出（_start_dependency の names）が使う。キャッシュ再生したレイヤーのアンカーは
     定義したアイテムがタイムラインに無いので載らない（値は定数）。
@@ -492,8 +511,7 @@ def _anchor_definers(items):
         if isinstance(item, _AnchorMarker):
             names[item.name] = item
             continue
-        name = getattr(item, "_anchor_name", None)
-        if name:
+        for name in _item_anchor_bases(item):
             names[f"{name}.start"] = item
             names[f"{name}.end"] = item
     return names
@@ -629,8 +647,13 @@ class Scene:
     `scene:<name>` アンカーを張り、他レイヤーから参照できる。
     scene.start / scene.end / scene.at(秒) はその時刻の Cue（持ち主は場面の名前。
     `scene:<name>` / `scene:<name>.end` のアンカーで解く）。
+    with 内で作った Object の名札の ID は「場面の名前/葉」（with tag(...) の入れ子も / でつなぐ）。
+    場面の名前は名札の名前と同じ規則（空でない str、'/' と ':' を含まない。違えば ValueError）。
+    info（JSON にできる値の dict）は中の Object の名札の info へ継ぐ（内側が勝つ）。どの鍵にも入らない。
     """
-    def __init__(self, project, name, duration):
+    def __init__(self, project, name, duration, *, info=None):
+        # 場面の名前は名札の ID の段になる（'/' と ':' は区切りなので使えない）
+        _require_tag_name("scene", name, what="場面の名前")
         if duration is None:
             raise ValueError(f"scene '{name}': duration は正の値が必要です")
         _require_time(f"scene '{name}'", "duration", duration,
@@ -638,6 +661,8 @@ class Scene:
         self.project = project
         self.name = name
         self.duration = duration
+        # 名札の info（中の Object へ継ぐ。JSON に通した写し）
+        self.info = {} if info is None else _require_info(f"scene '{name}'", info)
         self._start_index = None
 
     @property
@@ -826,13 +851,294 @@ class _PauseFactory:
 pause = _PauseFactory()
 
 
-def scene(name, duration):
+def scene(name, duration, *, info=None):
     """シーンのコンテキストマネージャ（アクティブProjectに対して動作）。
 
     レイヤーファイル内で `with scene("intro", 5): ...` のように使う。
     p.scene() と同義だが current_project() を暗黙に使う（anchor/pause と同様）。
+    name は名札の ID の段になるので、空でない str で '/' と ':' を含まないこと（違えば ValueError）。
+    info: 名札の info（JSON にできる値の dict。例 {"src": "台本.md:120"}）。with の中で作った
+    Object の名札の info へ継ぐ（内側の with tag(...)・obj.tag(...) の値が勝つ）。どの鍵にも入らない。
     """
     proj = current_project()
     if proj is None:
         raise RuntimeError("scene()にはアクティブなProjectが必要です")
-    return Scene(proj, name, duration)
+    return Scene(proj, name, duration, info=info)
+
+
+# --- 名札（tag）・文脈 --------------------------------------------------------
+#
+# 名札の ID = 文脈（with scene(...) と with tag(...) の入れ子の名前を / でつなぐ）＋葉。
+# 明示の葉（obj.tag(名前)）は同じ文脈で一意で、アンカー「ID.start」「ID.end」を兼ねる。
+# 名札の無い Object の自動の葉（種類#n）は nametags.rows が作る（手掛かりで、正ではない）。
+# 名札・info・site・文脈はどの鍵にも入れない（同一出力なら同一鍵）。
+
+def _require_tag_name(fn, name, *, what="名札の名前"):
+    """名札の名前（obj.tag の葉・with tag の段・場面の名前）の検証。値をそのまま返す。
+
+    空でない str で、'/'（文脈の区切り）と ':'（部品の区切り。部品の ID は「名札の ID:部品名」）を
+    含まない。型違いは TypeError、空・空白だけ・'/' や ':' を含むものは ValueError。
+    場面の名前も名札の ID の段になるので同じ規則で検証する（what で文言の主語だけ変える）。
+    """
+    if not isinstance(name, str):
+        raise TypeError(f"{fn}: {what}は文字列で指定してください: {name!r}")
+    if not name.strip():
+        raise ValueError(f"{fn}: {what}は空でない文字列にしてください: {name!r}")
+    bad = [c for c in "/:" if c in name]
+    if bad:
+        raise ValueError(
+            f"{fn}: {what}に {' と '.join(repr(c) for c in bad)} は使えません: {name!r}"
+            f"（'/' は文脈の区切り（場面/名前）、':' は部品の区切り（名札の ID:部品名）です）")
+    return name
+
+
+def _require_info(fn, info, *, flat=False):
+    """名札・場面・部品の info（JSON にできる値の dict）を検証し、JSON に通した写しを返す。
+
+    値は JSON にできるもの（文字列・数・真偽・None・list・dict）だけ。tuple は list に、
+    dict のキーは文字列になる（JSON の決まり）。写しなので、渡した dict を後で書き換えても
+    控えは変わらない。dict でないもの・JSON にできない値（関数・set・Object など）は
+    TypeError、NaN / ±Infinity（と循環する入れ子）は ValueError。
+    flat=True は **info で受けた info（obj.tag・with tag・obj.part）で、キー 'info' は ValueError
+    （info={…} と書くと、行の info の中に 'info' が入れ子になって読む側に届かない。
+    scene の info= とは書き方が違う）。
+    """
+    if not isinstance(info, dict):
+        raise TypeError(f"{fn}: info は dict で指定してください: {info!r}")
+    if flat and "info" in info:
+        raise ValueError(
+            f"{fn}: info={{…}} とは書けません（info のキー 'info' は使えません）。info は"
+            f" {fn}(…, src='台本.md:3') のようにキーワード引数で平らに渡します"
+            f"（info={{…}} と書くと info の中に 'info' が入れ子になります。scene(…, info={{…}}) とは"
+            f"書き方が違います）")
+    try:
+        text = _json.dumps(info, ensure_ascii=False, allow_nan=False)
+    except TypeError as e:
+        raise TypeError(
+            f"{fn}: info の値は JSON にできるもの（文字列・数・真偽・None・list・dict）"
+            f"だけです: {e}") from None
+    except ValueError as e:
+        raise ValueError(
+            f"{fn}: info に NaN / Infinity（や循環する入れ子）は使えません: {e}") from None
+    return _json.loads(text)
+
+
+class _TagScope:
+    """with tag(名前, **info): の文脈（中で作った Object の名札の ID に「名前/」の段を足す）"""
+    __slots__ = ("name", "info")
+
+    def __init__(self, name, info):
+        self.name = name
+        self.info = info
+
+    def __enter__(self):
+        push_scope(self)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        # 文脈は例外のときも戻す（Scene.__exit__ と同じ）
+        pop_scope(self)
+        return False
+
+    def __repr__(self):
+        return f"tag({self.name!r})"
+
+
+def tag(name, **info):
+    """名札の文脈を返す（with tag("名前", **info): の中で作った Object の ID は「名前/葉」）。
+
+    with scene(...) と同じ文脈のスタックに積み、入れ子の名前を / でつなぐ
+    （with scene("s", 5): with tag("図"): の中の obj.tag("棒") は "s/図/棒"）。
+    info（JSON にできる値。tag("図", block="A") のようにキーを平らに渡す。info={…} は ValueError）は
+    中の Object の名札の info へ継ぐ（外の文脈から継ぎ、内側が勝つ）。
+    名前は空でない文字列で、'/' と ':' を含まない。文脈の名札はアンカーを張らない
+    （アンカー「ID.start」「ID.end」を兼ねるのは Object に付けた obj.tag(名前) の ID）。
+    名札・info はどの鍵にも入らない（付けても出力・render_key は変わらない）。
+    """
+    _require_tag_name("tag", name)
+    return _TagScope(name, _require_info("tag", info, flat=True))
+
+
+def _scope_path(scope):
+    """文脈の列（Scene・with tag の段）の名前を / でつないだ文字列（文脈が無ければ ""）"""
+    return "/".join(str(entry.name) for entry in scope)
+
+
+def _scope_info(scope):
+    """文脈の列の info を外側から順に重ねた dict（内側が勝つ）"""
+    merged = {}
+    for entry in scope:
+        merged.update(getattr(entry, "info", None) or {})
+    return merged
+
+
+def _scope_scene(scope):
+    """文脈の列の一番内側の Scene（無ければ None）"""
+    for entry in reversed(scope):
+        if isinstance(entry, Scene):
+            return entry
+    return None
+
+
+def _scene_id(scope):
+    """一番内側の場面の ID（文脈の列のその場面までの段を / でつないだもの。無ければ None）"""
+    for i in range(len(scope) - 1, -1, -1):
+        if isinstance(scope[i], Scene):
+            return _scope_path(scope[:i + 1])
+    return None
+
+
+def _tag_id(scope, leaf):
+    """文脈の列と葉から名札の ID を作る（文脈が無ければ葉そのもの）"""
+    ctx = _scope_path(scope)
+    return f"{ctx}/{leaf}" if ctx else leaf
+
+
+def _site_label(fn, line, layer_file):
+    """作った行の表示「パス:行」（レイヤーのフォルダからの相対。外なら basename）。
+
+    絶対パスは出さない（時刻表・レビュー・レイヤーキャッシュのメタへそのまま書く）。
+    "<string>" のような実体の無い名前はそのまま。区切りは '/'。fn が無ければ None。
+    """
+    if not fn:
+        return None
+    name = str(fn)
+    if not name.startswith("<"):
+        rel = None
+        if layer_file:
+            try:
+                rel = os.path.relpath(os.path.abspath(name),
+                                      os.path.dirname(os.path.abspath(layer_file)))
+            except ValueError:   # 別のドライブ（Windows）
+                rel = None
+        outside = (rel is None or os.path.isabs(rel) or rel == os.pardir
+                   or rel.startswith(os.pardir + os.sep)
+                   or rel.startswith(os.pardir + "/"))
+        name = os.path.basename(name) if outside else rel
+    name = name.replace("\\", "/")
+    return f"{name}:{line}" if line else name
+
+
+def _user_site():
+    """利用者のコードの、いま Object を作っている行（_site_label の形。無ければ None）"""
+    fn, line = _user_call_site()
+    proj = current_project()
+    layer = getattr(proj, "_current_layer_file", None) if proj is not None else None
+    return _site_label(fn, line, layer)
+
+
+def _register_tag_owner(proj, tid, owner, leaf):
+    """名札の ID を Project に登録する（同じ文脈の葉の重複を ValueError で止め、アンカーを張る）。
+
+    重複の見方はアンカー（_register_anchor_owner）と同じ2段: 同じレイヤーの1回の実行の中は
+    proj._layer_tag_sites（_exec_layer が実行ごとに空にする。Plan / Render の再実行は別の実行）、
+    別のレイヤーは proj._tag_defined_in（名札の ID → レイヤーファイル）。どちらも ValueError。
+    通れば、アンカー「ID.start」「ID.end」を同じ重複管理（_register_anchor_owner）に載せる
+    （time(name=)・anchor() の名前と重なれば、そちらの検査が止める）。
+    """
+    current_file = proj._current_layer_file or "(unknown)"
+    fn, line = _user_call_site()
+    sites = getattr(proj, "_layer_tag_sites", None)
+    if sites is None:
+        sites = proj._layer_tag_sites = {}
+    defined_in = getattr(proj, "_tag_defined_in", None)
+    if defined_in is None:
+        defined_in = proj._tag_defined_in = {}
+    ctx = tid.rsplit("/", 1)[0] if "/" in tid else ""
+    where_ctx = f"文脈 '{ctx}'" if ctx else "文脈の外（場面・with tag の外）"
+    prev = sites.get(tid)
+    if prev is not None and prev[0] is not owner:
+        _, prev_fn, prev_line = prev
+        where = f"{prev_line}行目" if prev_line else "行番号不明"
+        if prev_fn and fn and os.path.normcase(prev_fn) != os.path.normcase(fn):
+            where = f"{os.path.basename(prev_fn)} の {where}"
+        now = f"{line}行目の " if line else ""
+        raise ValueError(
+            f"名札 '{tid}' は{where_ctx}で既に使われています（{where}）。"
+            f"{now}tag('{leaf}') で同じ名札を付けようとしました。\n"
+            f"名札の名前（葉）は同じ文脈の中で一意にしてください"
+            f"（名札はアンカー '{tid}.start' / '{tid}.end' を兼ねるので、2つあると時刻が1つに決まりません）。")
+    other = defined_in.get(tid)
+    if other is not None and other != current_file:
+        raise ValueError(
+            f"名札 '{tid}' は既に '{os.path.basename(str(other))}' で使われています"
+            f"（'{os.path.basename(str(current_file))}' で同じ名札は付けられません）。"
+            f"名札の名前（葉）は同じ文脈の中で一意にしてください。別のレイヤーでは"
+            f"別の名前にするか、with scene(...) / with tag(...) で文脈を分けてください。")
+    desc = f"tag('{leaf}')"
+    _register_anchor_owner(proj, f"{tid}.start", owner=owner, desc=desc, shown=tid)
+    _register_anchor_owner(proj, f"{tid}.end", owner=owner, desc=desc, shown=tid)
+    sites[tid] = (owner, fn, line)
+    defined_in[tid] = current_file
+    # このパスの名札の持ち主（タイムラインに無い Object のアンカーは _resolve_anchors が
+    # _offline_tag_owners から張る。パスの頭で空にする）
+    owners = getattr(proj, "_tag_owners", None)
+    if owners is None:
+        owners = proj._tag_owners = {}
+    owners[tid] = owner
+
+
+def _offline_tag_owners(project):
+    """名札の Object のうち、タイムラインに無く、連結の中の位置で時刻が決まるもの（(ID, Object) の列）。
+
+    audio_sequence に消費された音声（_sequence_slot）だけが対象。Project._resolve_anchors が
+    その「ID.start」「ID.end」を Cue と同じ解き方（連結の開始 + 連結の中の位置。end は尺が決まって
+    いるときだけ）で張り、循環の検出（_anchor_definers）も同じ持ち主をたどる。transition・
+    morph_to などに消費された Object の名札は時刻が決まらない（参照すると _anchor_time が原因を言う）。
+    """
+    owners = getattr(project, "_tag_owners", None) or {}
+    on_timeline = {id(o) for o in project.objects}
+    out = []
+    for tid, owner in owners.items():
+        if id(owner) in on_timeline:
+            continue
+        # 連結（入れ子の連結も）をたどった先がタイムラインに置かれているものだけ（置かれていない
+        # 連結の開始は決まらない。_owner_start の partial は今の start_time を返してしまう）
+        node, seen = owner, set()
+        while getattr(node, "_sequence_slot", None) is not None and id(node) not in seen:
+            seen.add(id(node))
+            node = node._sequence_slot[0]
+        if node is not owner and id(node) in on_timeline:
+            out.append((tid, owner))
+    return out
+
+
+def _tag_anchor_reason(project, name):
+    """名札のアンカー（ID.start / ID.end）の時刻が決まらない原因の文（名札のアンカーでなければ None）"""
+    base, dot, edge = name.rpartition(".")
+    if not dot or edge not in ("start", "end"):
+        return None
+    owner = (getattr(project, "_tag_owners", None) or {}).get(base)
+    if owner is None:
+        return None
+    if (not any(o is owner for o in project.objects)
+            and not any(o is owner for _tid, o in _offline_tag_owners(project))):
+        return (f"名札 '{base}' の Object がタイムラインに置かれていません（transition・"
+                f"video_sequence・morph_to などに消費された Object の時刻は決まりません）。"
+                f"タイムラインに置いた Object（合成・連結の結果の Object）に名札を付けてください")
+    if edge == "end" and getattr(owner, "duration", None) is None:
+        return (f"名札 '{base}' の Object の尺が確定していません。"
+                f"time(秒)・スライス・until() で尺を決めてください")
+    return None
+
+
+def _apply_tag(obj, name, info):
+    """obj.tag(名前, **info) の本体（検証・重複の検査・アンカーの登録・info の上書き）。
+
+    ID は Object を作ったときの文脈（obj._scope）＋名前。同じ名前で付け直すのは info を
+    足すだけ。別の名前への付け替えは ValueError（アンカーの登録が古い名前に残らないように）。
+    現在の Project が無ければ、検査と登録はせず ID と info だけを置く。
+    """
+    _require_tag_name("tag", name)
+    info = _require_info("tag", info, flat=True)
+    tid = _tag_id(getattr(obj, "_scope", ()) or (), name)
+    old = getattr(obj, "_tag", None)
+    if old is not None and old != tid:
+        raise ValueError(
+            f"tag: この Object には既に名札 '{old}' が付いています（'{tid}' への付け替えは"
+            f"できません）。1つの Object に付ける名札は1つです")
+    proj = current_project()
+    if proj is not None and old is None:
+        _register_tag_owner(proj, tid, obj, name)
+    obj._tag = tid
+    obj._info.update(info)

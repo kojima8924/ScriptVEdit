@@ -36,9 +36,9 @@ p.render("out.mp4", incremental=True)
 
 **名札と part（M2）**
 - ID = 文脈（scene と `with tag(名前, **info):` の入れ子を `/` でつなぐ）＋葉。`obj.tag(名前, **info)` の葉は同じ文脈で一意（重複は ValueError）で、アンカー `ID.start`・`ID.end` になる。葉は `/`・`:` を含まない空でない str。
-- 名札の無い Object の葉は自動の `種類#n`（種類は図なら framekit の kind、ほかは media_type。n は同じ文脈・種類で作った順）。**手掛かりで、正ではない**。行の `auto` と内容の署名 `sig` で、明示の ID → 文脈＋種類＋sig → 時刻 の順に照合する。
-- site（利用者のコードの行。レイヤーのフォルダからの相対、外なら basename）は自動。info は JSON にできる値で、外の文脈から継ぎ、内側が勝つ。
-- `obj.part(…)` の署名は T4。同じ Object を返し、表 `obj._parts` に控える。rect の None は全面／時刻だけ、at・until（見えている秒）の省略は全区間。字の引数の意味は点検の領域が決める。ValueError: name が空・`:` を含む・同じ Object で重複、rect の右下が左上以下、at < 0、until ≤ at、text が str でない。`fk.build(parts=)` もこの段が入れ、`obj.part()` へ渡すだけ。
+- 名札の無い Object の葉は自動の `種類#n`（種類は図なら framekit の kind、ほかは media_type。n は同じ文脈・種類で作った順）。**手掛かりで、正ではない**。行の `auto` と内容の署名 `sig` で、明示の ID → 文脈＋種類＋sig → 時刻 の順に照合する。M2 で決めた細部: n は 1 から数え、明示の名札の Object も番号を1つ使う（名乗らないだけ。名札を付け足してもほかの自動の ID は動かない）。レイヤーをまたいで同じ文脈なら続けて数える。自動の ID が明示の名札と同じになるときだけ、その文脈・種類の数より後ろの番号を使う。控えの無い古いメタのレイヤーは数に入らない（後ろの自動の ID がずれる）。種類は作ったときの media_type を `obj._kind` に控える（チェックポイント・web の差し替えで変えない。図は build が kind に置く）。1つの Object に名札は1つ（別の名前への付け替えは ValueError、同じ名前は info を足すだけ）。`with tag` の文脈はアンカーを張らない。場面の名前は検証しない（M3）。audio_sequence に消費された音声の名札のアンカーは連結の中の位置（Cue の `y.start` / `y.end` と同じ）。ほかに消費された Object の名札は時刻が決まらず、参照すると原因を言う RuntimeError。
+- site（利用者のコードの行。レイヤーのフォルダからの相対、外なら basename）は自動。info は JSON にできる値で、外の文脈から継ぎ、内側が勝つ。`tag` / `with tag` / `part` の info はキーを平らに渡す（キー `info` は ValueError。`info={…}` と書くと入れ子になって読む側に届かない）。
+- `obj.part(…)` の署名は T4。同じ Object を返し、表 `obj._parts` に控える。rect の None は全面／時刻だけ、at・until（見えている秒）の省略は全区間。字の引数の意味は点検の領域が決める。ValueError: name が空・`:` を含む・同じ Object で重複、rect の右下が左上以下、at < 0、until ≤ at、text が str でない（型違い（数でない座標・秒・size、bool でない spoken・skim）は TypeError）。`fk.build(parts=)` もこの段が入れ、`obj.part()` へ渡すだけ。
 - 時刻表の列（T5。ここが決める分）: objects の行 = `id`・`auto`・`sig`・`scene`・`site`・`info`・`kind`・`z`（0 が一番下）・`f0` / `f1`（映る最初と最後のコマ。enable と同じ丸め）・`parts`（`{id, name, f0, f1, rect, text, size, spoken, skim, info}`）。最上位 = `scenes`（`{id, f0, f1, info}`。world・zoom・moves は場面の領域）・`cues`（`{ref, word, nth, f, precision}`）・`markers`（`{f, label}`）・`segments`（`{f0, f1, id}`。id は区間の鍵。M4 までは空）。
 
 **incremental（M4）**
@@ -56,11 +56,11 @@ p.render("out.mp4", incremental=True)
   - offset の既定は int の 0。`@`・`anchor(名前, at=)` の秒の型は `_placement_value`（数値とずらしのある Cue は float、名前とずらしの無い Cue は値そのまま）、until は Cue にも offset（既定 0.0）を足す。同じ時刻を名前・Cue で書いて同じコマンドにするため（同一出力なら同一鍵）。
   - `_abs_seconds(project, v, *, what="時刻", partial=False)`: 数値はそのまま、名前は `project._anchors`、Cue は持ち主の端＋offset。`_resolve_anchors` は `partial=True`（未確定は None。前の値を据え置く）、収束後の読み手（marker・カメラ・mute）は `partial=False`。受け口の検証は `_require_when(fn, name, v)`（数値は 0 以上の有限、名前は空でない str）。
   - `Scene` は duration 省略・`start` / `end` / `at`・`info=`（M2）。`__enter__` が `proj._scenes` に登録する（T27）。`__exit__` は例外でも文脈を戻す。`_AnchorMarker` に `at`。`_ScenePad` は目標が None なら格子へ詰める。
-- `objects.py`: 属性 `_tag`・`_scope`（文脈の列）・`_scene`（一番内側の Scene か None。T27）・`_info`・`_site`・`_parts`・`_serial`（M2。`_init_fields` に足し、`__init__` が文脈のスタックから置く。`_serial` は Project へ登録するときの連番。`_bare` の一時 Object には振らない）。`_fixed_start` は Cue も持ち、`_until_anchor`・`_until_offset` は1つの `_until` にする。
+- `objects.py`: 属性 `_tag`・`_scope`（文脈の列）・`_scene`（一番内側の Scene か None。T27）・`_info`・`_site`・`_parts`・`_serial`（M2。`_init_fields` に足し、`__init__` が文脈のスタックから置く。`_serial` は Project へ登録するときの連番。`_bare` の一時 Object には振らない）。M2 で `_kind`（自動の葉の種類。作ったときの media_type、図は kind）も足した（チェックポイント・web の差し替えの後も自動の葉を変えないため）。`_fixed_start` は Cue も持ち、`_until_anchor`・`_until_offset` は1つの `_until` にする。
 - `audio.py`: `Narration` に枠 `_tts`（文・明示の backend・引数）。`audio_sequence` は消費した音声に、字幕と同じ値（連結の Object と頭からの秒）を Cue 専用の控え `_sequence_slot` に置く（`_abs_seconds` と循環の検出だけがたどる）。配置の控え `_timeline_owner` には置かない（消費した音声を `time()`・`@` でタイムラインへ戻したとき、戻した位置に置くため。戻したら `_ensure_registered` が外す）。
 - `project.py`: `_resolve_anchors` の `@`・until・`_AnchorMarker` と `chapters._resolve_marker_time` を `_abs_seconds` に通す。`_detect_start_after_cycles` に「`@ Cue` の持ち主」の辺。`_layer_structure_signature` は `_until` を `_sig()` で比べる。
-- 新 `nametags.py`（M2。project を第1引数の自由関数。SCC の外）: `rows(project)` が名札の行を返す。sig = `_sig_key([種類, 素材の _src_signature（text 系は合成 source）, op の _op_fingerprint_str])`。焼く前の値（`_audio_source`・`_pre_checkpoint_ops`）を使う。時刻表・viz・レイヤーキャッシュはこれを呼ぶ。
-- `layercache.py`: メタに名札の行（開始秒と尺つき）と語の Cue を控え、再生時はそこから行を出す。外部アンカーの控えは Cue の名前も拾う。
+- 新 `nametags.py`（M2。project を第1引数の自由関数。SCC の外）: `rows(project)` が名札の行を返す。sig = `_sig_key([種類, 素材の _src_signature（text 系は合成 source）, op の _op_fingerprint_str])`。焼く前の値（`_audio_source`・`_pre_checkpoint_ops`。web は `_web_source`）を使う。op の params の中の Object（duck_under の相手）・入れ子の Expr・アドレス入りの repr の値だけは「種類:素材の署名」・`to_ffmpeg('u')` に替えて渡す（`_op_sig`。鍵の関数は変えない。組むたび・置き場所で sig を変えない）。時刻表・viz・レイヤーキャッシュはこれを呼ぶ。M2 の行は `{id, auto, sig, scene, site, info, kind, start, duration, parts}`（作った順。duration はレンダが使う尺＝`_resolve_obj_duration`。時刻表の f0・f1・z は W が足す）。行と Object の組は `object_rows(project)`（`(Object か None, 再生の Object か None, 行)`）、語の記録は `cues(project)`（`{ref, word, nth, precision, text, t}`。ref は持ち主の行の ID。audit の cue-approx も読む）。viz（`p.inspect()`）につなぐのは review の W（時刻表と同じ段。M2 ではつながない）。
+- `layercache.py`: メタに名札の行（開始秒と尺つき）と語の Cue を控え、再生時はそこから行を出す。外部アンカーの控えは Cue の名前も拾う。M2 の控え: `nametags`（生の行。自動の葉は数えず `ctx`・`kind` を持ち、再生のときに数え直す）と `cues`（語・nth・精度・文・解いた秒・持ち主のそのレイヤーの行の添字）。再生では両方を再生の Object ごとに持つ（`Project._layer_cache_rows` / `_layer_cache_cues`）。1つでも壊れた控えはそのレイヤーの分を全部出さない。鮮度には使わない（控えの無い古いメタは行・語を出さないだけ）。
 - 新 `increment.py`（M4。同じく自由関数。import は increment → segments・parallel の一方向）:
   - `_plan(project)`: 区切り・原点・映る Object（`_t_enable_from`・`_t_ceil`）・切り詰め・全区間の鍵を、計画だけで決める。
   - `_segment_cmd`: start_time を一時的に原点ぶんずらし、T8 の `_build_overlay_chain` を並列チャンクと同じ形で呼び、finally で戻す。
@@ -89,7 +89,7 @@ p.render("out.mp4", incremental=True)
 ## 8. 段階
 順は M1 → M2 → M3（P1。T17 の訂正）→ M4（P4）。
 - **M1 Cue（中）**: refactor M1 の後。カメラ M2・annotate の語への着地・mute の前提。到達点は「印が語に着き、文を直すと付いて動く」短い実レンダ。
-- **M2 名札と part（小〜中）**: `fk.build(parts=)` もここ（T21）。点検 M2・時刻表・レビューの前提。
+- **M2 名札と part（小〜中）**: `fk.build(parts=)` もここ（T21）。点検 M2・時刻表・レビューの前提。viz（`p.inspect()`）への名札の表示は M2 では行わず、review の W が時刻表と一緒に `nametags.object_rows` からつなぐ。
 - **M3 名前の整理（小）**: audio M0・M1 の前。
 - **M4 incremental（大）**: カメラ M1（T8）・時刻表（W）・refactor M0（並列レンダの控え）の後。
 
