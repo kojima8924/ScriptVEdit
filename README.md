@@ -160,8 +160,12 @@ p.audit()                             # 品質チェック（文字が小さい�
 `ref`（名札の ID）・`part`（部品名）・`data` が付き、`⚠ [code] 00:01.5–00:02.0 文` の形で表示される。
 読み上げない字（6 字以上）が 1 秒未満しか見えないと `text-too-brief`（info）。字幕（`subtitles`・
 `karaoke`・`narrate` の字幕）と `obj.part(text=…, spoken=True)` は読み上げる字、`part(skim=True)` は
-流し読みでよい字として外す。code ごとの重さと規則の数は
-`p.configure(audit={"levels": {"text-too-brief": "off"}, "min_show": 1.5})` で変える
+流し読みでよい字として外す。読み上げない字が 20 字以上で 8 字/秒を超えて見える（単独の字と、
+見え始めが 0.5 秒以内に揃う字の組）と `unread-too-fast`。warning になるのは `part(spoken=False)` の字か、
+読み上げる字のある Project だけで、ほかと `part(skim=True)` の字は info。`part(size=)` の字にも
+`text-too-small` が効く（字の申告を持つ `text_image`・図では、申告の一番小さい字より小さい部品だけ。同じ字を二重に知らせない）。code ごとの重さと規則の数は
+`p.configure(audit={"levels": {"text-too-brief": "off"}, "min_show": 1.5, "unread_cps": 8,
+"unread_min_chars": 20})` で変える
 （levels は全 code に効き、strict と render の要約にも効く。`audit=None` で既定へ戻す）。
 
 ```

@@ -7471,8 +7471,9 @@ ALL_TESTS += [
 
 def check_audit_configure_unknown_key():
     """configure(audit=) の不明なキー → ValueError（使えるキーを示す）"""
-    return _expect_raise(lambda: Project().configure(audit={"unread_cps": 8}), ValueError,
-                         ("audit", "unread_cps", "levels", "min_show"))
+    return _expect_raise(lambda: Project().configure(audit={"text_gaps": 12}), ValueError,
+                         ("audit", "text_gaps", "levels", "min_show", "unread_cps",
+                          "unread_min_chars"))
 
 
 def check_audit_configure_unknown_code():
@@ -7500,6 +7501,18 @@ def check_audit_configure_bad_min_show():
     return True, "0・負・NaN・Infinity・bool・文字列を拒否"
 
 
+def check_audit_configure_bad_unread():
+    """unread_cps・unread_min_chars（audit M2）が正の有限数でない → ValueError"""
+    for key in ("unread_cps", "unread_min_chars"):
+        for bad in (0, -8, float("nan"), float("inf"), False, "8"):
+            ok, msg = _expect_raise(
+                lambda: Project().configure(audit={key: bad}), ValueError,
+                (key, "正の有限数"))
+            if not ok:
+                return False, f"{key}={bad!r}: {msg}"
+    return True, "unread_cps・unread_min_chars の 0・負・NaN・Infinity・bool・文字列を拒否"
+
+
 def check_audit_configure_not_dict():
     """audit= が dict でも None でもない → ValueError（形の例を示す）"""
     return _expect_raise(lambda: Project().configure(audit=["off"]), ValueError,
@@ -7511,6 +7524,7 @@ ALL_TESTS += [
     ("audit 設定の不明な code", check_audit_configure_unknown_code),
     ("audit 設定の不正な重さ", check_audit_configure_bad_level),
     ("audit 設定の不正な min_show", check_audit_configure_bad_min_show),
+    ("audit 設定の不正な unread_cps・unread_min_chars", check_audit_configure_bad_unread),
     ("audit 設定が dict でない", check_audit_configure_not_dict),
 ]
 

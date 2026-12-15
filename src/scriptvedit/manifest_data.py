@@ -964,7 +964,9 @@ _MANIFEST_PARAM_META = {
     ("Project.configure", "audit"): {
         "type": "dict", "default": None,
         "desc": "p.audit() の設定。キーは levels（{code: 'warning' | 'info' | 'off'}。全 code に効く）と"
-                "min_show（読み上げない字が見えているべき秒。既定 1.0）。呼ぶたびにキーごと"
+                "min_show（読み上げない字が見えているべき秒。既定 1.0）・unread_cps（読み上げない字の"
+                "速さの上限 字/秒。既定 8）・unread_min_chars（unread-too-fast を見る字数の下限。既定 20）。"
+                "どれも正の有限数。呼ぶたびにキーごと"
                 "（levels は code ごと）に足し込み、None で既定へ戻す。出力・鍵には効かない"},
     ("Project.render", "video_segments"): {
         "type": "list", "default": None,
@@ -1665,12 +1667,19 @@ _MANIFEST_NOTES = {
         "outside-duration（warning）・font-missing-glyph（warning）・audio-overlap-no-duck（warning）・"
         "bgm-loop（info）・bgm-too-short（warning）・no-normalize-audio（info）・"
         "web-content-uninspected（info）・morph-sdf-crossfade（warning）・cue-approx（info）・"
-        "text-too-brief（info）",
+        "text-too-brief（info）・unread-too-fast（warning / info）",
+        "text-too-small は obj.part(size=) の字にも効く（Object の resize / scale の縦の倍率を掛けた"
+        "画面上の大きさ。装飾の規則は当てない。字の申告を持つ text_image・図では、申告の一番小さい字以上の"
+        "part は出さない＝同じ字を二重に知らせない）",
         "text-too-brief: 読み上げない字（6 字以上。区切り・句読点・制御文字を除き、ASCII の英数字は"
         "0.5 字）が min_show 秒（既定 1.0）未満しか見えない。字の項目は text()・subtitles() の"
         ".srt / .vtt の行・karaoke() の行・text_image()・obj.part(text=)。読み上げる字（narrate の字幕・"
         "subtitles・karaoke・part(spoken=True)）と part(skim=True) は外す。spoken=None の字は、"
         "重なって見える読み上げる字との一致度が 0.5 以上なら読み上げる字とみなす",
+        "unread-too-fast: 読み上げない字（6 字以上の項目）が unread_min_chars 字（既定 20）以上で"
+        " unread_cps 字/秒（既定 8）を超える（ちょうどは出ない）。単独の字と、見え始めの差が 0.5 秒"
+        "以内の字の組（skim を除き、消えるのが早い順に足した字数 ÷ その字の見えている秒）を見る。"
+        "warning は part(spoken=False) の字か、読み上げる字のある Project だけ（ほかと skim の字は info）",
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
         "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"

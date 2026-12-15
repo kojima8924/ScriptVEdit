@@ -38,11 +38,18 @@
                                    tts_marks の精度 approx）
   text-too-brief (info)          … 読み上げない字（skim を除く。6 字以上）の見えている秒が
                                    min_show（既定 1.0 秒）未満（_text_items の字の項目で見る）
+  unread-too-fast (warning/info) … 読み上げない字が unread_min_chars（既定 20）字以上で
+                                   unread_cps（既定 8）字/秒を超える（単独の字と、見え始めが
+                                   0.5 秒以内に揃う字の組）。warning は spoken=False の字か
+                                   読み上げる字のある Project だけ。skim の字はいつも info
+  ※ text-too-small は obj.part(size=) の字にも効く（Object の resize / scale の縦の倍率を掛けた
+    画面上の大きさ。装飾の規則は当てない）
 
 指摘の形: {severity, code, message} に、あるものだけ start・end（タイムラインの秒）・
 ref（名札の ID。nametags.object_ids）・part（部品名）・data（字数・秒・基準など）。
 code と既定の重さの表は _CODES。configure(audit={"levels": {code: 'warning'|'info'|'off'},
-"min_show": 秒}) で重さと数を変える（levels は全 code に効く。_merge_rules が検証する）。
+"min_show": 秒, "unread_cps": 字/秒, "unread_min_chars": 字}) で重さと数を変える（levels は
+全 code に効く。_merge_rules が検証する）。
 
 severity の使い分け: warning=過去に人間レビューで実際に差し戻された類、
 info=判断が分かれる・意図的な場合もある注意喚起。
@@ -524,6 +531,49 @@ def _audit_text_images(project, objects, findings):
                 f"{_obj_label(obj)}: フォントに '{shown}' のグリフが無く、"
                 f"豆腐（□）で描画されています"
                 f"（その字を持つフォントを font= か区間の書式で指定してください）", obj=obj))
+
+
+def _audit_part_sizes(project, objects, findings):
+    """obj.part(size=) の字の大きさ（text-too-small）。size は Object の元の画素の字の高さで、
+    text_image と同じく resize / scale の縦の倍率を掛けた画面上の大きさで見る。
+
+    装飾の規則（text-no-decoration）は当てない（part は縁取りを申告しない）。
+    映像を消した Object と web の Object の part は見ない（_text_items と同じ）。
+    字の申告（_text_image。text_image と fk.text_meta の図）を持つ Object では、part の size が
+    申告の一番小さい字（size_min）以上なら出さない（_audit_text_images がその字を見ているので、
+    annotate の札のように同じ字を2回知らせない）。size_min より小さい part だけ部品の指摘になる。"""
+    ratio = (project.height or 1080) / 1080.0
+    min_px = _TEXT_MIN_PX_1080 * ratio
+    body_px = _TEXT_BODY_PX_1080 * ratio
+    for obj in objects:
+        parts = [p for p in (getattr(obj, "_parts", None) or ()) if p.get("size") is not None]
+        if (not parts or getattr(obj, "_video_deleted", False)
+                or getattr(obj, "_web_source", None)):
+            continue
+        image = getattr(obj, "_text_image", None)
+        if image is not None:
+            floor = float(image.get("size_min", image.get("size", 0)))
+            parts = [p for p in parts if float(p["size"]) < floor - 1e-9]
+            if not parts:
+                continue
+        _sx, sy = _text_image_scale(obj)
+        scaled = abs(sy - 1.0) > 1e-9
+        for p in parts:
+            size = float(p["size"]) * sy
+            where = f"{_obj_label(obj)} の部品 '{p['name']}'"
+            note = f"（part の size={float(p['size']):g}px × 倍率 {sy:g}）" if scaled else ""
+            if size < min_px - 1e-9:
+                findings.append(_finding(
+                    "warning", "text-too-small",
+                    f"{where}: 画面上の文字サイズ {size:.0f}px は小さすぎます{note}"
+                    f"（{project.height}p では {min_px:.0f}px 以上を推奨。"
+                    f"入らないときは文章を分割してください）", obj=obj, part=p["name"]))
+            elif size < body_px - 1e-9:
+                findings.append(_finding(
+                    "info", "text-too-small",
+                    f"{where}: 画面上の文字サイズ {size:.0f}px は本文には小さめです{note}"
+                    f"（{project.height}p の本文目安は {body_px:.0f}px 以上）",
+                    obj=obj, part=p["name"]))
 
 
 # --- 表示区間 ---------------------------------------------------------------
@@ -1204,20 +1254,33 @@ def _short_text(text, n=20):
     return text[:n] + ("…" if len(text) > n else "")
 
 
-def _audit_brief(project, objects, findings, rules):
+def _merged_text(project, objects):
+    """字の項目をまとめたもの（_merge_items）と、読み上げる字があるか。規則どうしで共用する"""
+    items, has_spoken = _text_items(project, objects)
+    return (_merge_items(items, project.fps) if items else []), has_spoken
+
+
+def _visible(m, total):
+    """まとめた項目の見えている区間（動画の総尺の中だけ）"""
+    return [sp for sp in (_clip(sp, (0.0, total)) for sp in m["spans"]) if sp]
+
+
+def _where(m):
+    return _obj_label(m["obj"]) + (f" の部品 '{m['part']}'" if m["part"] else "")
+
+
+def _audit_brief(project, merged, findings, rules):
     """text-too-brief: 読み上げない字（skim を除く。6 字以上）の見えている秒が min_show 未満。
 
     見えている秒は区間の和（2コマ以下の切れ目はつなぐ）を動画の総尺の中で数える。"""
-    items, _has_spoken = _text_items(project, objects)
-    if not items:
+    if not merged:
         return
-    merged = _merge_items(items, project.fps)
     total = _project_total_duration(project) or float("inf")
     min_show = float(rules["min_show"])
     for m in merged:
         if m["skim"] or m["spoken"] or m["chars"] < _TIMED_MIN_CHARS:
             continue
-        spans = [sp for sp in (_clip(sp, (0.0, total)) for sp in m["spans"]) if sp]
+        spans = _visible(m, total)
         if not spans:
             continue    # 一度も映らない（outside-duration が知らせる）
         seconds = sum(e - s for s, e in spans)
@@ -1225,15 +1288,117 @@ def _audit_brief(project, objects, findings, rules):
             continue
         if _infer_spoken(m, merged):
             continue
-        where = _obj_label(m["obj"]) + (f" の部品 '{m['part']}'" if m["part"] else "")
         findings.append(_finding(
             "info", "text-too-brief",
-            f"{where}: '{_short_text(m['text'])}'（{m['chars']:g} 字）は {_floor_cs(seconds):.2f} 秒しか"
+            f"{_where(m)}: '{_short_text(m['text'])}'（{m['chars']:g} 字）は {_floor_cs(seconds):.2f} 秒しか"
             f"見えません（読み上げない字は {min_show:g} 秒以上を目安に。"
             f"流し読みでよい字・読み上げる字は part(skim=True / spoken=True) で申告するか、"
             f"configure(audit={{'levels': …}}) で下げる）",
             obj=m["obj"], start=spans[0][0], end=spans[-1][1], part=m["part"],
             data={"chars": m["chars"], "seconds": round(seconds, 6), "min_show": min_show}))
+
+
+# 同時に出る字: 見え始めの差がこの秒以内の項目を組にする
+_UNREAD_TOGETHER_SEC = 0.5
+# 字/秒の比べの許し（ちょうどの値を浮動小数の端で超えたことにしない）
+_UNREAD_EPS = 1e-6
+
+
+def _unread_level(members, has_spoken):
+    """unread-too-fast の重さ。skim を含めば info、spoken=False の字か読み上げる字のある
+    Project なら warning、ほかは info（字幕を text() で出し声を別に置いた動画を止めない）"""
+    if any(m["skim"] for m in members):
+        return "info"
+    if has_spoken or any(m["spoken"] is False for m in members):
+        return "warning"
+    return "info"
+
+
+def _too_fast(chars, seconds, rules):
+    return (chars >= float(rules["unread_min_chars"]) - 1e-9
+            and chars - float(rules["unread_cps"]) * seconds > _UNREAD_EPS)
+
+
+def _audit_unread(project, merged, has_spoken, findings, rules):
+    """unread-too-fast: 読み上げない字が unread_min_chars 字以上で unread_cps 字/秒を超える。
+
+    - 単独: まとめた項目（6 字以上。読み上げる字と推定で読み上げる字は除く）の字数 ÷ 見えている秒
+      （区間の和。動画の総尺の中）。skim の項目も見る（重さは info）
+    - 同時: 見え始めの差 0.5 秒以内の項目（skim を除く）を、消えるのが早い順に足し、
+      「k 番目までの字数の和 ÷ k 番目の見えている秒」の最大（k ≥ 2）を見る。同じ組は1件にし、
+      単独で出た項目は組に入れない（同じ字を二重に知らせない）
+    数は rules の unread_cps・unread_min_chars。ちょうどの値は出ない。"""
+    if not merged:
+        return
+    total = _project_total_duration(project) or float("inf")
+    cps = float(rules["unread_cps"])
+    cands = []
+    for m in merged:
+        if m["spoken"] or m["chars"] < _TIMED_MIN_CHARS:
+            continue
+        spans = _visible(m, total)
+        if not spans or _infer_spoken(m, merged):
+            continue
+        cands.append((m, spans, sum(e - s for s, e in spans)))
+    reported = set()
+    for i, (m, spans, seconds) in enumerate(cands):
+        if not _too_fast(m["chars"], seconds, rules):
+            continue
+        reported.add(i)
+        rate = m["chars"] / seconds
+        findings.append(_finding(
+            _unread_level([m], has_spoken), "unread-too-fast",
+            f"{_where(m)}: '{_short_text(m['text'])}'（{m['chars']:g} 字）が "
+            f"{_floor_cs(seconds):.2f} 秒しか見えず {rate:.2f} 字/秒です"
+            f"（読み上げない字は {cps:g} 字/秒以下を目安に。見せる秒を延ばすか字を減らす。"
+            f"流し読みでよい字・読み上げる字は part(skim=True / spoken=True) で申告するか、"
+            f"configure(audit={{'levels': …}}) で下げる）",
+            obj=m["obj"], start=spans[0][0], end=spans[-1][1], part=m["part"],
+            data={"chars": m["chars"], "seconds": round(seconds, 6), "cps": round(rate, 6),
+                  "unread_cps": cps}))
+    # 同時に出る字（skim を除く）。見え始めの順に、各項目から 0.5 秒以内に出る項目を組にする
+    order = sorted((i for i, c in enumerate(cands) if not c[0]["skim"] and i not in reported),
+                   key=lambda i: (cands[i][1][0][0], i))
+    done = []
+    for a in order:
+        t0 = cands[a][1][0][0]
+        group = [i for i in order
+                 if t0 - 1e-9 <= cands[i][1][0][0] <= t0 + _UNREAD_TOGETHER_SEC + 1e-9]
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda i: (cands[i][1][-1][1], cands[i][1][0][0], i))
+        best = None
+        chars = cands[group[0]][0]["chars"]
+        for k in range(1, len(group)):
+            chars += cands[group[k]][0]["chars"]
+            seconds = cands[group[k]][2]
+            if not _too_fast(chars, seconds, rules):
+                continue
+            rate = chars / seconds
+            if best is None or rate > best[0] + 1e-12:
+                best = (rate, k, chars, seconds)
+        if best is None:
+            continue
+        rate, k, chars, seconds = best
+        members = group[:k + 1]
+        key = frozenset(members)
+        if any(key <= d for d in done):
+            continue
+        done.append(key)
+        ms = [cands[i][0] for i in members]
+        first = min(members, key=lambda i: (cands[i][1][0][0], i))
+        m = cands[first][0]
+        findings.append(_finding(
+            _unread_level(ms, has_spoken), "unread-too-fast",
+            f"{_where(m)} ほか {len(ms) - 1} 件: 同時に出る読み上げない字 {chars:g} 字を "
+            f"{_floor_cs(seconds):.2f} 秒で読むことになり {rate:.2f} 字/秒です"
+            f"（読み上げない字は {cps:g} 字/秒以下を目安に。出す時をずらすか見せる秒を延ばす。"
+            f"configure(audit={{'levels': …}}) で下げられる）",
+            obj=m["obj"], start=min(cands[i][1][0][0] for i in members),
+            end=cands[members[-1]][1][-1][1], part=m["part"],
+            data={"chars": chars, "seconds": round(seconds, 6), "cps": round(rate, 6),
+                  "unread_cps": cps, "count": len(ms),
+                  "texts": [_short_text(x["text"]) for x in ms]}))
 
 
 def _floor_cs(seconds):
@@ -1261,10 +1426,11 @@ _CODES = {
     "morph-sdf-crossfade": "warning",
     "cue-approx": "info",
     "text-too-brief": "info",
+    "unread-too-fast": "warning",
 }
 
 # 規則の数の既定（configure(audit=) のキー。levels のほかに、その規則を入れた段が足す）
-_DEFAULT_RULES = {"min_show": 1.0}
+_DEFAULT_RULES = {"min_show": 1.0, "unread_cps": 8.0, "unread_min_chars": 20.0}
 
 _LEVELS = ("warning", "info", "off")
 
@@ -1383,11 +1549,14 @@ def audit_project(project, *, transparent=False):
     _audit_outside_duration(project, objects, findings)
     _audit_font_glyphs(objects, findings)
     _audit_text_images(project, objects, findings)
+    _audit_part_sizes(project, objects, findings)
     _audit_audio(project, objects, findings)
     _audit_web(objects, findings)
     _audit_morph(objects, findings)
     _audit_cues(project, findings)
-    _audit_brief(project, objects, findings, rules)
+    merged, has_spoken = _merged_text(project, objects)
+    _audit_brief(project, merged, findings, rules)
+    _audit_unread(project, merged, has_spoken, findings, rules)
     return _finish(project, findings, rules)
 
 

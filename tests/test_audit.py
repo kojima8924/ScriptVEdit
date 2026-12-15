@@ -262,7 +262,7 @@ def test_offscreen_default_placement_not_reported():
 def test_text_overflow_warns():
     """size×文字数の推定幅が安全域を超えれば warning"""
     p = _mk(width=1280, height=720)
-    text("あ" * 30, size=60, border=3).time(2)  # 推定1800px > 1216px
+    text("あ" * 30, size=60, border=3).time(4)  # 推定1800px > 1216px（4 秒は 7.5 字/秒で unread-too-fast を出さない）
     findings = p.audit(quiet=True)
     assert set(_codes(findings)) == {"text-overflow"}
     assert findings[0]["severity"] == "warning"

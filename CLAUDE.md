@@ -1552,12 +1552,17 @@ ffmpeg も PIL も走らない）なので検査から呼んで安全。**ここ
   `Project.audit` の表に足す**（`tests/test_audit_readability.py` が見張る）。表示の1行は
   `format_finding`（`format_report` と strict の2か所が使う）。
 - `configure(audit=)` の検証と足し込みは `audit._merge_rules` の1か所（キーは `levels` と、規則を入れた
-  段が `_DEFAULT_RULES` に足した数だけ。今は `min_show`）。値は `Project._audit_rules` に置き、
+  段が `_DEFAULT_RULES` に足した数だけ。今は `min_show`・`unread_cps`・`unread_min_chars`）。値は `Project._audit_rules` に置き、
   出力にも鍵にも入れない（属性 `audit` に setattr すると `p.audit()` を潰すので configure が先に取り出す）。
 - **字の項目は `_text_items` の1か所で作る**（text・subtitles の .srt / .vtt の行・karaoke の行
   （`_text_spec["cues"]`）・text_image・`obj.part(text=)`）。読み上げる字の印は `_text_spec["spoken"]`
   （subtitles・karaoke・narrate の字幕が作った後に置く。合成ソースの ID には入れない）と part の
   `spoken`。寸法は構築時の値だけを読み、`_get_media_dimensions` を呼ばない（cold / warm で食い違う）。
+  項目は `_merged_text` で1回だけまとめ（`_merge_items`）、時刻の規則（`_audit_brief`・`_audit_unread`）が
+  共用する。unread-too-fast の同時の組は、単独で出た項目を入れない（同じ字を二重に知らせない）。
+  part の size の text-too-small（`_audit_part_sizes`）は text_image と同じ `_text_image_scale` の縦の倍率を
+  掛ける（装飾の規則は当てない）。字の申告（`_text_image`）を持つ Object では、申告の `size_min` 以上の
+  part は出さない（annotate の札のように同じ字が `_audit_text_images` と二重に出ないように）。
 
 ### pad でキャンバスを広げたら `pad_size` を更新する
 

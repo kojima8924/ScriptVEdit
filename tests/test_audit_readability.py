@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""p.audit() の読みやすさの点検（audit M1）のテスト
+"""p.audit() の読みやすさの点検（audit M1・M2）のテスト
 
 - 指摘の形（start・end・ref・part・data）と表示（format_finding）
 - code の表 _CODES の網羅と configure(audit=) の効き方（levels・min_show・None・足し込み）
 - text-too-brief の境目（1.0 秒ちょうど・6 字・英数字 0.5 字・skim・spoken・推定・行を足す字）
 - 字の項目の出どころ（text・subtitles の .srt / .vtt・karaoke・text_image・part）
 - 既存の指摘（code と重さ）が変わらないこと、part・audit の設定が出力と鍵に効かないこと
+- M2: unread-too-fast（単独・同時・境目・重さ・設定）、part の size の text-too-small、
+  fk.build(parts=) と annotate の札からも流れること、compute を含む Project の cold / warm の一致
 """
 import os
 import shutil
@@ -344,7 +346,7 @@ def test_existing_rules_unchanged(tmp_path):
 
 def test_merge_rules_errors():
     with pytest.raises(ValueError, match="不明なキー"):
-        A._merge_rules({}, {"unread_cps": 8})
+        A._merge_rules({}, {"text_gap": 12})
     with pytest.raises(ValueError, match="不明な code"):
         A._merge_rules({}, {"levels": {"no-such-code": "off"}})
     with pytest.raises(ValueError, match="'warning' / 'info' / 'off'"):
@@ -373,3 +375,254 @@ def test_many_items_are_fast(tmp_path):
     found = A.audit_project(p)
     assert time.perf_counter() - t < 10
     assert len(_brief(found)) == 2000
+
+
+# =============================================================================
+# audit M2: unread-too-fast と part の size の text-too-small
+# =============================================================================
+
+def _fast(findings):
+    return [f for f in findings if f["code"] == "unread-too-fast"]
+
+
+# 数える字がちょうど 20 字の文（仮名だけ）と 19 字の文
+_C20 = "あいうえおかきくけこさしすせそたちつてと"
+_C19 = _C20[:19]
+# 前方一致しない（行を足す字にまとめられない）20 字の文
+_K2 = "なにぬねのはひふへほまみむめもやゆよらり"
+_K3 = "アイウエオカキクケコサシスセソタチツテト"
+_K4 = "ナニヌネノハヒフヘホマミムメモヤユヨラリ"
+# ASCII の英数字は 0.5 字（39 字 → 19.5 字、40 字 → 20 字）
+_A39 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm"
+_A40 = _A39 + "n"
+
+
+def test_unread_single_boundaries(tmp_path):
+    """20 字以上で 8 字/秒超。20 字・8 字/秒ちょうどは出ない。19 字・19.5 字は出ない"""
+    p = _project(tmp_path,
+                 f"text('{_C20}', {_T}).time(2.5)\n"           # 8.0 字/秒ちょうど → 出ない
+                 f"text('{_K2}ー', {_T}).time(2.4)\n"         # 21 字 ÷ 2.4 = 8.75 → 出る
+                 f"text('{_K3[:19]}', {_T}).time(1.0)\n"       # 19 字 → 出ない
+                 f"text('{_A39}', {_T}).time(1.0)\n"           # 19.5 字 → 出ない
+                 f"text('{_A40}', {_T}).time(1.0)\n")          # 20 字 → 出る
+    found = _fast(p.audit(quiet=True))
+    assert [f["data"]["chars"] for f in found] == [21.0, 20.0]
+    f = found[0]
+    assert f["severity"] == "info"     # 読み上げる字の無い Project・spoken=None は info
+    assert f["start"] == pytest.approx(2.5) and f["end"] == pytest.approx(4.9)
+    assert f["ref"] == "text#2" and "part" not in f
+    assert f["data"] == {"chars": 21.0, "seconds": pytest.approx(2.4),
+                         "cps": pytest.approx(8.75), "unread_cps": 8.0}
+    assert "8.75 字/秒" in f["message"] and f["message"].startswith("text('")
+    # 8 字/秒ちょうど（ほかの書き方: 24 字 ÷ 3 秒）も出ない
+    p = _project(tmp_path, f"text('{_C20}なにぬね', {_T}).time(3)\n", name="l2.py")
+    assert _fast(p.audit(quiet=True)) == []
+
+
+def test_unread_warning_with_spoken_project_or_spoken_false_and_skim_is_info(tmp_path):
+    srt = _srt(tmp_path, "1\n00:00:05,000 --> 00:00:06,000\n別の時刻の字幕です\n")
+    img = asset("images/shape_badge.png")
+    body = (f"o = Object({img!r}).time(4)\n"
+            f"o.part('注', text='{_C20}ー', until=2.0)\n"
+            f"o.part('出典', text='{_K2}ー', at=2.5, until=4.0, skim=True)\n"
+            f"o.part('札', text='{_K3}ー', at=2.5, until=4.0, spoken=False)\n")
+    # 読み上げる字の無い Project: spoken=None は info、spoken=False は warning、skim は info
+    p = _project(tmp_path, body)
+    got = {f["part"]: f["severity"] for f in _fast(p.audit(quiet=True))}
+    assert got == {"注": "info", "出典": "info", "札": "warning"}
+    # 読み上げる字（字幕）がある Project: skim 以外は warning
+    p = _project(tmp_path, body + f"subtitles({srt!r}).time(7) @ 0\n", name="l2.py")
+    got = {f["part"]: f["severity"] for f in _fast(p.audit(quiet=True))}
+    assert got == {"注": "warning", "出典": "info", "札": "warning"}
+
+
+def test_unread_spoken_and_inferred_spoken_are_not_reported(tmp_path):
+    """読み上げる字（spoken=True・字幕・推定で読み上げる字）は出ない"""
+    srt = _srt(tmp_path, f"1\n00:00:00,000 --> 00:00:01,000\n{_C20}ーー\n\n")
+    img = asset("images/shape_badge.png")
+    p = _project(tmp_path,
+                 f"subtitles({srt!r}).time(3)\n"
+                 f"o = Object({img!r}).time(3) @ 0\n"
+                 f"o.part('字幕', text='{_C20}ー', until=1.0, spoken=True)\n"
+                 f"o.part('同じ', text='{_C20}ーー！', until=1.0)\n"       # 字幕と同じ文
+                 f"o.part('違う', text='{_C20[::-1]}ー', until=1.0)\n")    # 逆順 → 一致しない
+    found = _fast(p.audit(quiet=True))
+    assert [f["part"] for f in found] == ["違う"]
+
+
+def test_unread_together_two_items(tmp_path):
+    """見え始めの差 0.5 秒以内の2項目を、消えるのが早い順に足して見る（単独では出ない字数）"""
+    a, b = "かきくけこさしすせそたち", "なにぬねのはひふへほまみ"       # 12 字ずつ
+    p = _project(tmp_path,
+                 f"text('{a}', {_T}).time(2)\n"
+                 f"text('{b}', {_T}).time(2.5) @ 0.5\n")
+    found = _fast(p.audit(quiet=True))
+    assert len(found) == 1
+    f = found[0]
+    # 24 字 ÷ 2 番目（遅く消える方）の 2.5 秒 = 9.6 字/秒
+    assert f["data"]["count"] == 2 and f["data"]["chars"] == 24.0
+    assert f["data"]["seconds"] == pytest.approx(2.5) and f["data"]["cps"] == pytest.approx(9.6)
+    assert f["start"] == pytest.approx(0.0) and f["end"] == pytest.approx(3.0)
+    assert f["ref"] == "text#1" and "ほか 1 件" in f["message"]
+    assert f["severity"] == "info"
+    # 0.5 秒より離れて出る組は見ない。skim は組に入れない
+    p = _project(tmp_path,
+                 f"text('{a}', {_T}).time(2)\n"
+                 f"text('{b}', {_T}).time(2.5) @ 0.51\n", name="l2.py")
+    assert _fast(p.audit(quiet=True)) == []
+    img = asset("images/shape_badge.png")
+    p = _project(tmp_path,
+                 f"o = Object({img!r}).time(3)\n"
+                 f"o.part('a', text='{a}', until=2.0)\n"
+                 f"o.part('b', text='{b}', until=2.5, skim=True)\n", name="l3.py")
+    assert _fast(p.audit(quiet=True)) == []
+    # 同時の組の境目: 20 字 ÷ 2.5 秒 = 8 字/秒ちょうどは出ない
+    p = _project(tmp_path,
+                 f"text('{_C20[:10]}', {_T}).time(2.5)\n"
+                 f"text('{_C20[10:]}', {_T}).time(2.5) @ 0\n", name="l4.py")
+    assert _fast(p.audit(quiet=True)) == []
+
+
+def test_unread_together_is_not_doubled_with_single(tmp_path):
+    """単独で出た項目は組に入れない（同じ字を二重に知らせない）"""
+    p = _project(tmp_path,
+                 f"text('{_C20}ーーーーー', {_T}).time(1)\n"           # 25 字 ÷ 1 秒（単独で出る）
+                 f"text('かきくけこさし', {_T}).time(2) @ 0\n")
+    found = _fast(p.audit(quiet=True))
+    assert len(found) == 1 and "count" not in found[0]["data"]
+
+
+def test_unread_configure_cps_min_chars_and_levels(tmp_path):
+    body = f"text('{_C20}ー', {_T}).time(2.4)\n"              # 21 字・8.75 字/秒
+    p = _project(tmp_path, body, audit={"unread_cps": 9})
+    assert _fast(p.audit(quiet=True)) == []
+    p.configure(audit={"unread_cps": 8, "unread_min_chars": 22})
+    assert _fast(p.audit(quiet=True)) == []
+    p.configure(audit={"unread_min_chars": 21})
+    assert len(_fast(p.audit(quiet=True))) == 1
+    assert p._audit_rules == {"unread_cps": 8.0, "unread_min_chars": 21.0}
+    p.configure(audit={"levels": {"unread-too-fast": "warning"}})
+    with pytest.raises(RuntimeError, match=r"\[unread-too-fast\] 00:00\.0–00:02\.4"):
+        p.audit(strict=True, quiet=True)
+    p.configure(audit={"levels": {"unread-too-fast": "off"}})
+    assert _fast(p.audit(quiet=True)) == []
+    p.configure(audit=None)
+    assert [f["severity"] for f in _fast(p.audit(quiet=True))] == ["info"]
+    for key in ("unread_cps", "unread_min_chars"):
+        for bad in (0, -1, float("nan"), float("inf"), True, "8"):
+            with pytest.raises(ValueError, match=f"{key} は正の有限数"):
+                A._merge_rules({}, {key: bad})
+
+
+def test_part_size_text_too_small(tmp_path):
+    """part の size にも text-too-small（Object の縦の倍率を掛けた画面上の大きさ）。装飾の規則は当てない"""
+    img = asset("images/shape_badge.png")
+    p = _project(tmp_path,
+                 f"o = Object({img!r}).time(3).tag('絵')\n"
+                 "o.part('小', text='小さい字', size=20)\n"      # 720p の下限 21.3px 未満 → warning
+                 "o.part('小さめ', size=25)\n"                    # 本文の目安 29.3px 未満 → info
+                 "o.part('足りる', text='足りる字', size=30)\n"
+                 f"s = Object({img!r}).time(3) @ 0\n"
+                 "s <= scale(2)\n"
+                 "s.part('倍', text='倍にする字', size=12)\n"   # 12 × 2 = 24px → info
+                 f"d = Object({img!r}).time(3) @ 0\n"
+                 "d <= delete()\n"
+                 "d.part('消えた', text='消えた字', size=8)\n")
+    found = [f for f in p.audit(quiet=True) if f["code"] == "text-too-small"]
+    assert [(f["part"], f["severity"], f["ref"]) for f in found] == [
+        ("小", "warning", "絵"), ("小さめ", "info", "絵"), ("倍", "info", "image#2")]
+    assert found[0]["message"].startswith("絵 の部品 '小': 画面上の文字サイズ 20px")
+    assert "part の size=12px × 倍率 2" in found[2]["message"]
+    assert not [f for f in p.audit(quiet=True) if f["code"] == "text-no-decoration"]
+
+
+def test_fk_build_parts_flow_into_audit(tmp_path):
+    """fk.build(parts=) の字も obj.part() を通るので、unread-too-fast と text-too-small に流れる"""
+    pytest.importorskip("numpy", reason="numpy が無い環境")
+    p = _project(tmp_path,
+                 "import numpy as np\n"
+                 "from scriptvedit import framekit as fk\n"
+                 "obj = fk.build('test', kind='testfig', ver=1, params={'a': 1},\n"
+                 "               draw=lambda i: np.zeros((16, 16, 4), np.uint8), n_frames=3,\n"
+                 "               size=(16, 16),\n"
+                 f"               parts=[dict(name='札1', at=0.0, until=1.0, text='{_C20}ー',"
+                 " size=16, spoken=False)])\n"
+                 "obj.time(2)\n")
+    found = [(f["code"], f["severity"], f["ref"], f["part"]) for f in p.audit(quiet=True)
+             if f["code"] in ("unread-too-fast", "text-too-small") and f.get("part")]
+    assert found == [("text-too-small", "warning", "testfig#1", "札1"),
+                     ("unread-too-fast", "warning", "testfig#1", "札1")]
+
+
+def test_annotate_label_parts_flow_into_audit(tmp_path):
+    """annotate の札（label1… の part。spoken=False・size は画面の px）も点検に流れる"""
+    pytest.importorskip("numpy", reason="numpy が無い環境")
+    pytest.importorskip("cv2", reason="numpy・opencv が無い環境")
+    from PIL import Image
+    page = tmp_path / "page.png"
+    Image.new("RGB", (320, 240), (248, 248, 244)).save(page)
+    font = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden", "textmove",
+                        "svtm_block.ttf")
+    p = _project(tmp_path,
+                 f"a = annotate({page.as_posix()!r}, size=(320, 240))\n"
+                 f"a.label((20, 100, 300, 140), '{_A40[:20]}\\n{_A40[20:]}', at=0, dur=0,"
+                 " until=2.0, size=20,"
+                 f" font={font!r})\n"
+                 "a.build(duration=3).tag('図')\n")
+    found = [(f["code"], f["severity"], f["ref"], f.get("part")) for f in p.audit(quiet=True)
+             if f["code"] in ("unread-too-fast", "text-too-small")]
+    # 札の字の大きさは図の字の申告（fk.text_meta の size_min）が1回だけ知らせる。部品の size が
+    # size_min 以上なので、同じ字を部品 'label1' の text-too-small として二重に出さない
+    assert sorted(found, key=str) == sorted([("text-too-small", "warning", "図", None),
+                                             ("unread-too-fast", "warning", "図", "label1")],
+                                            key=str)
+
+
+def test_part_size_below_text_declaration_still_reported(tmp_path):
+    """字の申告（text_image）を持つ Object でも、申告の一番小さい字より小さい part の size は
+    部品の指摘になり、size_min 以上の part は出ない（同じ字を二重に知らせない）"""
+    p = _project(tmp_path,
+                 "t = text_image('見出しの字', size=60, border=3).time(3)\n"
+                 "t.part('同じ', size=60)\n"
+                 "t.part('小さい', size=10)\n",
+                 width=1920, height=1080)
+    found = [(f["severity"], f.get("part")) for f in p.audit(quiet=True)
+             if f["code"] == "text-too-small"]
+    assert found == [("warning", "小さい")]
+
+
+def test_findings_same_cold_warm_and_after_render_with_compute(tmp_path, monkeypatch):
+    """compute() の生成物を含む Project の指摘（code・start・end・ref・part・data）が、cold・
+    もう一度・実レンダの後（warm）で同じ"""
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg が無い環境")
+    img = asset("images/shape_badge.png")
+    monkeypatch.chdir(tmp_path)   # __cache__ は cwd 相対。リポジトリの __cache__ に触らない
+    body = (f"c = Object({img!r})\n"
+            "c <= resize(sx=0.5, sy=0.5)\n"
+            "c.compute()\n"
+            "c.time(2).tag('焼いた絵')\n"
+            f"c.part('札', text='{_C20}ー', until=2.0, size=4)\n"
+            f"c.part('短い', text='一秒に足りない字', until=0.5)\n"
+            f"(stills([({img!r}, 0.7)]) @ 0).part('注', text='{_K2}', size=6, spoken=False)\n"
+            f"text('{_K3[:12]}', {_T}).time(1.5) @ 0\n"
+            f"text('{_K4[:12]}', {_T}).time(1.5) @ 0.2\n")
+
+    def found():
+        p = _project(tmp_path, body, width=320, height=180)
+        return [{k: f.get(k) for k in ("code", "severity", "start", "end", "ref", "part",
+                                        "data")} for f in p.audit(quiet=True)], p
+
+    cold, _p = found()
+    assert not os.path.isdir(tmp_path / "__cache__" / "artifacts" / "stills")
+    codes = {(f["code"], f["part"]) for f in cold}
+    assert {("unread-too-fast", "札"), ("unread-too-fast", "注"), ("text-too-small", "札"),
+            ("text-too-small", "注"), ("text-too-brief", "短い")} <= codes, codes
+    assert any(f["code"] == "unread-too-fast" and (f["data"] or {}).get("count", 0) >= 2
+               for f in cold), cold
+    again, p = found()
+    assert again == cold
+    p.render(str(tmp_path / "o.mp4"))
+    assert os.listdir(tmp_path / "__cache__" / "artifacts" / "stills")
+    warm, _p = found()
+    assert warm == cold
