@@ -5,7 +5,7 @@
 縦の寄りを秒で書いて、1本の透過動画 Object にする。
 
     c = chart(y_format="{v:.1f}万")
-    c.series(prices, kind="step", at=0.5, dur=6, tag="{v:.1f}万円", glow=True)   # (時刻, 値) の列
+    c.series(prices, kind="step", at=0.5, dur=6, readout="{v:.1f}万円", glow=True)   # (時刻, 値) の列
     c.rule(61, "公開価格 61万円", dash=True)                  # 水平の基準線
     c.mark("9:27", "9:27 誤発注", color="accent")            # 線の先が 9:27 に着く秒に出る
     c.span("9:30", "9:45", "売買停止")                        # 区間の帯
@@ -28,7 +28,7 @@
 配置の決まり
 ------------
 - 縦の並び（上から）: 印と帯の札の段 → 図の枠（plot）→ 目盛りの字。縦の目盛りの字は枠の左。
-  今の値の札（tag）は線の先の右に付いてくるので、枠の右に札の幅だけ余白を取る（最後の値の札が
+  今の値の札（readout）は線の先の右に付いてくるので、枠の右に札の幅だけ余白を取る（最後の値の札が
   枠の外に収まる）。
 - 印と帯の札は x の位置の上の段に、x の順に「低い段から」置く。ほかの札と重なる・印の線が
   下の段の札を貫く・下の段の札の線を覆う所は避けて、上の段へずらす（timeline の mark と同じ考え方）。
@@ -61,7 +61,6 @@ import math
 import numbers
 import re
 import warnings
-from fractions import Fraction
 
 import scriptvedit.framekit as fk
 from scriptvedit.context import current_project
@@ -162,19 +161,9 @@ _SIG_DIGITS = 5
 
 # --- 小さな道具 ---
 
-def _clamp01(v):
-    return 0.0 if v <= 0.0 else (1.0 if v >= 1.0 else v)
-
-
-def _ease_io(u):
-    """ease_in_out_cubic"""
-    u = _clamp01(u)
-    return 4 * u * u * u if u < 0.5 else 1 - (-2 * u + 2) ** 3 / 2
-
-
 def _ease_out(u):
     """ease_out_cubic"""
-    u = _clamp01(u)
+    u = fk.clamp01(u)
     return 1 - (1 - u) ** 3
 
 
@@ -182,7 +171,7 @@ def _seg(p, a, b):
     """p（0..1）のうち [a, b] の区間の進み（0..1）"""
     if b <= a:
         return 1.0 if p >= b else 0.0
-    return _clamp01((p - a) / (b - a))
+    return fk.clamp01((p - a) / (b - a))
 
 
 def _overlap(a, b, m=0.0):
@@ -216,22 +205,6 @@ def _check_text(fn, name, v):
     if not isinstance(v, str) or not v.strip():
         raise ValueError(f"{fn}: {name} は空でない文字列で指定してください: {v!r}")
     return v
-
-
-def _check_at(fn, at, allow_none=False):
-    if at is None and allow_none:
-        return None
-    _require_number(fn, "at", at, 0, None)
-    return float(at)
-
-
-def _check_dur(fn, dur, kind):
-    if dur is None:
-        return _DUR[kind]
-    _require_number(fn, "dur", dur, 0, 3600)
-    if dur <= 0:
-        raise ValueError(f"{fn}: dur は 0 より大きくしてください: {dur!r}")
-    return float(dur)
 
 
 def _check_format(fn, name, fmt, fields):
@@ -429,7 +402,7 @@ class Chart:
 
     要素（at はこの図の動画の先頭を 0 とした秒。x は軸と同じ種類）:
       series(data, kind='line', *, at=0, dur=2.0, color='fg', down=None, width=None,
-             tag=None, glow=False, values=None)
+             readout=None, glow=False, values=None)
       rule(y, label=None, *, at=0, dur=0.6, color='muted', dash=True)
       mark(x, label=None, *, at=None, dur=0.5, color='line', text_color='fg', dash=False)
       span(a, b, label=None, *, at=None, dur=0.5, color='line')
@@ -543,7 +516,7 @@ class Chart:
     # --- 要素 ---
 
     def series(self, data, kind="line", *, at=0.0, dur=None, color="fg", down=None, width=None,
-               tag=None, glow=False, values=None):
+               readout=None, glow=False, values=None):
         """値の列を描く。
 
         data: kind が line / step / area / bar なら [(x, y), …]、candle なら
@@ -555,7 +528,7 @@ class Chart:
           candle / bar は線の先が通った所から 1 本ずつ立ち上がる。
         color: 線・面・陽線・正の棒の色。down: 陰線・負の棒の色（candle / bar のとき。既定は灰）。
         width: 線の太さ px（line / step / area。既定 4、area は 3）。
-        tag: 線の先に付いてくる今の値の札。書式の文字列（'{v:.1f}万円'。{v} が値）か True
+        readout: 線の先に付いてくる今の値の札。書式の文字列（'{v:.1f}万円'。{v} が値）か True
           （y_format か、値と同じけたの数）。
         glow: 線の先に控えめな光を付ける。
         values: 点ごとの値の札（点の少ない line / step / area と bar 向け）。書式の文字列か True。
@@ -576,14 +549,16 @@ class Chart:
             raise TypeError(f"{fn}: glow は True / False で指定してください: {glow!r}")
         if glow and kind not in _CONTINUOUS:
             raise ValueError(f"{fn}: glow は kind が line / step / area のときだけ使えます")
-        tag = self._value_format(fn, "tag", tag)
+        readout = self._value_format(fn, "readout", readout)
         values = self._value_format(fn, "values", values)
         if kind == "candle" and values is not None:
-            raise ValueError(f"{fn}: values は kind='candle' では使えません（tag を使う）")
-        s = {"kind": kind, "rows": rows, "at": _check_at(fn, at),
-             "dur": _check_dur(fn, dur, "series"), "color": self._color(fn, color),
+            raise ValueError(f"{fn}: values は kind='candle' では使えません（readout を使う）")
+        # 今の値の札（readout）は鍵の中では "tag"（キーを変えると鍵が変わる）
+        s = {"kind": kind, "rows": rows, "at": fk.sec(fn, "at", at),
+             "dur": _DUR["series"] if dur is None else fk.dur(fn, "dur", dur),
+             "color": self._color(fn, color),
              "down": self._color(fn, down if down is not None else _DOWN),
-             "width": None if width is None else float(width), "tag": tag, "glow": glow,
+             "width": None if width is None else float(width), "tag": readout, "glow": glow,
              "values": values}
         self._series.append(s)
         return self
@@ -643,7 +618,8 @@ class Chart:
         if not isinstance(dash, bool):
             raise TypeError(f"{fn}: dash は True / False で指定してください: {dash!r}")
         return self._add({"kind": "rule", "y": y, "label": _check_text(fn, "label", label),
-                          "at": _check_at(fn, at), "dur": _check_dur(fn, dur, "rule"),
+                          "at": fk.sec(fn, "at", at),
+                          "dur": _DUR["rule"] if dur is None else fk.dur(fn, "dur", dur),
                           "color": self._color(fn, color), "dash": dash})
 
     def mark(self, x, label=None, *, at=None, dur=None, color="line", text_color="fg",
@@ -657,7 +633,8 @@ class Chart:
         fn = "chart.mark"
         return self._add({"kind": "mark", "x": self._ax.conv("x", x),
                           "label": _check_text(fn, "label", label),
-                          "at": _check_at(fn, at, True), "dur": _check_dur(fn, dur, "mark"),
+                          "at": fk.sec(fn, "at", at, none=True),
+                          "dur": _DUR["mark"] if dur is None else fk.dur(fn, "dur", dur),
                           "color": self._color(fn, color),
                           "text_color": self._color(fn, text_color),
                           "dash": self._check_bool(fn, "dash", dash)})
@@ -675,7 +652,8 @@ class Chart:
             raise ValueError(f"{fn}: b は a より後にしてください: {a!r}, {b!r}")
         return self._add({"kind": "span", "a": fa, "b": fb,
                           "label": _check_text(fn, "label", label),
-                          "at": _check_at(fn, at, True), "dur": _check_dur(fn, dur, "span"),
+                          "at": fk.sec(fn, "at", at, none=True),
+                          "dur": _DUR["span"] if dur is None else fk.dur(fn, "dur", dur),
                           "color": self._color(fn, color)})
 
     def zoom(self, y, *, at, dur=None):
@@ -687,8 +665,8 @@ class Chart:
         fn = "chart.zoom"
         if y is not None:
             y = self._check_yrange(fn, "y", y)
-        return self._add({"kind": "zoom", "y": y, "at": _check_at(fn, at),
-                          "dur": _check_dur(fn, dur, "zoom")})
+        return self._add({"kind": "zoom", "y": y, "at": fk.sec(fn, "at", at),
+                          "dur": _DUR["zoom"] if dur is None else fk.dur(fn, "dur", dur)})
 
     @staticmethod
     def _check_bool(fn, name, v):
@@ -699,7 +677,7 @@ class Chart:
     # --- 時刻 ---
 
     def t_at(self, x):
-        """最初の系列の線の先が x に着く秒（x は軸と同じ種類）"""
+        """最初の系列の線の先が x に着く秒（x は軸と同じ種類）。"""
         if not self._series:
             raise ValueError(f"{self._fn}.t_at: 系列（series）がまだありません")
         return self._t_of(self._series[0], self._ax.conv("x", x))
@@ -707,7 +685,7 @@ class Chart:
     @staticmethod
     def _t_of(s, f):
         x0, x1 = s["rows"][0][0], s["rows"][-1][0]
-        q = 0.0 if x1 <= x0 else _clamp01((f - x0) / (x1 - x0))
+        q = 0.0 if x1 <= x0 else fk.clamp01((f - x0) / (x1 - x0))
         return s["at"] + s["dur"] * q
 
     def _at_of(self, it):
@@ -725,11 +703,11 @@ class Chart:
 
     # --- 文字 ---
 
-    def _text(self, s, size, rgba, pill=None):
-        k = (s, size, tuple(rgba), None if pill is None else tuple(pill))
+    def _text(self, s, size, rgba, plate=False):
+        k = (s, size, tuple(rgba), plate)
         sp = self._sprites.get(k)
         if sp is None:
-            sp = _make_text(self._fn, s, size, rgba, pill, self._font, self._weight)
+            sp = _make_text(self._fn, s, size, rgba, plate, self._font, self._weight)
             self._sprites[k] = sp
         return sp
 
@@ -956,7 +934,7 @@ class Chart:
         xlo, xhi = self._x_range()
         pal = self._pal
         ts, ls = self._tick_size, self._label_size
-        # 値のけた（tag・values の既定の書式）
+        # 値のけた（readout・values の既定の書式）
         for s in self._series:
             vals = ([r[4] for r in s["rows"]] if s["kind"] == "candle"
                     else [r[1] for r in s["rows"] if r[1] is not None])
@@ -1148,7 +1126,7 @@ class Chart:
                 txt = _value_text(s["tag"], self._y_format, s["dec"], v)
                 # 桁が増える途中の値（9.9 → 10.0 など）も入るよう、数字を 8 に置き換えて測る
                 wide = re.sub(r"\d", "8", txt)
-                sp = self._text(wide, self._label_size, s["color"], pill=_pill_text(s["color"]))
+                sp = self._text(wide, self._label_size, s["color"], plate=True)
                 w, h = max(w, sp.w), max(h, sp.h)
         return (w, h) if w else None
 
@@ -1382,16 +1360,8 @@ class Chart:
         fps = _resolve_fps(fn, None)
         fps_frac = _fps_fraction(fps)
         n_frames = scene["n_frames"]
-        holder = {}
-
-        def draw(i):
-            r = holder.get("r")
-            if r is None:
-                r = holder["r"] = _Renderer(scene)
-            img = r.frame(float(Fraction(i) / fps_frac))
-            if i == n_frames - 1:
-                holder.pop("r", None)      # 作業領域（層・使い回しの線）を手放す
-            return img
+        # 最後のコマの後は作業領域（層・使い回しの線）を手放す（また呼ばれたら作り直す）
+        draw = fk.renderer_draw(lambda: _Renderer(scene), n_frames, fps_frac)
 
         main = self._mode == "main"
         sprites = [self._sprites[k] for k in sorted(self._sprites, key=repr)] if main else []
@@ -1462,23 +1432,14 @@ def _value_text(fmt, y_format, dec, v):
     return f"{v:,.{dec}f}" if dec else f"{int(round(v)):,}"
 
 
-def _pill_text(rgba):
-    """下地の色に合う字の色（明るい下地には暗い字）"""
-    r, g, b = rgba[:3]
-    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    return (0x14, 0x16, 0x1A, 255) if lum > 140 else (255, 255, 255, 255)
-
-
-def _make_text(fn, s, size, rgba, pill, font, weight):
-    """図の字（黒の縁取りつき）か、下地つきの札（pill は字の色。下地は rgba）"""
-    if pill is None:
+def _make_text(fn, s, size, rgba, plate, font, weight):
+    """図の字（黒の縁取りつき）か、板つきの札（plate=True。板の色は rgba、字の色は
+    framekit.plate が板の明るさから決める）"""
+    if not plate:
         pad = (_HALO + int(math.ceil(float(size) * 0.15)), _HALO + 1)
         return fk.label(fn, s, size=size, font=font, weight=weight, color=tuple(rgba),
                         border=_HALO, border_color=(0, 0, 0, 255), padding=pad)
-    pad = (int(round(float(size) * 0.38)), int(round(float(size) * 0.14)))
-    return fk.label(fn, s, size=size, font=font, weight=weight, color=tuple(pill),
-                    background=tuple(rgba), background_radius=int(round(float(size) * 0.28)),
-                    padding=pad)
+    return fk.plate(fn, s, fill=tuple(rgba), size=size, font=font, weight=weight)
 
 
 # --- 描画 ---
@@ -1520,7 +1481,7 @@ class _Renderer:
                 cur = target
                 continue
             if t > at:
-                u = _ease_io((t - at) / dur)
+                u = fk.ease_io((t - at) / dur)
                 return ((cur[0] + (target[0] - cur[0]) * u, cur[1] + (target[1] - cur[1]) * u),
                         (cur, target, u))
             break
@@ -1533,7 +1494,7 @@ class _Renderer:
 
     def head(self, ser, t):
         """系列の線の先: (x px, 値) か None（描き始める前・欠けた区間の中は直前の点）"""
-        q = 1.0 if ser["dur"] <= 0 else _clamp01((t - ser["at"]) / ser["dur"])
+        q = 1.0 if ser["dur"] <= 0 else fk.clamp01((t - ser["at"]) / ser["dur"])
         if t < ser["at"]:
             return None, q
         hx = ser["x0"] + (ser["x1"] - ser["x0"]) * q
@@ -1621,7 +1582,7 @@ class _Renderer:
         """札がよける箱: 見えている基準線の札・値の札"""
         out = []
         for ru in self.s["rules"]:
-            p = _clamp01((t - ru["at"]) / ru["dur"])
+            p = fk.clamp01((t - ru["at"]) / ru["dur"])
             if ru["sp"] is None or p <= 0:
                 continue
             b = self._rule_label_box(ru, view)
@@ -1680,7 +1641,7 @@ class _Renderer:
         for i, x, v, side in self._value_keep(ser, view):
             if ser["kind"] == "bar":
                 st = ser["starts"][i]
-                rise = _clamp01((t - st) / ser["rise"]) if ser["rise"] > 0 else float(t >= st)
+                rise = fk.clamp01((t - st) / ser["rise"]) if ser["rise"] > 0 else float(t >= st)
                 if rise <= 0:
                     continue
                 e = _ease_out(rise)
@@ -1688,7 +1649,7 @@ class _Renderer:
                 a = e
             else:
                 tx = self._t_of_px(ser, x)
-                a = _clamp01((t - tx) / _VALUE_FADE)
+                a = fk.clamp01((t - tx) / _VALUE_FADE)
                 if a <= 0:
                     continue
                 e = None
@@ -1703,7 +1664,7 @@ class _Renderer:
         txt = _value_text(ser["values"], self.s["y_format"], ser["dec"], v)
         sp = sprites.get(txt)
         if sp is None:
-            sp = _make_text(self.s["fn"], txt, ser["value_size"], self.s["pal"]["fg"], None,
+            sp = _make_text(self.s["fn"], txt, ser["value_size"], self.s["pal"]["fg"], False,
                             self.s["font"], self.s["weight"])
             sprites[txt] = sp
         return sp
@@ -1750,7 +1711,7 @@ class _Renderer:
     @staticmethod
     def _t_of_px(ser, x):
         x0, x1 = ser["x0"], ser["x1"]
-        q = 0.0 if x1 <= x0 else _clamp01((x - x0) / (x1 - x0))
+        q = 0.0 if x1 <= x0 else fk.clamp01((x - x0) / (x1 - x0))
         return ser["at"] + ser["dur"] * q
 
     # --- 1コマ ---
@@ -1761,12 +1722,12 @@ class _Renderer:
         fps = s.get("fps") or 30.0
         fi = min(max(int(round(t * fps)), 0), (s.get("n_frames") or 1) - 1)
         track = self._tag_track()
-        state = [round(view[0], 9), round(view[1], 9), round(_clamp01(t / _INTRO), _SIG_DIGITS)]
+        state = [round(view[0], 9), round(view[1], 9), round(fk.clamp01(t / _INTRO), _SIG_DIGITS)]
         for ser in s["series"]:
             end = ser["at"] + ser["dur"] + max(_VALUE_FADE, _TAG_FADE) + 0.01
             state.append(round(min(max(t, ser["at"] - 1e-3), end), _SIG_DIGITS))
         for e in s["rules"] + s["marks"] + s["spans"]:
-            state.append(round(_clamp01((t - e["at"]) / e["dur"]), _SIG_DIGITS))
+            state.append(round(fk.clamp01((t - e["at"]) / e["dur"]), _SIG_DIGITS))
         for i in sorted(track):
             state.append(round(track[i][fi], 3))
         sig = tuple(state)
@@ -1850,8 +1811,8 @@ class _Renderer:
         intro = _ease_out(t / _INTRO)
         k = s["k"]
         px0, py0, px1, py1 = s["plot"]
-        sp_p = [_clamp01((t - e["at"]) / e["dur"]) for e in s["spans"]]
-        ru_p = [_clamp01((t - e["at"]) / e["dur"]) for e in s["rules"]]
+        sp_p = [fk.clamp01((t - e["at"]) / e["dur"]) for e in s["spans"]]
+        ru_p = [fk.clamp01((t - e["at"]) / e["dur"]) for e in s["rules"]]
         # 1. 動かない層（格子・軸・目盛り）に、出終わった帯と基準線を重ねた層（使い回す）
         key = self._decor(view, trans, tuple(p >= 1.0 for p in sp_p),
                           tuple(p >= 1.0 for p in ru_p))
@@ -1875,10 +1836,10 @@ class _Renderer:
                 self._area(dst, ser, t, view)
         # 4. 出来事の印の線（データの下）
         for e in s["marks"]:
-            p = _clamp01((t - e["at"]) / e["dur"])
+            p = fk.clamp01((t - e["at"]) / e["dur"])
             if p <= 0:
                 continue
-            g = _ease_io(_seg(p, 0.0, 0.6))
+            g = fk.ease_io(_seg(p, 0.0, 0.6))
             top = e["top"]
             y_end = py1 + (top - py1) * g
             if py1 - y_end < 0.5:
@@ -1927,7 +1888,7 @@ class _Renderer:
             fk.blit(dst, e["sp"], x, y, alpha=_ease_out(_seg(p, 0.5, 1.0)))
             self._d(x, y, x + e["sp"].w, y + e["sp"].h)
         for e in s["marks"] + s["spans"]:
-            p = _clamp01((t - e["at"]) / e["dur"])
+            p = fk.clamp01((t - e["at"]) / e["dur"])
             if e["sp"] is None or p <= 0:
                 continue
             a = _ease_out(_seg(p, 0.45, 1.0)) if "top" in e else _ease_out(p)
@@ -1955,7 +1916,7 @@ class _Renderer:
                 hy = self.py(h[1], view)
             a = _ease_out((t - ser["at"]) / _TAG_FADE)
             txt = _value_text(ser["tag"], s["y_format"], ser["dec"], h[1])
-            sp = _make_text(s["fn"], txt, s["label_size"], ser["color"], _pill_text(ser["color"]),
+            sp = _make_text(s["fn"], txt, s["label_size"], ser["color"], True,
                             s["font"], s["weight"])
             dy = track[si][fi] if si in track else 0.0
             x0 = int(round(h[0] + _TAG_GAP))
@@ -1988,7 +1949,7 @@ class _Renderer:
         y = self.py(e["y"], view)
         if y < py0 - 1 or y > py1 + 1:
             return
-        x1 = px0 + (px1 - px0) * _ease_io(p)
+        x1 = px0 + (px1 - px0) * fk.ease_io(p)
         if x1 - px0 < 0.5:
             return
         fk.polyline(dst, [(px0, y), (x1, y)], e["color"], _RULE_W * k * (1.4 if k < 1 else 1),
@@ -2262,7 +2223,7 @@ class _Renderer:
             st = ser["starts"][i]
             if t <= st:
                 break
-            b = self._item(dst, ser, i, _clamp01((t - st) / rise) if rise > 0 else 1.0, view)
+            b = self._item(dst, ser, i, fk.clamp01((t - st) / rise) if rise > 0 else 1.0, view)
             if b is not None:
                 self._d(*b)
 
@@ -2381,7 +2342,7 @@ def _merge_boxes(boxes, W, H):
 
 def _alpha(rgba, a):
     r, g, b, al = rgba
-    return (r, g, b, al * _clamp01(a))
+    return (r, g, b, al * fk.clamp01(a))
 
 
 def _over_cov(np, dst, cov, x0, y0, rgba):
@@ -2434,7 +2395,7 @@ def chart(*, x=None, y=None, mode="main", x_ticks=None, y_ticks=None, x_format=N
     y_ticks: 縦の目盛り。None は自動（4〜7 本）。間隔か値のリスト（[] で無し）。
     x_format: 横の目盛りの字の書式（数値は {v}、日時は {year} {month} {day} {hour} {minute}
       {second} {wd}、時刻は {hour} {minute} {second}）。
-    y_format: 縦の目盛りの字の書式（{v}。例 '{v}万円'・'{v:.0f}%'）。tag=True / values=True の
+    y_format: 縦の目盛りの字の書式（{v}。例 '{v}万円'・'{v:.0f}%'）。readout=True / values=True の
       札にも使う。None は値のけたに合わせた数（3 けたごとにカンマ）。
     size: キャンバス (幅, 高さ) px（省略時は Project の解像度）。padding: 余白 px。
     label_size / tick_size: 札（印・今の値）の字・目盛りと基準線の札の字の大きさ px。

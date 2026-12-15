@@ -182,3 +182,79 @@ def _require_time(func_name, param_name, value, *, lo=None, lo_exclusive=False):
         raise ValueError(
             f"{func_name}: {param_name} は {lo} より大きい値が必要です: {value!r}")
     return value
+
+
+# at・land・dur の食い違いを許す幅（秒。浮動小数の誤差だけを許す）
+_SPAN_TOL = 1e-9
+
+
+def _require_span(fn, at, land, dur, default_dur):
+    """動きの区間を at（始まり）・land（終わり）・dur（長さ）から (at, dur) にする。
+
+    at だけ → [at, at + dur]。land だけ → [land − dur, land]。両方 → dur = land − at
+    （dur を None 以外で渡して land − at と食い違えば ValueError）。dur が None なら
+    default_dur を使う（at・land の両方を書いたときは使わない）。
+    at と land の両方が None は ValueError（省いたときの扱いは呼ぶ側が決める）。
+    land − dur が負・land が at より前も ValueError。at・land・dur は 0 以上の有限の数。
+    dur の範囲（0 を許すか・上限）はここでは見ない（返した dur を呼ぶ側が検証する）。
+    返す値はどれも float（int で書いた値・既定の長さも。-0.0 は 0.0 にそろえる）。
+    書いた値（at・dur・default_dur）は丸めない。コマの時刻ちょうどの値（30fps の 2/30 秒）を
+    小数 9 けたへ丸めると 0.066666667 とコマの時刻より後になり、dur=0 のカットを「at の
+    コマから後」で分ける口では1コマ遅れる。前からある口の at をここへ通しても値（鍵）が
+    変わらない。
+    land から引いて求めた値（land だけのときの at、両方のときの dur）は _span_diff が
+    引き算の誤差を取る（land=3.3, dur=1.1 → at=2.2）。そのため小数 9 けた以内で書いた区間は、
+    どの書き方でも同じ値になり、Effect.params などの鍵が割れない。小数で書き切れない値は、
+    引き算の誤差（1 ulp 程度）の分だけ違うことがある（コマの格子の [10/30, 15/30] 秒を
+    land=0.5, dur=5/30 で書くと at=0.33333333333333337、at=10/30 は 0.3333333333333333）。
+    dur と default_dur がどちらも None で at だけのときは、長さを None のまま返す。
+    """
+    if at is None and land is None:
+        raise ValueError(f"{fn}: at（始まりの秒）か land（終わりの秒）を指定してください")
+    if at is not None:
+        _require_number(fn, "at", at, 0, None)
+    if land is not None:
+        _require_number(fn, "land", land, 0, None)
+    if dur is not None:
+        _require_number(fn, "dur", dur, 0, None)
+    d = default_dur if dur is None else dur
+    if land is None:
+        return _span_sec(at), (None if d is None else _span_sec(d))
+    if at is None:
+        if d is None:
+            raise ValueError(f"{fn}: land だけを書くときは dur も指定してください")
+        start = _span_diff(land, d)
+        if start < 0:
+            raise ValueError(
+                f"{fn}: land（{land:g} 秒）− dur（{d:g} 秒）が負です"
+                f"（動きの始まりが 0 秒より前になります）。land を遅らせるか dur を縮めてください")
+        return start, _span_sec(d)
+    span = _span_diff(land, at)
+    if span < 0:
+        raise ValueError(f"{fn}: land（{land:g} 秒）は at（{at:g} 秒）より後にしてください")
+    if dur is not None and abs(float(dur) - (float(land) - float(at))) > _SPAN_TOL:
+        raise ValueError(
+            f"{fn}: dur（{dur:g} 秒）が land − at（{span:g} 秒）と食い違っています"
+            f"（at・land・dur のうち2つだけを書いてください）")
+    return _span_sec(at), (span if dur is None else _span_sec(dur))
+
+
+def _span_sec(v):
+    """_require_span が返す書いた秒（float。丸めない。-0.0 は 0.0 にそろえる）"""
+    return float(v) + 0.0
+
+
+def _span_diff(a, b):
+    """_require_span が land から引いて求める秒 a − b（float。-0.0 は 0.0 にそろえる）。
+
+    差が小数 9 けたの値から引き算の浮動小数の誤差の幅（a・b の大きい方の 4 ulp）しか
+    離れていなければ、その値にそろえる（3.3 − 1.1 = 2.1999999999999997 → 2.2。小数 9 けた
+    以内で書いた区間の値を、at で書いた値と同じにする）。それより離れていれば引いた値のまま
+    （20/30 − 0 などのコマの時刻ちょうどの値を、丸めてコマの時刻からずらさない）。
+    """
+    a, b = float(a), float(b)
+    v = a - b
+    r = round(v, 9)
+    if abs(r - v) <= 4 * _math.ulp(max(abs(a), abs(b))):
+        v = r
+    return v + 0.0

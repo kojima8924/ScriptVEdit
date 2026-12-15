@@ -136,11 +136,16 @@ _FLY_MATCH_MODES = ("ot", "angle", "random")
 _FLY_STAGGER_BY = ("x", "y", "distance", "random")
 _FLY_COLOR_PATHS = ("oklab", "oklch")
 
-# 終端フレーム生成Effect に共通の時間指定（秒）。フレーム生成（morph.py）には
-# 渡さず、チェックポイントの計画（checkpoint.py の _terminal_frame_plan）が読む:
+# 終端フレーム生成Effect に共通の時間指定（秒）の Effect.params のキー。フレーム生成
+# （morph.py）には渡さず、チェックポイントの計画（checkpoint.py の _terminal_frame_plan）が読む:
 #   delay    … 動き出すまでの秒数（その間は最初のコマを出す。フレームは作らない）
 #   duration … 動く秒数（None は残り全部）。終わった後は最後のコマを尺の終わりまで保持
+# 書く名前は at / dur（_TERMINAL_TIMING_ARGS）。Effect.params のキーは鍵に入るので、
+# 書く名前とは別に持つ（書く名前を変えても鍵が変わらない）
 _TERMINAL_TIMING_KEYS = ("delay", "duration")
+
+# 終端フレーム生成Effect の時間指定の書く名前 → Effect.params のキー（_TERMINAL_TIMING_KEYS）
+_TERMINAL_TIMING_ARGS = {"at": "delay", "dur": "duration"}
 
 # 時間操作系の live Effect（setpts/reverse/concat による時間変形）。
 # チェックポイントベイクの表示尺基準と食い違うため bakeable にはしない

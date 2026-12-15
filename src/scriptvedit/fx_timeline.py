@@ -60,7 +60,6 @@ numpy・opencv-python・Pillow を使う（optional 依存。framekit.need で�
 import datetime as _dt
 import math
 import warnings
-from fractions import Fraction
 
 import scriptvedit.framekit as fk
 from scriptvedit.context import current_project
@@ -148,19 +147,9 @@ _SIG_DIGITS = 5
 
 # --- 小さな道具 ---
 
-def _clamp01(v):
-    return 0.0 if v <= 0.0 else (1.0 if v >= 1.0 else v)
-
-
-def _ease_io(u):
-    """ease_in_out_cubic"""
-    u = _clamp01(u)
-    return 4 * u * u * u if u < 0.5 else 1 - (-2 * u + 2) ** 3 / 2
-
-
 def _ease_out(u):
     """ease_out_cubic"""
-    u = _clamp01(u)
+    u = fk.clamp01(u)
     return 1 - (1 - u) ** 3
 
 
@@ -168,7 +157,7 @@ def _seg(p, a, b):
     """p（0..1）のうち [a, b] の区間の進み（0..1）"""
     if b <= a:
         return 1.0 if p >= b else 0.0
-    return _clamp01((p - a) / (b - a))
+    return fk.clamp01((p - a) / (b - a))
 
 
 def _is_num(v):
@@ -201,20 +190,6 @@ def _check_text(fn, name, v):
     if not isinstance(v, str) or not v.strip():
         raise ValueError(f"{fn}: {name} は空でない文字列で指定してください: {v!r}")
     return v
-
-
-def _check_at(fn, at):
-    _require_number(fn, "at", at, 0, None)
-    return float(at)
-
-
-def _check_dur(fn, dur, kind):
-    if dur is None:
-        return _DUR[kind]
-    _require_number(fn, "dur", dur, 0, 600)
-    if dur <= 0:
-        raise ValueError(f"{fn}: dur は 0 より大きくしてください: {dur!r}")
-    return float(dur)
 
 
 def _overlap(a, b, m=0.0):
@@ -616,7 +591,7 @@ class Timeline:
     # --- 要素 ---
 
     def x(self, v):
-        """軸の値 → キャンバスの x（px。端数あり）"""
+        """軸の値 → キャンバスの x（px。端数あり）。"""
         return self._axis.x(self._axis.num("v", v))
 
     def _add(self, item):
@@ -649,7 +624,8 @@ class Timeline:
             raise ValueError(f"{fn}: card=True には label が要ります")
         return self._add({
             "kind": "mark", "v": f, "label": label, "note": note,
-            "at": _check_at(fn, at), "dur": _check_dur(fn, dur, "mark"),
+            "at": fk.sec(fn, "at", at),
+            "dur": _DUR["mark"] if dur is None else fk.dur(fn, "dur", dur),
             "enter": _require_choice(fn, "enter", enter, _MARK_ENTERS),
             "side": _require_choice(fn, "side", side, _SIDES),
             "color": self._color(fn, color), "text_color": self._color(fn, text_color),
@@ -678,7 +654,8 @@ class Timeline:
         return self._add({
             "kind": "span", "a": fa, "b": fb, "label": _check_text(fn, "label", label),
             "note": _check_text(fn, "note", note), "row": row,
-            "at": _check_at(fn, at), "dur": _check_dur(fn, dur, "span"),
+            "at": fk.sec(fn, "at", at),
+            "dur": _DUR["span"] if dur is None else fk.dur(fn, "dur", dur),
             "enter": _require_choice(fn, "enter", enter, _SPAN_ENTERS),
             "side": _require_choice(fn, "side", side, _SIDES),
             "color": self._color(fn, color), "text_color": self._color(fn, text_color),
@@ -698,7 +675,8 @@ class Timeline:
             raise ValueError(f"{fn}: b は a より後にしてください: {a!r}, {b!r}")
         return self._add({
             "kind": "bracket", "a": fa, "b": fb, "label": _check_text(fn, "label", label),
-            "at": _check_at(fn, at), "dur": _check_dur(fn, dur, "bracket"),
+            "at": fk.sec(fn, "at", at),
+            "dur": _DUR["bracket"] if dur is None else fk.dur(fn, "dur", dur),
             "enter": _require_choice(fn, "enter", enter, _BRACKET_ENTERS),
             "side": _require_choice(fn, "side", side, _SIDES),
             "color": self._color(fn, color), "text_color": self._color(fn, text_color)})
@@ -1179,16 +1157,8 @@ class Timeline:
         fps = _resolve_fps(fn, None)
         fps_frac = _fps_fraction(fps)
         n_frames = fk.n_frames_for(duration, fps_frac)
-        holder = {}
-
-        def draw(i):
-            r = holder.get("r")
-            if r is None:
-                r = holder["r"] = _Renderer(scene)
-            img = r.frame(float(Fraction(i) / fps_frac))
-            if i == n_frames - 1:
-                holder.pop("r", None)      # 作業領域（1080p で約 35MB の層）を手放す
-            return img
+        # 最後のコマの後は作業領域（1080p で約 35MB の層）を手放す（また呼ばれたら作り直す）
+        draw = fk.renderer_draw(lambda: _Renderer(scene), n_frames, fps_frac)
 
         sprites = [self._sprites[k] for k in sorted(self._sprites, key=repr)]
         text = fk.text_meta(sprites, width=self._W, height=self._H) if sprites else None
@@ -1279,7 +1249,7 @@ class _Renderer:
     def _progress(e, t):
         if e["enter"] == "cut":
             return 1.0 if t >= e["at"] - 1e-9 else 0.0
-        return _clamp01((t - e["at"]) / e["dur"])
+        return fk.clamp01((t - e["at"]) / e["dur"])
 
     def frame(self, t):
         sig = tuple(round(self._progress(e, t), _SIG_DIGITS) for e in self.s["items"])
@@ -1295,7 +1265,7 @@ class _Renderer:
     @staticmethod
     def _alpha(rgba, a):
         r, g, b, al = rgba
-        return (r, g, b, al * _clamp01(a))
+        return (r, g, b, al * fk.clamp01(a))
 
     def _draw(self, ps):
         s = self.s
@@ -1307,7 +1277,7 @@ class _Renderer:
             if e["kind"] != "span" or p <= 0:
                 continue
             if e["enter"] == "grow":
-                xb = e["xa"] + (e["xb"] - e["xa"]) * _ease_io(p)
+                xb = e["xa"] + (e["xb"] - e["xa"]) * fk.ease_io(p)
                 a = 1.0
             else:
                 xb, a = e["xb"], _ease_out(p)
@@ -1328,7 +1298,7 @@ class _Renderer:
                 elif e["enter"] == "cut":
                     g, a = 1.0, 1.0
                 else:
-                    g, a = _ease_io(_seg(p, 0.15, 0.65)), 1.0
+                    g, a = fk.ease_io(_seg(p, 0.15, 0.65)), 1.0
                 if g > 0 and abs(y1 - y0) * g > 0.5:
                     for ya, yb in _stem_pieces(y0, y0 + (y1 - y0) * g, cuts):
                         fk.polyline(dst, [(x, ya), (x, yb)], self._alpha(pal["line"], a),
@@ -1338,7 +1308,7 @@ class _Renderer:
                         (e["xb"], e["line_y"]), (e["xb"], e["near_y"])]
                 if e["enter"] == "grow":
                     total = 2 * abs(e["line_y"] - e["near_y"]) + (e["xb"] - e["xa"])
-                    path = _cut(path, total * _ease_io(_seg(p, 0.0, 0.7)))
+                    path = _cut(path, total * fk.ease_io(_seg(p, 0.0, 0.7)))
                     a = 1.0
                 else:
                     a = _ease_out(p)
@@ -1461,7 +1431,12 @@ def _stem_pieces(y0, y1, cuts):
 
 
 def _cut(pts, length):
-    """折れ線を始点から弧長 length で切る（0 なら点1つ）"""
+    """折れ線を始点から弧長 length で切る（0 なら点1つ）。
+
+    fk.cut_path とは、切る点が線分の始点に重なるとき（length が 0 など）の扱いが違う
+    （こちらは点を足さない。cut_path は同じ点を2つ並べる）。括弧の線の端の絵が変わりうるので
+    cut_path へ置き換えない。
+    """
     out = [pts[0]]
     acc = 0.0
     for i in range(len(pts) - 1):

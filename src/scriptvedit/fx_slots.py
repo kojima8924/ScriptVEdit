@@ -143,19 +143,9 @@ _NUMERIC_RE = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
 
 # --- 小道具 ---
 
-def _clamp01(u):
-    return 0.0 if u <= 0.0 else (1.0 if u >= 1.0 else u)
-
-
-def _ease(u):
-    """ease_in_out_cubic"""
-    u = _clamp01(u)
-    return 4.0 * u * u * u if u < 0.5 else 1.0 - (2.0 - 2.0 * u) ** 3 / 2.0
-
-
 def _ease_out(u):
     """ease_out_cubic"""
-    u = _clamp01(u)
+    u = fk.clamp01(u)
     return 1.0 - (1.0 - u) ** 3
 
 
@@ -163,7 +153,7 @@ def _prog(t, t0, dur):
     """t0 から dur 秒の進み具合 0..1（dur=0 は t0 で 0→1 に切り替わる）"""
     if dur <= 0:
         return 1.0 if t >= t0 else 0.0
-    return _clamp01((t - t0) / dur)
+    return fk.clamp01((t - t0) / dur)
 
 
 def _is_numeric(text):
@@ -186,16 +176,6 @@ def _check_int(fn, name, value, lo=None, hi=None):
         rng = f"{lo if lo is not None else ''}〜{hi if hi is not None else ''}"
         raise ValueError(f"{fn}: {name} は {rng} の範囲で指定してください: {value}")
     return value
-
-
-def _check_time(fn, t):
-    _require_number(fn, "t（Object の先頭からの秒）", t, 0, None)
-    return float(t)
-
-
-def _check_dur(fn, dur):
-    _require_number(fn, "dur", dur, 0, 600)
-    return float(dur)
 
 
 class _Overflow:
@@ -314,7 +294,7 @@ def _value_text(fn, v, where):
 class Slots:
     """slots() が返すビルダー（行と出来事を積んで build() で動画 Object にする）。
 
-    時刻 t はすべて「できた Object の先頭からの秒」。メソッドは self を返すので
+    時刻 at はすべて「できた Object の先頭からの秒」。メソッドは self を返すので
     つないで書ける。build() までは何も描かない。
     """
 
@@ -463,7 +443,7 @@ class Slots:
 
     # --- 出来事 ---
 
-    def fill(self, t, row, count, *, dur=1.0, order="left", source="right", spill=True,
+    def fill(self, at, row, count, *, dur=1.0, order="left", source="right", spill=True,
              spill_visible=24):
         """角丸の塊が source 側から流れ込み、order の側から詰まる（上限を超えた分はあふれる）。
 
@@ -479,20 +459,23 @@ class Slots:
         if not isinstance(spill, bool):
             raise ValueError(f"{fn}: spill は True / False で指定してください: {spill!r}")
         _check_int(fn, "spill_visible", spill_visible, 0, 200)
-        self._add(fn, "fill", t, dur, row=r["name"], count=count, order=order,
+        self._add(fn, "fill", at, dur, row=r["name"], count=count, order=order,
                   source=source, spill=spill, spill_visible=spill_visible)
         return self
 
-    def read(self, t, row, index, *, dur=0.3):
-        """三角の針が index まで等速で歩く（範囲外なら行の外の区画「?」へ出て accent になる。
-        ghost の番号はその点線の箱へ。区画は一番外の ghost のさらに外に置く）。"""
+    def read(self, at, row, index, *, dur=0.3):
+        """三角の針が index まで等速で歩く。
+
+        範囲外の番号なら行の外の区画「?」へ出て accent になる。ghost の番号はその点線の箱へ
+        歩く。区画は一番外の ghost のさらに外に置く。
+        """
         fn = "slots.read"
         r = self._event_row(fn, row)
         p = self._pos(fn, r, index, allow_out=True)
-        self._add(fn, "read", t, dur, row=r["name"], p=p)
+        self._add(fn, "read", at, dur, row=r["name"], p=p)
         return self
 
-    def link(self, t, a, b, *, dur=0.5, label=None):
+    def link(self, at, a, b, *, dur=0.5, label=None):
         """(行, 番号) から (行, 番号) へ矢印が伸びる（行き先が範囲外か ghost なら先が accent）。"""
         fn = "slots.link"
         ends = []
@@ -505,10 +488,10 @@ class Slots:
             raise ValueError(f"{fn}: 始点と終点が同じ箱です: {a!r}")
         if label is not None and not isinstance(label, str):
             raise ValueError(f"{fn}: label は文字列で指定してください: {label!r}")
-        self._add(fn, "link", t, dur, a=list(ends[0]), b=list(ends[1]), label=label)
+        self._add(fn, "link", at, dur, a=list(ends[0]), b=list(ends[1]), label=label)
         return self
 
-    def put(self, t, row, index, text, *, dur=0.4):
+    def put(self, at, row, index, text, *, dur=0.4):
         """札が上から降りて箱に収まる。"""
         fn = "slots.put"
         r = self._event_row(fn, row)
@@ -516,44 +499,44 @@ class Slots:
         text = _value_text(fn, text, "text")
         if not text:
             raise ValueError(f"{fn}: text は空でない文字列で指定してください")
-        self._add(fn, "put", t, dur, row=r["name"], p=p, text=text)
+        self._add(fn, "put", at, dur, row=r["name"], p=p, text=text)
         return self
 
-    def set(self, t, row, index, value, *, dur=0.3):
+    def set(self, at, row, index, value, *, dur=0.3):
         """古い字が上へ抜け、新しい字が下から入る。"""
         fn = "slots.set"
         r = self._event_row(fn, row)
         p = self._pos(fn, r, index)
-        self._add(fn, "set", t, dur, row=r["name"], p=p,
+        self._add(fn, "set", at, dur, row=r["name"], p=p,
                   text=_value_text(fn, value, "value"))
         return self
 
-    def mark(self, t, row, index, *, color="accent", style="frame"):
+    def mark(self, at, row, index, *, color="accent", style="frame"):
         """箱に印を付ける（style='frame' は枠の色、'fill' は中を塗る）。"""
         fn = "slots.mark"
         r = self._event_row(fn, row)
         p = self._pos(fn, r, index)
         _require_choice(fn, "style", style, _MARK_STYLES)
         rgba = self._mark_color(fn, color)
-        self._add(fn, "mark", t, 0.0, row=r["name"], p=p, rgba=list(rgba), style=style)
+        self._add(fn, "mark", at, 0.0, row=r["name"], p=p, rgba=list(rgba), style=style)
         return self
 
-    def unmark(self, t, row, index):
+    def unmark(self, at, row, index):
         """mark の印を外す。"""
         fn = "slots.unmark"
         r = self._event_row(fn, row)
         p = self._pos(fn, r, index)
-        self._add(fn, "unmark", t, 0.0, row=r["name"], p=p)
+        self._add(fn, "unmark", at, 0.0, row=r["name"], p=p)
         return self
 
-    def to_str(self, t, row):
+    def to_str(self, at, row):
         """各箱の数の両側に引用符が現れる（数を文字列として見せる）。"""
         fn = "slots.to_str"
         r = self._event_row(fn, row)
-        self._add(fn, "to_str", t, 0.0, row=r["name"])
+        self._add(fn, "to_str", at, 0.0, row=r["name"])
         return self
 
-    def compare(self, t, row, i, j, *, by="str", dur=0.6):
+    def compare(self, at, row, i, j, *, by="str", dur=0.6):
         """2つの箱を少し持ち上げて比べ、間に不等号を出す（by='str' は最初に違う字を囲む）。"""
         fn = "slots.compare"
         r = self._event_row(fn, row)
@@ -562,10 +545,10 @@ class Slots:
         if pi == pj:
             raise ValueError(f"{fn}: 同じ箱どうしは比べられません: {i}")
         _require_choice(fn, "by", by, _COMPARE_BY)
-        self._add(fn, "compare", t, dur, row=r["name"], i=pi, j=pj, by=by)
+        self._add(fn, "compare", at, dur, row=r["name"], i=pi, j=pj, by=by)
         return self
 
-    def swap(self, t, row, i, j, *, dur=0.5):
+    def swap(self, at, row, i, j, *, dur=0.5):
         """2つの箱の中身が上下に分かれた弧で入れ替わる（交差しない）。"""
         fn = "slots.swap"
         r = self._event_row(fn, row)
@@ -573,10 +556,10 @@ class Slots:
         pj = self._pos(fn, r, j)
         if pi == pj:
             raise ValueError(f"{fn}: 同じ箱どうしは入れ替えられません: {i}")
-        self._add(fn, "swap", t, dur, row=r["name"], i=pi, j=pj)
+        self._add(fn, "swap", at, dur, row=r["name"], i=pi, j=pj)
         return self
 
-    def halt(self, t, *, style="dim", dur=0.3):
+    def halt(self, at, *, style="dim", dur=0.3):
         """止まった印（'dim' は全体の不透明度を 0.45 に、'freeze' は以後動かない）。
 
         dim を何度呼んでも 0.45 より薄くはならない（掛け合わせない）。
@@ -584,7 +567,7 @@ class Slots:
         fn = "slots.halt"
         self._check_open(fn)
         _require_choice(fn, "style", style, _HALT_STYLES)
-        self._add(fn, "halt", t, dur, style=style)
+        self._add(fn, "halt", at, dur, style=style)
         return self
 
     # --- 組み立て ---
@@ -592,7 +575,7 @@ class Slots:
     def build(self, duration=None):
         """動画 Object を作る（framekit.build の生成物。obj.figure で寸法・位置が引ける）。
 
-        duration: 秒。None は「最後の出来事の終わり＋1.0 秒」。出来事（t + dur）が
+        duration: 秒。None は「最後の出来事の終わり＋1.0 秒」。出来事（at + dur）が
             duration を過ぎると ValueError（映らない出来事を黙って捨てない）
         表示は frames() と同じく time() で決める（引数なしの time() は図の尺ぶん。
         長く出すと最後のコマが残る）。
@@ -654,8 +637,10 @@ class Slots:
         pal = {k: v for k, v in self._rgba.items() if v is not None and k not in ("bg", "halo")}
         return fk.color(fn, color, pal)
 
-    def _add(self, fn, kind, t, dur, **fields):
-        ev = {"k": kind, "t": _check_time(fn, t), "dur": _check_dur(fn, dur),
+    def _add(self, fn, kind, at, dur, **fields):
+        # 鍵に入るキーは "t"（引数の名前は at。キーを変えると鍵が変わる）。
+        # dur は 0（一瞬で切り替わる）も通す
+        ev = {"k": kind, "t": fk.sec(fn, "at", at), "dur": fk.dur(fn, "dur", dur, zero=True),
               "seq": len(self._events)}
         ev.update(fields)
         self._events.append(ev)
@@ -1412,7 +1397,7 @@ class _Plan:
         def x_at(y):
             if abs(y1 - y0) < 1e-9:
                 return max(x0, x1)
-            u = _clamp01((y - y0) / (y1 - y0))
+            u = fk.clamp01((y - y0) / (y1 - y0))
             return x0 + (x1 - x0) * u
 
         x_line = max(x_at(my - h / 2.0 - 8.0), x_at(my + h / 2.0 + 8.0))
@@ -2208,7 +2193,7 @@ class _Renderer:
         # halt(dim) を2回呼んでも 0.45 より薄くしない（掛け合わせず、一番進んだものを取る）
         dim = 1.0
         for (t0, dur) in p.halts_dim:
-            dim = min(dim, 1.0 - (1.0 - _DIM_ALPHA) * _ease(_prog(t, t0, dur)))
+            dim = min(dim, 1.0 - (1.0 - _DIM_ALPHA) * fk.ease_io(_prog(t, t0, dur)))
         if abs(dim - self._out_dim) > 1e-9:
             self._out = self._to_straight(canvas, dim)
             self._out_dim = dim
@@ -2622,7 +2607,7 @@ class _Renderer:
         busy = self._busy_now(r, t)
         # 範囲外の区画（斜線と「?」）
         for zp, z in sorted(r.zones.items()):
-            a = _ease(_prog(t, z["appear"], 0.25))
+            a = fk.ease_io(_prog(t, z["appear"], 0.25))
             if a <= 0:
                 continue
             acc = 0.0 if z["accent"] is None else _prog(t, z["accent"], 0.12)
@@ -2725,9 +2710,9 @@ class _Renderer:
         for c in p.compares[r.name]:
             if t < c["t0"]:
                 continue
-            up = _ease(_prog(t, c["t0"], 0.35 * c["dur"]))
+            up = fk.ease_io(_prog(t, c["t0"], 0.35 * c["dur"]))
             if c["rel0"] is not None and t >= c["rel0"]:
-                up *= 1.0 - _ease(_prog(t, c["rel0"], c["rel1"] - c["rel0"]))
+                up *= 1.0 - fk.ease_io(_prog(t, c["rel0"], c["rel1"] - c["rel0"]))
             if up > 0:
                 for q in (c["i"], c["j"]):
                     out[q] = min(out.get(q, 0.0), -p.lift * up)
@@ -2749,7 +2734,7 @@ class _Renderer:
                 state = ("off", te)
         if last_mark is None or state is None:
             return 0.0, None, None
-        u = _ease(_prog(t, state[1], 0.2))
+        u = fk.ease_io(_prog(t, state[1], 0.2))
         lvl = u if state[0] == "on" else 1.0 - u
         return lvl, last_mark[0], last_mark[1]
 
@@ -2757,7 +2742,7 @@ class _Renderer:
         ts = self.p.quoted_at.get(row)
         if ts is None or t < ts:
             return 0.0
-        return _ease(_prog(t, ts, 0.3))
+        return fk.ease_io(_prog(t, ts, 0.3))
 
     def _card(self, canvas, X, Y, w, alpha=1.0, clip=None):
         """札（箱と同じ形の地と枠。字が長ければ横に広い）を中心 (X, Y) px に描く"""
@@ -2837,16 +2822,16 @@ class _Renderer:
         C = p.C
         k = an["k"]
         lift = lift if lift is not None else self._lifts(r, t)
-        u = _ease(_prog(t, an["t0"], an["t1"] - an["t0"]))
+        u = fk.ease_io(_prog(t, an["t0"], an["t1"] - an["t0"]))
         if k == "put":
             q = an["p"]
             x = p.col_x(r.col_of[q]) + C / 2.0
             cy = r.y + C / 2.0 + lift.get(q, 0.0)
             if an["old"][0] is not None or an["old"][1]:
-                self._content(canvas, r, an["old"], x, cy, t, alpha=1.0 - _clamp01(u / 0.4),
+                self._content(canvas, r, an["old"], x, cy, t, alpha=1.0 - fk.clamp01(u / 0.4),
                               q=q)
             y = cy - 1.1 * C * (1.0 - u)
-            self._content(canvas, r, an["new"], x, y, t, alpha=_clamp01(u / 0.35), q=q)
+            self._content(canvas, r, an["new"], x, y, t, alpha=fk.clamp01(u / 0.35), q=q)
         elif k == "set":
             q = an["p"]
             x = p.col_x(r.col_of[q]) + C / 2.0
@@ -2887,9 +2872,9 @@ class _Renderer:
         弧の高さが cell の 0.35 倍を超えてから 0.2 倍ぶんで 1 になる（番号の帯の上を通る間）。
         """
         p = self.p
-        u = _ease(_prog(t, an["t0"], an["t1"] - an["t0"]))
+        u = fk.ease_io(_prog(t, an["t0"], an["t1"] - an["t0"]))
         dy = p._swap_h(r, an["i"], an["j"]) * math.sin(math.pi * u)
-        return _clamp01((dy - 0.35 * p.C) / (0.2 * p.C))
+        return fk.clamp01((dy - 0.35 * p.C) / (0.2 * p.C))
 
     def swap_positions(self, r, an, t, lift=None):
         """swap の 2 つの中身の位置（設計座標）。左の中身は上の弧、右の中身は下の弧を通る。
@@ -2900,7 +2885,7 @@ class _Renderer:
         p = self.p
         C = p.C
         lift = lift if lift is not None else self._lifts(r, t)
-        u = _ease(_prog(t, an["t0"], an["t1"] - an["t0"]))
+        u = fk.ease_io(_prog(t, an["t0"], an["t1"] - an["t0"]))
         xi = p.col_x(r.col_of[an["i"]]) + C / 2.0
         xj = p.col_x(r.col_of[an["j"]]) + C / 2.0
         h = p._swap_h(r, an["i"], an["j"])
@@ -2953,9 +2938,9 @@ class _Renderer:
             prog = 1.0
         else:
             a0, a1 = times[k - 1], times[k]
-            prog = (k + _clamp01((t - a0) / max(1e-9, a1 - a0))) / len(times)
+            prog = (k + fk.clamp01((t - a0) / max(1e-9, a1 - a0))) / len(times)
         prog = prog * len(times) / max(1, g["size"])
-        self._dots(canvas, r, c, 1.0 - 0.8 * _clamp01(prog * 3.0))
+        self._dots(canvas, r, c, 1.0 - 0.8 * fk.clamp01(prog * 3.0))
         if t < times[0] - 0.2:
             return
         bt = max(4.0, 0.16 * C)
@@ -2972,7 +2957,7 @@ class _Renderer:
             xx0, yy0, m = self._cached_at(("band", round(th, 3), Lq), p.X(x0),
                                           p.Y(cy - bt / 2.0), make)
             self._over(canvas, xx0, yy0, m, "fill")
-        a = _ease(_prog(t, times[0] - 0.2, 0.2))
+        a = fk.ease_io(_prog(t, times[0] - 0.2, 0.2))
         self._text(canvas, str(k), p.X(x + C / 2.0), p.Y(r.y - 8 - p.idx_h / 2.0),
                    p.L(p.IS), "muted", alpha=a, mono=True)
 
@@ -3040,10 +3025,10 @@ class _Renderer:
         if c["rel0"] is not None and t >= c["rel0"]:
             # 枠と不等号は下ろし始めの _MARK_FADE 秒で消す（続けて swap / set が来ても、
             # ease_in_out で字がほとんど動かないうちに消えるので、空の枠が浮かない）
-            fade = 1.0 - _ease(_prog(t, c["rel0"], _MARK_FADE))
+            fade = 1.0 - fk.ease_io(_prog(t, c["rel0"], _MARK_FADE))
         if fade <= 0:
             return
-        fa = _ease(_prog(t, c["t0"] + 0.35 * dur, 0.25 * dur)) * fade
+        fa = fk.ease_io(_prog(t, c["t0"] + 0.35 * dur, 0.25 * dur)) * fade
         if fa > 0:
             for q, k in c["frames"].items():
                 box = self.char_box(r, q, k, t, lift)
@@ -3052,7 +3037,7 @@ class _Renderer:
                 gx0, gy0, gx1, gy1 = box
                 mm = self._ring(gx0, gy0, gx1, gy1, p.L(4.0), max(2.0, p.L(3.0)))
                 self._over(canvas, mm[0], mm[1], mm[2], "accent", alpha=fa)
-        sa = _ease(_prog(t, c["t0"] + 0.55 * dur, 0.25 * dur)) * fade
+        sa = fk.ease_io(_prog(t, c["t0"] + 0.55 * dur, 0.25 * dur)) * fade
         if sa > 0:
             xl = p.col_x(r.col_of[c["left"]]) + C / 2.0
             xr = p.col_x(r.col_of[c["right"]]) + C / 2.0
@@ -3106,7 +3091,7 @@ class _Renderer:
                 bad_lvl = (1.0 - _prog(t, seg["t0"], 0.12)) if prev_bad else 0.0
             else:
                 bad_lvl = 0.0
-        alpha = _ease(_prog(t, segs[0]["t0"], 0.15))
+        alpha = fk.ease_io(_prog(t, segs[0]["t0"], 0.15))
         X, Y0 = self.pointer_xy(r, x)
         h, w = p.L(p.ptr_h), p.L(p.ptr_w)
 
@@ -3129,7 +3114,7 @@ class _Renderer:
         p = self.p
         if t < lk["t0"]:
             return
-        u = _ease(_prog(t, lk["t0"], lk["t1"] - lk["t0"]))
+        u = fk.ease_io(_prog(t, lk["t0"], lk["t1"] - lk["t0"]))
         pts = [(p.X(x), p.Y(y)) for x, y in lk["pts"]]
         seglens = [math.dist(pts[k], pts[k + 1]) for k in range(len(pts) - 1)]
         total = sum(seglens)
@@ -3173,7 +3158,7 @@ class _Renderer:
         if lvl > 0.0:
             self._over(canvas, mm[0], mm[1], mm[2], "accent", alpha=lvl)
         if lk["label"]:
-            a = _clamp01(u * 2.0 - 0.6)
+            a = fk.clamp01(u * 2.0 - 0.6)
             mx, my, align = lk["label_pos"]
             lines = lk["label"].split("\n")
             lh = p.IS * 1.25
@@ -3192,7 +3177,7 @@ class _Renderer:
                 e = _ease_out(u)
                 x = fl["x0"] + (fl["x1"] - fl["x0"]) * e
                 y = fl["y"] + lift.get(fl["p"], 0.0) * e     # 持ち上がった箱へは持ち上げて入る
-                self._block(canvas, p.X(x), p.Y(y), 0.0, "fill", _clamp01(u / 0.2),
+                self._block(canvas, p.X(x), p.Y(y), 0.0, "fill", fk.clamp01(u / 0.2),
                             outline=True)
         acc_rgb = self.col["accent"]
         fill_rgb = self.col["fill"]
@@ -3203,7 +3188,7 @@ class _Renderer:
                 u = (t - sp["start"]) / max(1e-9, sp["hit"] - sp["start"])
                 x = sp["x0"] + (sp["hx"] - sp["x0"]) * u
                 y = sp["y"] + (sp["hy"] - sp["y"]) * u
-                self._block(canvas, p.X(x), p.Y(y), 0.0, "fill", _clamp01(u / 0.2),
+                self._block(canvas, p.X(x), p.Y(y), 0.0, "fill", fk.clamp01(u / 0.2),
                             outline=True)
         for sp in fs["spills"]:
             if t < sp["hit"] or t >= sp["hit"] + sp["fall"]:
@@ -3213,16 +3198,16 @@ class _Renderer:
             y = sp["hy"] + sp["vy"] * tt + 0.5 * sp["g"] * tt * tt
             # 当たった瞬間に accent（混ぜた中間色を長く見せない）。不透明のまま落ち、
             # 最後の 40% で消える（そのころには行の下へ抜けている）
-            mix = _clamp01(tt / 0.05)
+            mix = fk.clamp01(tt / 0.05)
             rgb = fill_rgb * (1.0 - mix) + acc_rgb * mix
-            a = 1.0 - _clamp01((tt / sp["fall"] - 0.6) / 0.4)
+            a = 1.0 - fk.clamp01((tt / sp["fall"] - 0.6) / 0.4)
             self._block(canvas, p.X(x), p.Y(y), sp["omega"] * tt, None, a, rgb=rgb,
                         outline=True)
         cnt = fs["count"]
         if cnt is not None and t >= cnt["t0"]:
             # あふれの札（数はあふれが線に着くたびに増える）
             px, py, align = fs["plus_pos"]
-            a = _ease(_prog(t, cnt["t0"], 0.15))
+            a = fk.ease_io(_prog(t, cnt["t0"], 0.15))
             self._text(canvas, p.count_text(r, t), p.X(px), p.Y(py), p.L(p.note_size()),
                        "accent", alpha=a, align=align)
 
@@ -3258,17 +3243,17 @@ def slots(*, cell=64, gap=8, row_gap=56, padding=24, size=None, font=None, mono_
       offset=, overflow_label='total')。overflow_label はあふれの札（'total' 入った数の合計
       「400件」/ 'over' 上限を超えた数 / 'undrawn' 描かなかった塊の数 / None / 書式の文字列）
 
-    出来事（t は秒）:
-      s.fill(t, row, count, dur=1.0, order='left', source='right', spill=True, spill_visible=24)
-      s.read(t, row, index, dur=0.3)       針が等速で歩く。範囲外は区画「?」へ出て accent
-      s.link(t, (row_a, i), (row_b, j), dur=0.5, label=None)
-      s.put(t, row, index, text, dur=0.4)  札が上から降りて箱に収まる
-      s.set(t, row, index, value, dur=0.3) 古い字が上へ抜け、新しい字が下から入る
-      s.mark(t, row, index, color='accent', style='frame'|'fill') / s.unmark(t, row, index)
-      s.to_str(t, row)                     各箱の数の両側に引用符が現れる
-      s.compare(t, row, i, j, by='str'|'num', dur=0.6)
-      s.swap(t, row, i, j, dur=0.5)        上下に分かれた弧で入れ替わる
-      s.halt(t, style='dim'|'freeze', dur=0.3)
+    出来事（at は秒）:
+      s.fill(at, row, count, dur=1.0, order='left', source='right', spill=True, spill_visible=24)
+      s.read(at, row, index, dur=0.3)       針が等速で歩く。範囲外は区画「?」へ出て accent
+      s.link(at, (row_a, i), (row_b, j), dur=0.5, label=None)
+      s.put(at, row, index, text, dur=0.4)  札が上から降りて箱に収まる
+      s.set(at, row, index, value, dur=0.3) 古い字が上へ抜け、新しい字が下から入る
+      s.mark(at, row, index, color='accent', style='frame'|'fill') / s.unmark(at, row, index)
+      s.to_str(at, row)                     各箱の数の両側に引用符が現れる
+      s.compare(at, row, i, j, by='str'|'num', dur=0.6)
+      s.swap(at, row, i, j, dur=0.5)        上下に分かれた弧で入れ替わる
+      s.halt(at, style='dim'|'freeze', dur=0.3)
     obj = s.build(duration=None) の obj.figure.cell_xy(row, index) は箱の中心の px、
     obj.figure.rows は行の情報、obj.figure.frame(t) は 1 コマの RGBA 配列。
     """

@@ -3,7 +3,12 @@
 
 固定すること:
   - norm（鍵の正規形）・easing（数値と鍵）・pace（拍の時刻）・sec_frame
+  - 図が共有する小物: sec・dur の範囲（dur は 0 で ValueError、zero=True で 0.0、負と 3600 超は
+    ValueError）・renderer_draw（最初の呼び出しで作り、最後のコマの後に手放して作り直す）・
+    cut_path（長さ 0・途中・全長超）・clamp01・ease_io
   - label の画素が text_image の PNG と一致する（3書体）
+  - plate の札が chart の今の値の札（plate を入れる前の作り）と画素まで同じ（明るい板・
+    暗い板）。fill の既定は _PLATE。width= は板の幅を固定して字を中央に置く
   - 描画の正確さ: dots の α の量の保存と重心の連続な移動、polyline の幅と破線の長さ、
     blit の整数位置での画素の不変と端数位置での重心の移動、rect / circle / hatch、
     斜めの縁でも α の量が揺れない、円の面積の偏りが無い、多角形の内外、0 長の破線、
@@ -192,6 +197,88 @@ def test_sec_frame_matches_stillseq_rounding():
     assert fk.n_frames_for(2, 30) == 60
 
 
+def test_sec_is_zero_or_more_without_upper_bound():
+    assert fk.sec("t", "at", 0) == 0.0
+    assert type(fk.sec("t", "at", 2)) is float
+    assert fk.sec("t", "at", 36001.5) == 36001.5           # 上限なし
+    assert fk.sec("t", "at", None, none=True) is None      # none=True だけ None を通す
+    for bad in (None, -0.001, float("nan"), float("inf"), "1", True, lambda u: u):
+        with pytest.raises(ValueError, match="t: at "):
+            fk.sec("t", "at", bad)
+
+
+def test_dur_is_positive_up_to_3600_and_zero_only_when_allowed():
+    assert fk.dur("t", "dur", 0.25) == 0.25
+    assert type(fk.dur("t", "dur", 2)) is float
+    assert fk.dur("t", "dur", 3600) == 3600.0
+    with pytest.raises(ValueError, match="0 より大きく"):
+        fk.dur("t", "dur", 0)
+    assert fk.dur("t", "dur", 0, zero=True) == 0.0
+    for zero in (False, True):
+        for bad in (-0.5, -1, 3600.001, 7200, None, float("nan"), float("inf"), "1", True):
+            with pytest.raises(ValueError, match="t: dur "):
+                fk.dur("t", "dur", bad, zero=zero)
+
+
+def test_renderer_draw_makes_once_and_remakes_after_the_last_frame():
+    """最初の呼び出しで make()、i/fps 秒のコマを返し、最後のコマの後は手放して作り直す"""
+    from fractions import Fraction
+    made = []
+
+    class Renderer:
+        def __init__(self):
+            made.append(self)
+            self.seen = []
+
+        def frame(self, t):
+            self.seen.append(t)
+            return ("frame", t)
+
+    class Broken(Renderer):
+        def frame(self, t):
+            raise RuntimeError("描けない")
+
+    fps = Fraction(30000, 1001)
+    draw = fk.renderer_draw(Renderer, 3, fps)
+    assert made == []                                      # 描くまで作らない（dry_run は描かない）
+    assert draw(0) == ("frame", 0.0)
+    assert draw(1) == ("frame", float(Fraction(1) / fps))
+    assert len(made) == 1                                  # コマごとには作り直さない
+    assert draw(2) == ("frame", float(Fraction(2) / fps))  # 最後のコマ → 手放す
+    assert made[0].seen == [float(Fraction(i) / fps) for i in range(3)]
+    assert draw(1) == ("frame", float(Fraction(1) / fps))  # 描き直しは作り直してから
+    assert len(made) == 2 and made[1].seen == [float(Fraction(1) / fps)]
+    # 最後のコマで描画役が例外を投げても手放す（次は作り直す）
+    bad = fk.renderer_draw(Broken, 1, fps)
+    with pytest.raises(RuntimeError):
+        bad(0)
+    with pytest.raises(RuntimeError):
+        bad(0)
+    assert len(made) == 4
+    with pytest.raises(TypeError, match="make"):
+        fk.renderer_draw(None, 3, fps)
+
+
+def test_cut_path_length_zero_middle_and_past_the_end():
+    pts = [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)]
+    assert fk.cut_path(pts, 0) == [(0.0, 0.0), (0.0, 0.0)]          # 始点を2つ
+    assert fk.cut_path(pts, 4) == [(0.0, 0.0), (4.0, 0.0)]
+    assert fk.cut_path(pts, 12.5) == [(0.0, 0.0), (10.0, 0.0), (10.0, 2.5)]
+    assert fk.cut_path(pts, 15) == [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)]
+    assert fk.cut_path(pts, 100) == pts                              # 全長を超えたら全部
+    assert not hasattr(fk, "_cut_path")                              # 別名は残さない
+
+
+def test_clamp01_and_ease_io():
+    assert [fk.clamp01(v) for v in (-1, 0, 0.3, 1, 2)] == [0.0, 0.0, 0.3, 1.0, 1.0]
+    assert (fk.ease_io(-3), fk.ease_io(0), fk.ease_io(0.5), fk.ease_io(1), fk.ease_io(3)) == (
+        0.0, 0.0, 0.5, 1.0, 1.0)
+    f, _key = fk.easing("t", "ease_in_out_cubic")
+    for u in (0.1, 0.25, 0.4, 0.6, 0.75, 0.9):
+        assert fk.ease_io(u) == pytest.approx(f(u), abs=1e-12)        # ease_in_out_cubic
+        assert fk.ease_io(u) == pytest.approx(1 - fk.ease_io(1 - u))   # 点対称
+
+
 def test_pace_rules():
     starts, end = fk.pace(8, first=0.5, slow=2, ratio=0.5, fps=30)
     d = np.diff(starts)
@@ -325,6 +412,98 @@ def test_label_accepts_tuple_colors_and_base():
     assert 0 <= x < a.w and 0 < y < a.h       # 行頭の x と1行目のベースライン
     with pytest.raises(TypeError, match="もしかして: border"):
         fk.label("t", "あ", font=font, bordr=2)
+
+
+def _chart_readout_before(fn, content, size, rgba, font, weight):
+    """fk.plate を入れる前の chart の今の値の札の作り（fx_chart の _make_text の板の枝と
+    _pill_text をそのまま写したもの）。fk.plate がこれと画素まで同じであることを見る"""
+    r, g, b = rgba[:3]
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    pill = (0x14, 0x16, 0x1A, 255) if lum > 140 else (255, 255, 255, 255)
+    pad = (int(round(float(size) * 0.38)), int(round(float(size) * 0.14)))
+    return fk.label(fn, content, size=size, font=font, weight=weight, color=tuple(pill),
+                    background=tuple(rgba), background_radius=int(round(float(size) * 0.28)),
+                    padding=pad)
+
+
+def _forget_sprites():
+    """label のプロセス内メモを空にする（比べる2枚を別々に描かせる）"""
+    with fk._SPRITE_LOCK:
+        fk._SPRITE_MEMO.clear()
+
+
+@pytest.mark.parametrize("board", ["light", "dark"])
+def test_plate_matches_chart_readout_pixels(board):
+    """fk.plate の札が、chart の今の値の札（plate を入れる前の作り）と画素まで同じ。
+
+    明るい板（白い系列の札。字は暗い）と暗い板（赤い系列の札。字は白い）の両方。
+    chart の札（fx_chart._make_text）も今は fk.plate で作るので、同じ画素になる。
+    """
+    from scriptvedit import fx_chart
+    font = _jp_font()
+    pal = fk.palette("chart")
+    rgba = pal["fg"] if board == "light" else pal["accent"]
+    for size in (36, 28.5):
+        want = _chart_readout_before("chart", "61.5万円", size, rgba, font, None)
+        _forget_sprites()
+        got = fk.plate("chart", "61.5万円", fill=tuple(rgba), size=size, font=font, weight=None)
+        assert np.array_equal(got.rgba, want.rgba), size
+        assert (got.w, got.h, got.base, got.sig) == (want.w, want.h, want.base, want.sig)
+        _forget_sprites()
+        chart_sp = fx_chart._make_text("chart", "61.5万円", size, rgba, True, font, None)
+        assert np.array_equal(chart_sp.rgba, want.rgba), size
+    # 字の色は板の明るさで決まる（明るい板は _PLATE の字、暗い板は白い字）
+    ink = fk._PLATE if board == "light" else (255, 255, 255, 255)
+    auto = fk.plate("chart", "61.5万円", fill=tuple(rgba), size=36, font=font)
+    explicit = fk.plate("chart", "61.5万円", fill=tuple(rgba), size=36, font=font, color=ink)
+    assert np.array_equal(auto.rgba, explicit.rgba)
+
+
+def test_plate_default_fill_weight_and_fixed_args():
+    font = _jp_font()
+    assert fk._PLATE == (20, 22, 26, 255)
+    a = fk.plate("t", "1995", size=28, font=font)
+    b = fk.plate("t", "1995", size=28, font=font, fill=(20, 22, 26, 255))
+    assert np.array_equal(a.rgba, b.rgba)
+    assert tuple(a.rgba[a.h // 2, 2]) == (20, 22, 26, 255)     # 左の余白は板の色（不透明）
+    # 太さの既定は付けない（可変でないフォントに weight を書くと label と同じ ValueError）
+    latin = _latin_font()
+    fk.plate("t", "Ab", size=30, font=latin)
+    with pytest.raises(ValueError):
+        fk.plate("t", "Ab", size=30, font=latin, weight=700)
+    # 板の形・幅は plate が決める（受けない書式）
+    for kw in ({"background": "red"}, {"background_radius": 3}, {"padding": 2},
+               {"canvas": (100, 40)}, {"align": "center"}):
+        with pytest.raises(TypeError, match="fill="):
+            fk.plate("t", "1995", size=28, font=font, **kw)
+
+
+def test_plate_width_fixes_the_plate_and_centers_the_text():
+    font = _jp_font()
+    nat = fk.plate("t", "1995", size=28, font=font)
+    width = nat.w + 41
+    sp = fk.plate("t", "1995", size=28, font=font, width=width)
+    assert (sp.w, sp.h) == (width, nat.h)                      # 高さは width を省いたときと同じ
+
+    def ink_box(s):
+        rgb = s.rgba[..., :3].astype(int)
+        ink = np.abs(rgb - np.array(fk._PLATE[:3])).sum(axis=2) > 300   # 白い字
+        rows, cols = np.flatnonzero(ink.any(axis=1)), np.flatnonzero(ink.any(axis=0))
+        return cols[0], rows[0], cols[-1] + 1, rows[-1] + 1
+
+    nx0, ny0, nx1, ny1 = ink_box(nat)
+    x0, y0, x1, y1 = ink_box(sp)
+    # 字は板の中央へ（字の箱の中心と板の中心のずれが、幅を省いた札と 1px 以内で同じ）
+    assert abs(((x0 + x1) / 2 - width / 2) - ((nx0 + nx1) / 2 - nat.w / 2)) <= 1.0
+    assert abs(y0 - ny0) <= 1 and abs(y1 - ny1) <= 1
+    # 同じ幅を渡せば、字の違う札も同じ寸法（目盛りの数字の札を揃える）
+    other = fk.plate("t", "2026", size=28, font=font, width=width)
+    assert (other.w, other.h) == (sp.w, sp.h)
+    with pytest.raises(ValueError, match="収まりません"):
+        fk.plate("t", "1995", size=28, font=font, width=nat.w // 2)
+    for bad in (120.5, True, "200", 1):
+        with pytest.raises(ValueError, match="width"):
+            fk.plate("t", "1995", size=28, font=font, width=bad)
 
 
 def test_font_ref_is_content_addressed(tmp_path):

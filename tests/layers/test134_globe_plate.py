@@ -18,7 +18,7 @@ LAND = [
 g = globe(projection="plate", size=(640, 320), land=LAND, view=(0, 10))
 g.night(datetime(2024, 7, 19, 4, 9, tzinfo=timezone.utc))
 g.points([(35.7, 139.7), (37.8, -122.4), (51.5, -0.1)])
-g.arc((35.7, 139.7), (37.8, -122.4), t=0.3, dur=1.2)    # 太平洋（日付変更線）を渡る
-g.ripple((37.8, -122.4), t=1.5)
+g.arc((35.7, 139.7), (37.8, -122.4), at=0.3, dur=1.2)    # 太平洋（日付変更線）を渡る
+g.ripple((37.8, -122.4), at=1.5)
 obj = g.build()
 obj.time(3) <= move(x=0.5, y=0.5, anchor="center")

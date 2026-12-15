@@ -6,8 +6,8 @@
 する（framekit.build。frames() と同じ qtrle・alpha つきの .mov）。
 
     g = glint("logos/acme.png", size=(640, 240))   # 枠に収めて中央（拡大もする）
-    g.enter(t=0.0)                                  # 0.5 秒で現れる（96% から等倍へ）
-    g.sweep(t=0.7)                                  # 0.7 秒から光が一度走る
+    g.enter(at=0.0)                                 # 0.5 秒で現れる（96% から等倍へ）
+    g.sweep(at=0.7)                                 # 0.7 秒から光が一度走る
     g.build().time(4) <= move(x=0.5, y=0.4, anchor="center")
 
 光の当て方
@@ -35,9 +35,9 @@
 
 出入り
 ------
-- enter(t, dur, scale, easing): t 秒から dur 秒で、不透明度 0 → 1・大きさ scale → 1。
+- enter(at, dur, scale, easing): at 秒から dur 秒で、不透明度 0 → 1・大きさ scale → 1。
   enter を積まなければ最初のコマから出ている。
-- exit(t, dur, scale, easing): t 秒から dur 秒で、不透明度 1 → 0・大きさ 1 → scale。
+- exit(at, dur, scale, easing): at 秒から dur 秒で、不透明度 1 → 0・大きさ 1 → scale。
 - 拡大縮小は framekit.warp_patch（端数位置・縮小は INTER_AREA → 双線形）。等倍の間は
   一度だけ写した絵を使い回す（止まっているロゴは毎コマ同じ画素）。
 
@@ -80,17 +80,6 @@ _CORE_MIX = 0.35                   # 芯の明るさの割合（残りがやわ�
 
 def _num(fn, name, value, lo=None, hi=None):
     return float(_require_number(fn, name, value, lo, hi))
-
-
-def _time(fn, name, value):
-    return _num(fn, name, value, 0, 36000)
-
-
-def _dur(fn, name, value):
-    v = _num(fn, name, value, 0, 600)
-    if v <= 0:
-        raise ValueError(f"{fn}: {name} は 0 より大きくしてください: {value!r}")
-    return v
 
 
 def _scale(fn, value):
@@ -246,7 +235,7 @@ def _sweep_pos(sw, t):
 
 class Glint:
     """glint() が返す組み立て役。光（sweep）と出入り（enter / exit）を積んで build() で
-    動画 Object にする。時刻 t はすべて build() で作る動画の先頭を 0 とした秒。
+    動画 Object にする。時刻 at はすべて build() で作る動画の先頭を 0 とした秒。
     メソッドは自分を返す。"""
 
     def __init__(self, path, img_size, size, matte, radius, palette):
@@ -265,9 +254,9 @@ class Glint:
         return (f"Glint({os.path.basename(self._path)} {w}x{h}, {self._size[0]}x{self._size[1]}, "
                 f"matte={self._matte}, sweep={len(self._sweeps)})")
 
-    def sweep(self, t=0, *, dur=0.9, angle=20, width=0.22, strength=0.45, color="white",
+    def sweep(self, at=0, *, dur=0.9, angle=20, width=0.22, strength=0.45, color="white",
               easing="ease_in_out_sine"):
-        """t 秒から dur 秒で、斜めの光の帯を画像の左から右へ一度通す。
+        """at 秒から dur 秒で、斜めの光の帯を画像の左から右へ一度通す。
 
         dur: 帯が画像の中身の外（左）から外（右）まで通る秒。
         angle: 帯の傾き（度。-60〜60。正で「/」、負で「\\」、0 で縦）。
@@ -278,40 +267,44 @@ class Glint:
         何回も通すときは sweep を続けて積む（重なってもよい）。
         """
         fn = "glint.sweep"
-        t = _time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         f, key = fk.easing(fn, easing)
         self._sweeps.append({
-            "t": t, "dur": _dur(fn, "dur", dur), "angle": _num(fn, "angle", angle, -60, 60),
+            "t": at, "dur": fk.dur(fn, "dur", dur), "angle": _num(fn, "angle", angle, -60, 60),
             "width": _num(fn, "width", width, 0.02, 1.0),
             "strength": _num(fn, "strength", strength, 0, 1),
             "color": list(fk.color(fn, color, self._palette)), "easing": key, "_f": f})
         return self
 
-    def _show(self, fn, t, dur, scale, easing):
+    def _show(self, fn, at, dur, scale, easing):
         f, key = fk.easing(fn, easing)
-        return {"t": _time(fn, "t", t), "dur": _dur(fn, "dur", dur), "scale": _scale(fn, scale),
-                "easing": key, "_f": f}
+        return {"t": fk.sec(fn, "at", at), "dur": fk.dur(fn, "dur", dur),
+                "scale": _scale(fn, scale), "easing": key, "_f": f}
 
-    def enter(self, t=0, *, dur=0.5, scale=0.96, easing="ease_out_cubic"):
-        """t 秒から dur 秒で現れる（不透明度 0 → 1、大きさ scale → 1。scale は 0.5〜1）。
-        t より前のコマは透明。1回だけ積める。"""
+    def enter(self, at=0, *, dur=0.5, scale=0.96, easing="ease_out_cubic"):
+        """at 秒から dur 秒で現れる（不透明度 0 → 1、大きさ scale → 1。scale は 0.5〜1）。
+
+        at より前のコマは透明。1回だけ積める。
+        """
         fn = "glint.enter"
         if self._enter is not None:
             raise ValueError(f"{fn}: enter は1回だけ積めます")
-        en = self._show(fn, t, dur, scale, easing)
+        en = self._show(fn, at, dur, scale, easing)
         if self._exit is not None and en["t"] + en["dur"] > self._exit["t"]:
             raise ValueError(f"{fn}: enter（〜{en['t'] + en['dur']:g} 秒）は exit"
                              f"（{self._exit['t']:g} 秒）より前に終えてください")
         self._enter = en
         return self
 
-    def exit(self, t, *, dur=0.4, scale=1.0, easing="ease_in_cubic"):
-        """t 秒から dur 秒で消える（不透明度 1 → 0、大きさ 1 → scale。scale は 0.5〜1）。
-        消えた後のコマは透明。1回だけ積める。"""
+    def exit(self, at, *, dur=0.4, scale=1.0, easing="ease_in_cubic"):
+        """at 秒から dur 秒で消える（不透明度 1 → 0、大きさ 1 → scale。scale は 0.5〜1）。
+
+        消えた後のコマは透明。1回だけ積める。
+        """
         fn = "glint.exit"
         if self._exit is not None:
             raise ValueError(f"{fn}: exit は1回だけ積めます")
-        ex = self._show(fn, t, dur, scale, easing)
+        ex = self._show(fn, at, dur, scale, easing)
         if self._enter is not None and self._enter["t"] + self._enter["dur"] > ex["t"]:
             raise ValueError(f"{fn}: exit（{ex['t']:g} 秒）は enter が終わる"
                              f"（{self._enter['t'] + self._enter['dur']:g} 秒）より後にしてください")
@@ -364,20 +357,11 @@ class Glint:
             end = Fraction(repr(self._end_time(spec))) * fps_frac
             n_frames = math.ceil(end) + 1 if end > 0 else 1
         else:
-            n_frames = fk.n_frames_for(_dur(fn, "duration", duration), fps_frac)
+            n_frames = fk.n_frames_for(fk.dur(fn, "duration", duration), fps_frac)
         W, H = spec["size"]
-        renderer = None
-
-        def draw(i):
-            nonlocal renderer
-            if renderer is None:
-                renderer = _Renderer(_resolve_image("glint", self._path)[1], spec)
-            try:
-                return renderer.frame(float(Fraction(i) / fps_frac))
-            finally:
-                # 最後のコマの後は画像と配列を手放す。再描画時には作り直す。
-                if i == n_frames - 1:
-                    renderer = None
+        # 最後のコマの後は画像と配列を手放す（再描画時には作り直す）
+        draw = fk.renderer_draw(
+            lambda: _Renderer(_resolve_image("glint", self._path)[1], spec), n_frames, fps_frac)
 
         k, ox, oy, dw, dh = _fit(spec["size"], *self._img)
         info = SimpleNamespace(size=(W, H), box=(ox, oy, ox + dw, oy + dh), matte=spec["matte"],
@@ -586,11 +570,11 @@ def glint(image, *, size=None, matte="auto", radius=12, colors=None):
     radius: 'plate' の角の丸み px（画面の px。0 で角を丸めない）。
     colors: 色の名前の差し替え（framekit の図の色。光の color に名前を使うときだけ効く）。
 
-    光と出入り（時刻 t は動画の先頭からの秒。メソッドは自分を返す）:
-      g.sweep(t=0, dur=0.9, angle=20, width=0.22, strength=0.45, color="white",
+    光と出入り（時刻 at は動画の先頭からの秒。メソッドは自分を返す）:
+      g.sweep(at=0, dur=0.9, angle=20, width=0.22, strength=0.45, color="white",
               easing="ease_in_out_sine")
-      g.enter(t=0, dur=0.5, scale=0.96, easing="ease_out_cubic")
-      g.exit(t, dur=0.4, scale=1.0, easing="ease_in_cubic")
+      g.enter(at=0, dur=0.5, scale=0.96, easing="ease_out_cubic")
+      g.exit(at, dur=0.4, scale=1.0, easing="ease_in_cubic")
       obj = g.build(duration=None)   → obj.figure.box・obj.figure.matte
 
     鍵（framekit.build）: 画像の内容指紋（パスは入らない）・枠の寸法・地の扱い（'auto' は

@@ -9,7 +9,8 @@ from scriptvedit.context import current_project
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.expr import _resolve_param
 from scriptvedit.objects import Effect, Object
-from scriptvedit.state import _FLY_COLOR_PATHS, _FLY_MATCH_MODES, _FLY_STAGGER_BY, _TERMINAL_TIMING_KEYS, _suggest_hint
+from scriptvedit.state import (_FLY_COLOR_PATHS, _FLY_MATCH_MODES, _FLY_STAGGER_BY,
+                               _TERMINAL_TIMING_ARGS, _TERMINAL_TIMING_KEYS, _suggest_hint)
 from scriptvedit.validate import _reject_unknown_keys, _require_number, _require_time
 
 
@@ -41,16 +42,44 @@ def _validate_terminal_input_object(func, name, obj):
 
 
 def _check_timing_params(func, params):
-    """delay / duration（終端フレーム生成Effect 共通の時間指定）を構築時に検証する。
+    """終端フレーム生成Effect 共通の時間指定 at（動き出すまでの秒）/ dur（動く秒数）を
+    構築時に検証し、Effect.params のキー（delay / duration）の dict にして返す。
 
-    Object の尺との関係（delay + duration が尺に収まるか）は尺が決まる
-    チェックポイントの計画時に検査する（checkpoint.py の _terminal_frame_plan）。
+    params（書く名前の dict）は変えない。None は省略と同じ（返す dict に入れない）。値は
+    変換しない（鍵に入る値の型を変えない）。Object の尺との関係（at + dur が尺に
+    収まるか）は尺が決まるチェックポイントの計画時に検査する（checkpoint.py の
+    _terminal_frame_plan）。
     """
-    if params.get("delay") is not None:
-        _require_time(func, "delay", params["delay"], lo=0)
-    if params.get("duration") is not None:
-        _require_time(func, "duration", params["duration"],
-                      lo=0, lo_exclusive=True)
+    if params.get("at") is not None:
+        _require_time(func, "at", params["at"], lo=0)
+    if params.get("dur") is not None:
+        _require_time(func, "dur", params["dur"], lo=0, lo_exclusive=True)
+    return {key: params[arg] for arg, key in _TERMINAL_TIMING_ARGS.items()
+            if params.get(arg) is not None}
+
+
+def _reject_unknown_terminal_keys(func, params, valid):
+    """**params の未知のキーを弾く（valid は方式ごとの既知キー。時間の at / dur は足す）。
+
+    morph の依存が無い環境（valid が None）では方式のキーを確かめられないが、
+    Effect.params の時間のキーの名前（delay / duration）だけは必ず弾く（書く名前は
+    at / dur。Effect.params へ黙って入り、時間の指定として読まれないように）。
+    このときは有効なキーの一覧を出せない（方式のキーを知らない）ので、文言は時間の
+    書き方だけを案内する（_reject_unknown_keys の「有効なキー」の一覧は付けない）。
+    """
+    if valid is None:
+        old = sorted(k for k in params if k in _TERMINAL_TIMING_KEYS)
+        if old:
+            raise ValueError(
+                f"{func}: 未知のパラメータ {old}（時間の指定は at / dur。"
+                f"ほかのキーはレンダの時に確かめます）")
+        return
+    _reject_unknown_keys(func, params, set(valid) | set(_TERMINAL_TIMING_ARGS))
+
+
+def _without_timing(params):
+    """書く名前の時間指定（at / dur）を除いた dict（Effect.params へは delay / duration で入れる）"""
+    return {k: v for k, v in params.items() if k not in _TERMINAL_TIMING_ARGS}
 
 
 def _omit_none_defaults(params, keys):
@@ -62,26 +91,26 @@ def morph_to(target, blend=None, **morph_params):
     """モーフィングEffect: 画像→画像のモーフ動画を生成（既定は形状ベースの sdf）
 
     morph_params: method（"sdf" / "transport"）と各方式のキー、
-      共通の delay（動き出すまでの秒）/ duration（動く秒数。後は最後のコマを保持）。
+      共通の at（動き出すまでの秒）/ dur（動く秒数。後は最後のコマを保持）。
     """
     if not isinstance(target, Object):
         raise TypeError(f"morph_to の target は Object のみ: {type(target)}")
     _validate_terminal_input_object("morph_to", "target", target)
-    _check_timing_params("morph_to", morph_params)
+    timing = _check_timing_params("morph_to", morph_params)
+    morph_params = _without_timing(morph_params)
     # パラメータのタイポはレンダ深部（チェックポイント生成後）ではなく
     # 構築時点で検出する。morph モジュールが無い環境ではレンダ時に検出される
+    # （時間のキーの名前 delay / duration だけはここで必ず弾く）
     try:
         from scriptvedit.morph import MORPH_PARAM_KEYS, _resolve_method
     except ImportError:
-        pass
+        _reject_unknown_terminal_keys("morph_to", morph_params, None)
     else:
-        _reject_unknown_keys("morph_to", morph_params,
-                             set(MORPH_PARAM_KEYS) | set(_TERMINAL_TIMING_KEYS))
+        _reject_unknown_terminal_keys("morph_to", morph_params, MORPH_PARAM_KEYS)
         # fit は sdf でだけ省略と同義。別方式への誤指定は消さずに検証へ渡す。
         if _resolve_method(dict(morph_params)) == "sdf":
             morph_params = _omit_none_defaults(morph_params, {"fit"})
-    morph_params = _omit_none_defaults(
-        morph_params, set(_TERMINAL_TIMING_KEYS) | {"method"})
+    morph_params = _omit_none_defaults(morph_params, {"method"})
     # ターゲットObjectをProjectから除外（morphに消費される）
     proj = current_project()
     if proj is not None and target in proj.objects:
@@ -100,14 +129,16 @@ def morph_to(target, blend=None, **morph_params):
         blend = _resolve_param(lambda u: u * u * (3 - 2 * u))
     else:
         blend = _resolve_param(blend)
-    eff = Effect("morph_to", blend=blend, **morph_params)
+    eff = Effect("morph_to", blend=blend, **morph_params, **timing)
     eff._morph_target = target
     return eff
 
 
 def _check_particle_params(func, params):
-    """explode_to/assemble_from のパラメータの誤りを構築時に検出"""
-    _check_timing_params(func, params)
+    """explode_to/assemble_from のパラメータの誤りを構築時に検出し、時間指定を
+    Effect.params のキー（delay / duration）の dict にして返す"""
+    timing = _check_timing_params(func, params)
+    params = _without_timing(params)
     if params.get("expand") is not None:
         _require_number(func, "expand", params["expand"], lo=0)
     if "fade" in params and not isinstance(params["fade"], bool):
@@ -117,12 +148,14 @@ def _check_particle_params(func, params):
         from scriptvedit.morph import (ASSEMBLE_PARAM_KEYS, EXPLODE_PARAM_KEYS,
                                        _resolve_point)
     except ImportError:
-        return
+        _reject_unknown_terminal_keys(func, params, None)
+        return timing
     valid = EXPLODE_PARAM_KEYS if func == "explode_to" else ASSEMBLE_PARAM_KEYS
-    _reject_unknown_keys(func, params, set(valid) | set(_TERMINAL_TIMING_KEYS))
+    _reject_unknown_terminal_keys(func, params, valid)
     for key in ("toward", "from_point"):
         if params.get(key) is not None:
             _resolve_point(params[key], f"{func}: {key}")
+    return timing
 
 
 def explode_to(blend=None, **particle_params):
@@ -132,16 +165,16 @@ def explode_to(blend=None, **particle_params):
     bakeable opsの末尾に配置する必要がある。blend で進行カーブを指定できる。
     particle_params: max_pixels, speed, gravity, spread, swirl,
       particle_size, seed, dissolve, expand（None=自動）, fade, toward,
-      delay, duration。
+      at（動き出すまでの秒）, dur（動く秒数）。
     """
-    _check_particle_params("explode_to", particle_params)
+    timing = _check_particle_params("explode_to", particle_params)
     particle_params = _omit_none_defaults(
-        particle_params, set(_TERMINAL_TIMING_KEYS) | {"expand", "toward"})
+        _without_timing(particle_params), {"expand", "toward"})
     if blend is None:
         blend = _resolve_param(lambda u: u)
     else:
         blend = _resolve_param(blend)
-    return Effect("explode_to", blend=blend, **particle_params)
+    return Effect("explode_to", blend=blend, **particle_params, **timing)
 
 
 def assemble_from(source, blend=None, **particle_params):
@@ -155,9 +188,9 @@ def assemble_from(source, blend=None, **particle_params):
     if not isinstance(source, Object):
         raise TypeError(f"assemble_from の source は Object のみ: {type(source)}")
     _validate_terminal_input_object("assemble_from", "source", source)
-    _check_particle_params("assemble_from", particle_params)
+    timing = _check_particle_params("assemble_from", particle_params)
     particle_params = _omit_none_defaults(
-        particle_params, set(_TERMINAL_TIMING_KEYS) | {"expand", "from_point"})
+        _without_timing(particle_params), {"expand", "from_point"})
     proj = current_project()
     if proj is not None and source in proj.objects:
         proj.objects.remove(source)
@@ -173,7 +206,7 @@ def assemble_from(source, blend=None, **particle_params):
         blend = _resolve_param(lambda u: u)
     else:
         blend = _resolve_param(blend)
-    eff = Effect("assemble_from", blend=blend, **particle_params)
+    eff = Effect("assemble_from", blend=blend, **particle_params, **timing)
     eff._assemble_source = source
     return eff
 
@@ -229,7 +262,7 @@ def _check_fly_target_opaque(target):
 def fly_to(target, blend=None, *, offset=(0, 0), max_pixels=12000, match="ot",
            arc=0.25, swirl=0.0, stagger=0.3, stagger_by="x", particle_size=2,
            color_path="oklab", dissolve=(0.15, 0.15), seed=0,
-           delay=None, duration=None):
+           at=None, dur=None):
     """粒子の輸送モーフEffect: 絵 A の粒が飛んで、離れた所に置いた絵 B（target）になる
 
     適用した Object の絵（A。fly_to の前の Transform / Effect を掛けた後）の不透明な画素が
@@ -251,7 +284,7 @@ def fly_to(target, blend=None, *, offset=(0, 0), max_pixels=12000, match="ot",
     color_path: 粒の色の通り道。oklab=直線 / oklch=色相を回す
     dissolve: (a, b)。最初の a の区間で A の絵から粒へ、最後の b の区間で粒から B の絵へ
     seed: 乱数の種（同じ値なら同じ絵）
-    delay / duration: 動き出すまでの秒・動く秒数（morph_to と同じ。後は B を保持）
+    at / dur: 動き出すまでの秒・動く秒数（morph_to と同じ。後は B を保持）
 
     キャンバスは A の箱・B の箱・粒の道すじを覆い、A の中心に対して左右・上下それぞれ
     対称に広がる（move の anchor は余白を除いた A の箱が基準）。4096px を超えると ValueError。
@@ -284,10 +317,9 @@ def fly_to(target, blend=None, *, offset=(0, 0), max_pixels=12000, match="ot",
         "dissolve": (d_in, d_out),
         "seed": seed,
     }
-    # 時間指定は与えたものだけを持つ（morph_to / explode_to と同じ形。鍵も同じ形になる）
-    timing = {k: v for k, v in (("delay", delay), ("duration", duration))
-              if v is not None}
-    _check_timing_params(func, timing)
+    # 時間指定は与えたものだけを Effect.params のキー（delay / duration）で持つ
+    # （morph_to / explode_to と同じ形。鍵も同じ形になる）
+    timing = _check_timing_params(func, {"at": at, "dur": dur})
     _check_fly_target_opaque(target)
     # ターゲットObjectをProjectから除外（粒の行き先として消費される）
     proj = current_project()

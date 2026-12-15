@@ -9,7 +9,7 @@ tests/snapshots/api_surface.txt は describe() から作る。1行 = 「kind<TAB
   - クラスの項（objects）の methods … 「クラス名.メソッド名」（Group.time・Pause.until）
 **kwargs で受ける引数（シグネチャに出ず、describe の params にだけあるもの。値は
 manifest_data の補助テーブル）は、kind を kwarg、名前を「項の名前.引数名」、3列目を
-「引数名=既定値」にして並べる（morph_to.delay・Project.configure.width）。
+「引数名=既定値」にして並べる（morph_to.at・Project.configure.width）。
 引数の名前・並び・既定値を変えるとここの差分に出る（利用側の直しが要る変更は
 CHANGES.md の表にも足す）。
 
@@ -92,7 +92,7 @@ def _entry_callable(name):
 
 
 def _kwarg_rows(m):
-    """**kwargs で受ける引数を「項の名前.引数名」の行にする（morph_to の delay など）
+    """**kwargs で受ける引数を「項の名前.引数名」の行にする（morph_to の at など）
 
     シグネチャに **kwargs があり、describe の params にシグネチャに無い名前があるものだけ。
     その名前と既定値は manifest_data の補助テーブル（_MANIFEST_PARAM_META）が正なので、
@@ -184,18 +184,20 @@ def test_api_surface_lines_are_sorted_by_name():
 
 
 def test_kwarg_params_are_in_surface():
-    """**kwargs で受ける引数（morph_to の delay など）が kwarg の行に入ること
+    """**kwargs で受ける引数（morph_to の at など）が kwarg の行に入ること
 
-    終端 Effect の delay・duration の改名（refactor M2）のように、シグネチャに出ない引数を
-    変えたときも api_surface の差分に出るようにする。シグネチャに出る引数は入れない。
+    終端 Effect の at・dur のように、シグネチャに出ない引数の名前を変えたときも
+    api_surface の差分に出るようにする。シグネチャに出る引数は入れない。
     """
     rows = {r[1]: r for r in (line.split("\t") for line in api_surface_lines())}
-    for name in ("morph_to.delay", "morph_to.duration", "explode_to.delay",
-                 "assemble_from.duration", "Project.configure.width"):
+    for name in ("morph_to.at", "morph_to.dur", "explode_to.at",
+                 "assemble_from.dur", "Project.configure.width"):
         assert rows.get(name, [None])[0] == "kwarg", f"{name} が kwarg の行にありません"
-    assert rows["morph_to.delay"][2] == "delay=0"
-    # シグネチャに出る引数（fly_to の delay・morph_to の blend）は kwarg の行にしない
-    assert "fly_to.delay" not in rows and "morph_to.blend" not in rows
+    assert rows["morph_to.at"][2] == "at=0"
+    # Effect.params のキーの名前（delay / duration）は書く名前ではないので載らない
+    assert "morph_to.delay" not in rows and "explode_to.duration" not in rows
+    # シグネチャに出る引数（fly_to の at・morph_to の blend）は kwarg の行にしない
+    assert "fly_to.at" not in rows and "morph_to.blend" not in rows
 
 
 def test_class_methods_are_in_surface():

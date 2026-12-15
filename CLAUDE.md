@@ -117,7 +117,7 @@ python scripts/check_import_cycles.py    # 循環import（SCC）の規模と葉�
   組み立て役のメソッド（`annotate.box` など）・クラスの項のメソッド（`Group.time`・
   `Pause.until` など）を「kind・名前・シグネチャ」の1行ずつ、名前順に
   `tests/snapshots/api_surface.txt` と比べる。`**kwargs` で受ける引数（シグネチャに出ず、
-  `manifest_data.py` の補助テーブルにだけあるもの。`morph_to.delay`・`Project.configure.width`
+  `manifest_data.py` の補助テーブルにだけあるもの。`morph_to.at`・`Project.configure.width`
   など）も kind `kwarg`・「引数名=既定値」の行で入る。引数の名前・並び・既定値を変えると
   差分に出る（利用側の直しが要る変更は `CHANGES.md` の表にも足す。`**kwargs` の引数を
   改名したら補助テーブルも直す）。クラスのメソッドのうち、組み込みの例外から継ぐもの
@@ -550,12 +550,16 @@ Effect は2種類ある。
   焼かない場合（31 枚）より1枚短かった。増える1枚は u=1 で評価される。
   枚数の決め方を変えたら `cache.py` の `_CHECKPOINT_TAIL_VER` を上げる。
 - 終端フレーム生成 Effect は `ceil(fps*尺) + 1` 枚（`_terminal_frame_plan`）。内訳は
-  「最初のコマの複製（`delay`）＋ 生成するコマ（`duration`。省略は残り全部）＋ 最後の
+  「最初のコマの複製（`at`）＋ 生成するコマ（`dur`。省略は残り全部）＋ 最後の
   コマの複製」で、PIL が作るのは生成するコマだけ。複製は `tpad` の `start` / `stop`
-  （枚数指定）で行う。`delay` / `duration`（`state.py` の `_TERMINAL_TIMING_KEYS`）は
-  フレーム生成（`morph.py`）へ渡さない。**`delay` / `duration` を指定した計画では、
+  （枚数指定）で行う。時間指定は書く名前が `at` / `dur`、Effect.params のキーが
+  `delay` / `duration`（`state.py` の `_TERMINAL_TIMING_ARGS` が対応、キーは
+  `_TERMINAL_TIMING_KEYS`。鍵に入るのはキーのほう）で、フレーム生成（`morph.py`）へ渡さない。
+  `delay` / `duration` を `**kwargs` に書いた呼び出しは未知のキーで止める（morph の依存が
+  無い環境でも。`effects/terminal.py` の `_reject_unknown_terminal_keys`）。
+  **`at` / `dur` を指定した計画では、
   生成するコマを必ず2枚以上にする**（進行度 0 と 1）。1枚だと唯一のコマ（進行度 0 ＝元の絵）が
-  最後のコマとして複製され、到達点に一度もならない（`duration` が1コマ以下・`delay` が
+  最後のコマとして複製され、到達点に一度もならない（`dur` が1コマ以下・`at` が
   尺の終わりぎりぎりで起きた）。
 - **窓は閉区間なので、順に並べた境目の1枚は前後どちらの Object も映る。** 焼いた Effect も
   これに揃った（以前は焼いた動画が1枚短く、境目は後ろの Object だけだった。live の Effect と
@@ -935,6 +939,16 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   （`fx_*.py`）は framekit の私有関数（`fk._*`）を呼ばない。共有したい処理は framekit の
   公開関数にする（`tests/test_framekit.py` が見張る）。選択肢の検証は `validate._require_choice`。
 - 文字を描く図は `text=fk.text_meta(...)` で `p.audit()` へ申告する（一番小さい字の大きさ・装飾）。
+- **図が共有する次の小物は framekit のものを使い、fx_* に同じものを書き直さない**
+  （挙げていない小物（ease_out_cubic など）は図のモジュールにあってよい）: 秒の検証
+  `fk.sec(fn, name, v, *, none=False)`（0 以上の有限の数。上限なし。none=True だけ None を通す）・
+  長さの検証 `fk.dur(fn, name, v, *, zero=False)`（0 より大きく 3600 以下。zero=True は 0 も通す。
+  None は受けない。既定の長さは図の側が決める）、描画役を持つ図の draw `fk.renderer_draw(make,
+  n_frames, fps_frac)`（最初の呼び出しで make()、`renderer.frame(i/fps 秒)` を返し、最後のコマの
+  後に手放す）、板つきの字 `fk.plate(fn, content, *, fill=None, width=None, **fmt)`（既定の板は
+  `_PLATE`。字の色は板の明るさで決まる。chart の今の値の札もこれ）、折れ線を弧長で切る
+  `fk.cut_path`、`fk.clamp01`・`fk.ease_io`（ease_in_out_cubic）。秒と長さの検証は
+  `validate._require_number`。
 - 依存は numpy・opencv-python・Pillow（extra は `figures`。`framekit.need()` が遅延 import）。
   dry_run は `draw` を呼ばない。
 - スナップショット（test117〜128・132〜135・137）では、図の版を上げると frames の .mov の鍵ハッシュ
@@ -1111,7 +1125,8 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   （細い線は触れた画素だけ）を変換して上書きする（`_to_u8`。to_rgba8 は画素ごとの変換なので
   全体を変換したのと同じ画素）。上に描くものを足すときは `_d`（範囲を控える）を忘れないこと。
   控え忘れた所は前の層の画素のまま残る。
-- 今の値の札（tag）の上下のずらしは、全コマぶんを先に決めて前後 0.2 秒でならす（`_tag_track`。
+- 今の値の札（`series(readout=)`。鍵の中のキーは `tag`）の上下のずらしは、全コマぶんを先に決めて
+  前後 0.2 秒でならす（`_tag_track`。
   コマごとに選び直すとぱたぱた入れ替わる）。ならす値に枠への切り詰めを入れない（寄りで線の先が枠の
   外へ出たとき、前のコマの札まで引きずられた）。
 - 背景の型（mode='background'）は字を出さず、半分の解像度で描いてぼかし、横に長いキャンバスを
@@ -1408,12 +1423,13 @@ drawtext / subtitles のパス・文字列エスケープ（filtergraph イン�
     （`at` の代わりに書く。at = land − dur）、`until`＝出ている物・続く状態が終わる秒、
     `duration`＝Object・図の全体の尺。`t` は「t 秒の値を返す関数」の引数だけ
     （`figure.rect(r, t)`）。
-  - 寄り・流しの着地は `land=`（カメラの `sc.zoom`・annotate の `zoom`・地図の `zoom` で共通。
-    `chart.zoom` は `at` だけで `land` を持たない）。`at` と `land` は片方でよい:
+  - 寄り・流しの着地（動きの終わりの秒）は `land=`（寄りの口で共通の名前。新しく作るカメラ・
+    地図の `zoom` も同じ）。`annotate.zoom` と `chart.zoom` は `at` だけを受け、`land` を持たない。
+    `at` と `land` は片方でよい:
     `at` だけ → [at, at+dur]、`land` だけ → [land−dur, land]、両方 → dur = land − at
     （`dur` を既定以外で書いて食い違えば ValueError。land − dur が負でも ValueError）。
     規則は `validate._require_span(fn, at, land, dur, default_dur)` → (at, dur) の1か所に置く
-    （refactor M2 で作る。両方 None は受けず、省いたときの扱いは呼ぶ側が決める）。
+    （両方 None は受けず、省いたときの扱いは呼ぶ側が決める）。
     寄りに `until=` は使わず、`early=`・`end=` という名前は作らない。
   - タイムラインの時刻は `start` / `end`（`render(start=, end=)` など）。
   - 図の中の `at` は秒の float だけを受ける（アンカー名などの後で解ける時刻は受けない）。
@@ -1422,10 +1438,13 @@ drawtext / subtitles のパス・文字列エスケープ（filtergraph イン�
     （slots・flow・`globe.turn` は時刻が先頭なので、slots に足すメソッドも `at` が先頭。
     annotate は2番目）。
   - 矩形の組は `(x0, y0, x1, y1)`。名前つきの `x / y / w / h`（`crop()`・`pad()`）はそのまま
-    （`ken_burns` の `(x, y, w, h)` だけが例外。ken_burns は場面のカメラへ置き換えて消す）。
-  - 既存の図の `t`・`globe.spin(t0, t1)`・終端 Effect の `delay` / `duration`・
-    `freeze_frame(at, duration)` の `duration` は、まだ古い名前（refactor M2 で改名し、
-    `CHANGES.md` に行を足す）。
+    （`ken_burns` の `(x, y, w, h)` だけが例外）。
+  - 図の出来事の時刻は `at`（annotate・glint・globe・flow_graph / flow_tree・slots・timeline・
+    chart）、回す区間は `globe.spin(at, until, …)`、終端 Effect（morph_to・explode_to・
+    assemble_from・fly_to）の時間指定は `at`・`dur`、`freeze_frame(at, dur)`。図の spec の中の
+    キー（鍵に入る `"t"`・`"t0"` など）と Effect.params のキー（`delay`・`duration`）は書く名前と
+    別に持つ（書く名前を変えても鍵が変わらない）。古い名前は必ずエラーで止める（受けて
+    置き換える分岐は作らない。`**kwargs` で受ける口は未知のキーとして弾く）。
 
 ## 8. やってはいけないこと
 

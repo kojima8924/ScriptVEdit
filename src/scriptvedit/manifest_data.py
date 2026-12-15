@@ -13,7 +13,7 @@ dict のキー順序は describe の出力順に直結する。**定義順を変
 
 from scriptvedit.state import _AUDIO_VIZ_KINDS, _FLY_COLOR_PATHS, _FLY_MATCH_MODES, _FLY_STAGGER_BY, _NORMALIZE_AUDIO_MODES
 
-MANIFEST_VERSION = "1.1"
+MANIFEST_VERSION = "2.0"
 
 # 色として扱うパラメータ名（型の自動判定に使う）
 _MANIFEST_COLOR_PARAMS = {
@@ -204,12 +204,12 @@ _PARTICLE_PARAM_META = {
     "fade": {"type": "bool", "default": True,
              "desc": "True は粒が進行度に合わせて薄れて消える。False は薄れず、"
                      "散った位置に残る（散らしたまま止めて見せる）"},
-    "delay": {"type": "number", "default": 0, "min": 0,
-              "desc": "動き出すまでの秒数。その間は最初のコマを出すだけで、"
-                      "粒子のコマは作らない（静止の間を blend で作るより速い）"},
-    "duration": {"type": "number", "default": None,
-                 "desc": "動く秒数（None は残り全部）。終わった後は最後のコマを "
-                         "Object の尺の終わりまで保持する"},
+    "at": {"type": "number", "default": 0, "min": 0,
+           "desc": "動き出すまでの秒数。その間は最初のコマを出すだけで、"
+                   "粒子のコマは作らない（静止の間を blend で作るより速い）"},
+    "dur": {"type": "number", "default": None,
+            "desc": "動く秒数（None は残り全部）。終わった後は最後のコマを "
+                    "Object の尺の終わりまで保持する"},
 }
 
 
@@ -474,8 +474,8 @@ _MANIFEST_PARAM_META = {
     ("zoom", "to_value"): {"type": "number", "desc": "終了スケール"},
     ("freeze_frame", "at"): {"type": "number", "required": True,
                              "desc": "静止させるフレームの時刻（秒・オブジェクト先頭基準）"},
-    ("freeze_frame", "duration"): {"type": "number", "required": True,
-                                   "desc": "静止させる長さ（秒。実効尺がこの分伸びる）"},
+    ("freeze_frame", "dur"): {"type": "number", "required": True,
+                              "desc": "静止させる長さ（秒。実効尺がこの分伸びる）"},
     ("opacity", "value"): {"type": "expr", "desc": "不透明度 0〜1（Expr/lambda 可）"},
     ("rounded", "radius"): {"type": "int", "min": 0, "max": 4096, "desc": "角の半径px（0で無効）"},
     ("text", "font"): {"type": "string", "desc": "フォントファイルパス（省略時はOS別の日本語フォント候補から自動選択。環境変数 SCRIPTVEDIT_FONT で上書き可）"},
@@ -728,8 +728,8 @@ _MANIFEST_PARAM_META = {
     ("flow_tree", "levels"): {
         "type": "any", "required": True,
         "desc": "段ごとのノードの数（例 [1, 50, 3000]）。名前は 'L段_番号'"},
-    ("flow_tree", "t"): {"type": "number", "default": 0, "min": 0, "unit": "秒",
-                         "desc": "根から broadcast する秒（None で配らない）"},
+    ("flow_tree", "at"): {"type": "number", "default": 0, "min": 0, "unit": "秒",
+                          "desc": "根から broadcast する秒（None で配らない）"},
     ("flow_tree", "hop"): {"type": "number", "default": 0.4, "min": 0, "unit": "秒",
                            "desc": "1段あたりの秒"},
     ("flow_tree", "layout"): {"type": "choice", "default": "radial",
@@ -796,13 +796,13 @@ _MANIFEST_PARAM_META = {
                             "desc": "横の目盛りの字の書式（str.format）。数値は {v}、日時は {year} {month} {day} "
                                     "{hour} {minute} {second} {wd}、時刻は {hour} {minute} {second}"},
     ("chart", "y_format"): {"type": "string", "default": None,
-                            "desc": "縦の目盛りの字の書式（{v}。例 '{v}万円'・'{v:.0f}%'）。tag=True / values=True "
+                            "desc": "縦の目盛りの字の書式（{v}。例 '{v}万円'・'{v:.0f}%'）。readout=True / values=True "
                                     "の札にも使う。None は値のけたの数（3 けたごとにカンマ）"},
     ("chart", "size"): {"type": "any", "default": None,
                         "desc": "キャンバス (幅, 高さ) px。省略時は Project の解像度"},
     ("chart", "padding"): {"type": "number", "default": 40, "min": 0, "desc": "余白 px"},
     ("chart", "label_size"): {"type": "number", "default": 36, "min": 8, "max": 400,
-                              "desc": "印・帯の札と今の値の札（tag）、棒の値の字の大きさ px"},
+                              "desc": "印・帯の札と今の値の札（readout）、棒の値の字の大きさ px"},
     ("chart", "tick_size"): {"type": "number", "default": 32, "min": 8, "max": 400,
                              "desc": "目盛り・基準線の札・線の点の値の字の大きさ px"},
     ("chart", "opacity"): {"type": "number", "default": None, "min": 0, "max": 1,
@@ -1006,8 +1006,8 @@ _MANIFEST_PARAM_META = {
                                  "desc": "[sdf] 色の通り道。oklch=色相を回す / oklab=直線"},
     ("morph_to", "max_pixels"): {"type": "int", "default": 2000, "min": 1,
                                  "desc": "[transport] 最適輸送のサンプル数（重さは3乗で効く）"},
-    ("morph_to", "delay"): _PARTICLE_PARAM_META["delay"],
-    ("morph_to", "duration"): _PARTICLE_PARAM_META["duration"],
+    ("morph_to", "at"): _PARTICLE_PARAM_META["at"],
+    ("morph_to", "dur"): _PARTICLE_PARAM_META["dur"],
     # --- explode_to / assemble_from(**particle_params) ---
     **{(fn, key): meta
        for fn in ("explode_to", "assemble_from")
@@ -1065,8 +1065,8 @@ _MANIFEST_PARAM_META = {
                              "desc": "(a, b)。最初の a の区間で A の絵から粒へ、最後の b の区間で"
                                      "粒から B の絵へ移る（全体の進行度に対する比。a + b <= 1）"},
     ("fly_to", "seed"): {"type": "int", "default": 0, "desc": "乱数の種（同じ値なら同じ絵）"},
-    ("fly_to", "delay"): _PARTICLE_PARAM_META["delay"],
-    ("fly_to", "duration"): {
+    ("fly_to", "at"): _PARTICLE_PARAM_META["at"],
+    ("fly_to", "dur"): {
         "type": "number", "default": None,
         "desc": "動く秒数（None は残り全部）。終わった後は B を Object の尺の終わりまで保持する"},
     ("narrate", "text_content"): {"type": "string", "required": True, "desc": "読み上げテキスト"},
@@ -1179,11 +1179,11 @@ _MANIFEST_NOTES = {
         "c = chart(...) → 系列と注記を足す → c.build() で動画 Object。表示は c.build().time()"
         "（引数なしは図の尺ぶん）。at はこの図の先頭からの秒",
         "c.series(data, kind='line'|'step'|'area'|'candle'|'bar', *, at=0, dur=2.0, color='fg', down=None, "
-        "width=None, tag=None, glow=False, values=None): data は [(x, y), …]（candle は "
+        "width=None, readout=None, glow=False, values=None): data は [(x, y), …]（candle は "
         "[(x, 始値, 高値, 安値, 終値), …]）。x は増える順。y が None の所は欠けた区間で線をつながない"
         "（step は None の x まで前の値を保つ）。線は at から dur 秒で左から右へ x に比例して伸び、"
         "candle / bar は線の先が通った所から 1 本ずつ立ち上がる",
-        "tag: 線の先に付いてくる今の値の札（'{v:.1f}万円' か True）。札は線の先の右、枠の右の余白まで。"
+        "readout: 線の先に付いてくる今の値の札（'{v:.1f}万円' か True）。札は線の先の右、枠の右の余白まで。"
         "基準線の札・値の札・ほかの札と重なるときは上下へずらし、ずらしは前後 0.2 秒でならす。"
         "glow=True で線の先に控えめな光。values: 点ごと・棒ごとの値の札（線が通ると現れ、棒は数えあがる）",
         "c.rule(y, label=None, *, at=0, dur=0.6, color='muted', dash=True): 水平の基準線（札は右端の上）",
@@ -1246,8 +1246,8 @@ _MANIFEST_NOTES = {
         "numpy・opencv-python・Pillow が要る（framekit と同じ。描画のときに遅延 import）",
     ],
     "glint": [
-        "戻り値は組み立て役。sweep(t, dur=0.9, angle=20, width=0.22, strength=0.45, color='white', "
-        "easing='ease_in_out_sine') / enter(t, dur=0.5, scale=0.96) / exit(t, dur=0.4, scale=1.0) を積んで "
+        "戻り値は組み立て役。sweep(at, dur=0.9, angle=20, width=0.22, strength=0.45, color='white', "
+        "easing='ease_in_out_sine') / enter(at, dur=0.5, scale=0.96) / exit(at, dur=0.4, scale=1.0) を積んで "
         "build() で透過動画 Object にする（obj.figure.box・obj.figure.matte が付く）",
         "光は画像の不透明な画素の上だけに、スクリーンで掛ける（cp + L·光の色·(a − cp)）。透明な画素は透明のまま、"
         "白い画素は白のまま、255 を超えない（白の多いロゴでは光がほとんど見えない）",
@@ -1307,7 +1307,7 @@ _MANIFEST_NOTES = {
                 "live Effect（bakeable ではない）"],
     "speed": ["映像の実効尺が 元尺/factor になる（length()/自動尺に反映）",
               "音声側の尺合わせに atempo/atrim が自動付与される"],
-    "freeze_frame": ["live Effect。指定時刻のフレームを duration 秒引き伸ばす（実効尺が伸びる）"],
+    "freeze_frame": ["live Effect。指定時刻のフレームを dur 秒引き伸ばす（実効尺が伸びる）"],
     "blend_mode": ["キャンバス全面へパドしてから blend する前提（オブジェクト単位の局所合成ではない）",
                    "live Effect（bakeable 不可）"],
     "morph_to": ["bakeable ops の末尾に1つだけ置ける（終端フレーム生成Effect）",
@@ -1318,18 +1318,18 @@ _MANIFEST_NOTES = {
                  "全面不透明・全体が半透明の素材や、2枚の不透明部が重ならない組は"
                  "形が動かずクロスフェードになる（生成時に警告。"
                  "p.audit() は morph-sdf-crossfade を出す）",
-                 "morph_to(b, delay=0.5, duration=1.5) で「0.5 秒待って 1.5 秒で変形、"
+                 "morph_to(b, at=0.5, dur=1.5) で「0.5 秒待って 1.5 秒で変形、"
                  "残りは b を保持」。前後に同じ絵の静止画を別に置かなくてよい",
                  "sdf の整列の余白は対称に付き、move の anchor は2枚を中央で重ねた"
                  "共通キャンバス（余白を除く）が基準。動く区間は最低2コマ作るので、"
-                 "duration が1コマ以下でも最後は target の絵になる"],
+                 "dur が1コマ以下でも最後は target の絵になる"],
     "explode_to": ["bakeable ops の末尾に1つだけ置ける（終端フレーム生成Effect）",
                    "expand は既定（None）で自動。粒が素材の矩形で箱型に切れない",
                    "余白（expand）は対称に付き、move の anchor は余白を除いた元の絵の箱が基準"
                    "（topleft 等でも静止画として置いたときと同じ位置に映る）",
-                   "散らしたまま残すには fade=False。duration=秒 と組み合わせると、"
+                   "散らしたまま残すには fade=False。dur=秒 と組み合わせると、"
                    "散り終えた状態を Object の尺の終わりまで保持する",
-                   "静止の間は blend ではなく delay=秒 で作る（その間のコマを粒子計算で焼かない）",
+                   "静止の間は blend ではなく at=秒 で作る（その間のコマを粒子計算で焼かない）",
                    "重さは「余白込みのキャンバス面積 × 動くコマ数」。"
                    "目安は 12000 粒・1080p・2 秒で 15 秒前後（2回目からはキャッシュ）"],
     "assemble_from": ["bakeable ops の末尾に1つだけ置ける（終端フレーム生成Effect）",
@@ -1337,7 +1337,7 @@ _MANIFEST_NOTES = {
                       "source に Transform/Effect が付いていると ValueError",
                       "expand は既定（None）で自動。fade=False で粒が最初から濃いまま集まる",
                       "余白（expand）は対称に付き、move の anchor は余白を除いた source の絵の箱が基準",
-                      "assemble_from(src, duration=1.6) で 1.6 秒で集まり、"
+                      "assemble_from(src, dur=1.6) で 1.6 秒で集まり、"
                       "残りは集まった絵を保持する"],
     "fly_to": ["bakeable ops の末尾に1つだけ置ける（終端フレーム生成Effect）。"
                "後ろに置けるのは live（move 等）だけ",
@@ -1346,9 +1346,9 @@ _MANIFEST_NOTES = {
                "重なる形どうしは morph_to（sdf）、離れた形どうしは fly_to"
                "（sdf は離れた形だとクロスフェードになる）",
                "最初のコマは A、最後のコマは offset の位置の B と画素一致する。"
-               "delay / duration の前後は最初・最後のコマを保持（前後に同じ絵の静止画を置かなくてよい）",
+               "at / dur の前後は最初・最後のコマを保持（前後に同じ絵の静止画を置かなくてよい）",
                "B を出し続けるなら別の Object へ引き継がず、fly_to の Object の time() を延ばす"
-               "（duration の後は B を保持する）。別の静止画の B（anchor='center'、中心 = A の中心 + "
+               "（dur の後は B を保持する）。別の静止画の B（anchor='center'、中心 = A の中心 + "
                "offset）へ引き継ぐときは、A の中心を整数の画素に置き、⌈Wa/2⌉ + ⌊dx − Wb/2⌋ と "
                "⌈Ha/2⌉ + ⌊dy − Hb/2⌋ が偶数になる offset にすると画素一致する（overlay は左上を "
                "4:2:0 の 2px 格子へ切り捨てるので、奇数だと 1px ずれる）",
@@ -1477,9 +1477,9 @@ _MANIFEST_NOTES = {
     "flow_graph": [
         "戻り値は FlowGraph（Object ではない）。g.send / g.broadcast / g.state / g.cut で"
         "出来事を足し、g.build(duration=None) で動画 Object にする（None は最後の出来事 + 1 秒）",
-        "時刻 t はすべて build() の動画の先頭を 0 とした秒。send は各パケットが止まる秒"
+        "時刻 at はすべて build() の動画の先頭を 0 とした秒。send は各パケットが止まる秒"
         "（pass は着く秒）のリスト、broadcast は {名前: 届く秒} を返す",
-        "send(t, path, n=1, every=0.12, speed=700, color='fg', size=7（直径 px）, trail=0.25, "
+        "send(at, path, n=1, every=0.12, speed=700, color='fg', size=7（直径 px）, trail=0.25, "
         "fate='pass' | ('stop', 名前) | ('drop', 0.6), label=None)。パケットは辺の上を弧長で"
         "等速に進み、曲がった辺でも辺から外れない。止まったパケットは前のパケットとの中心の"
         "間隔 1.6 ×（2つの直径の平均）で手前へ並ぶ（重ならない）",
@@ -1488,10 +1488,10 @@ _MANIFEST_NOTES = {
         "下から、隠れる間・辺が下を通る間・はみ出しの最も少ないものを選んで保つ（途中のノードの"
         "先で1回・止まる所で1回だけ、一度隠れてから変わりうる。止まった札はパケットより後ろの"
         "左右に残る）",
-        "broadcast(t, root, hop=0.35, color='accent', packets=True, ripple=True): 辺の delay"
+        "broadcast(at, root, hop=0.35, color='accent', packets=True, ripple=True): 辺の delay"
         "（無ければ hop）で Dijkstra。届いた順に色が変わり波紋が出る。cut は経路を変えない",
-        "state(t, node, color=, dim=0〜1, mark='x'|'check'|'none', dur=0.25) / "
-        "cut(t, (a, b), dur=0.3)（dim の破線にして薄れさせる）",
+        "state(at, node, color=, dim=0〜1, mark='x'|'check'|'none', dur=0.25) / "
+        "cut(at, (a, b), dur=0.3)（dim の破線にして薄れさせる）",
         "obj.figure.pos（{名前: (x, y)} キャンバスの px）と obj.figure.arrival（broadcast で"
         "最初に届く秒）を他の Object の配置・時刻合わせに使える",
         "上限: ノード 5,000・辺 10,000・同時に見えるパケット 2,000。layered / radial で根から"
@@ -1508,7 +1508,7 @@ _MANIFEST_NOTES = {
         "パケットは親1つあたり 4 個に束ねる（量は束ねた分の合計）。点の塊には波紋を出さない",
         "amount を渡すとパケットの直径が √(量) に比例する（面積が量に比例し、合計は保たれる）。"
         "g.amount に {名前: 量}、g.levels に段ごとの名前",
-        "radial の根は1つ（levels[0] は 1）。t=None なら配らない（g.broadcast を自分で呼ぶ）",
+        "radial の根は1つ（levels[0] は 1）。at=None なら配らない（g.broadcast を自分で呼ぶ）",
         "curve= は子の多い親からの辺で自動で弱まる（子 40 で約 0.04。渦に見えない）",
     ],
 }
@@ -1566,7 +1566,7 @@ _MANIFEST_EXAMPLES = {
                "close = text_image('事件は、まだ、終わっていない。', size=96, color='#e0241b')\n"
                "# red の中心から左へ 560px・上へ 300px の所で close になる（2 秒。後は close を保持）\n"
                "red.time(3) <= fly_to(close, offset=(-560, -300), arc=0.2, stagger=0.35,\n"
-               "                      duration=2.0)\n"
+               "                      dur=2.0)\n"
                "red <= move(x=1520 / 1920, y=800 / 1080, anchor='center')"),
     "slideshow": "slideshow(['a.png', 'b.png', 'c.png'], each=3.0, transition='fade')",
     "transition": "transition(obj_a, obj_b, kind='wipeleft', duration=1.0)",
@@ -1590,14 +1590,14 @@ _MANIFEST_EXAMPLES = {
               "t.row('input', 20, label='渡す項目', ghost=[21])\n"
               "t.link(1.2, ('rule', 21), ('input', 21))  # 先が ghost なので赤くなる"),
     "annotate": ("a = annotate('shots/page.png', size=(1600, 900))\n"
-                 "a.underline((212, 388, 1180, 426), t=1.2)   # 引用の一文に下線（左から引く）\n"
-                 "a.box((640, 520, 812, 560), t=2.0)          # 別の語を赤で囲む\n"
-                 "a.dim((640, 520, 812, 560), t=2.0)          # まわりを暗く\n"
-                 "a.zoom((400, 300, 1300, 806), t=3.0)        # 寄る（印もついていく）\n"
+                 "a.underline((212, 388, 1180, 426), at=1.2)  # 引用の一文に下線（左から引く）\n"
+                 "a.box((640, 520, 812, 560), at=2.0)         # 別の語を赤で囲む\n"
+                 "a.dim((640, 520, 812, 560), at=2.0)         # まわりを暗く\n"
+                 "a.zoom((400, 300, 1300, 806), at=3.0)       # 寄る（印もついていく）\n"
                  "a.build().time(6) <= move(x=0.5, y=0.5, anchor='center')"),
     "glint": ("g = glint('logos/acme.png', size=(640, 240))   # 枠に収めて中央。白地の JPEG は角丸の板\n"
-              "g.enter(t=0.0)                                   # 0.5 秒で現れる（96% から等倍へ）\n"
-              "g.sweep(t=0.7)                                   # 0.7 秒から光が一度走る\n"
+              "g.enter(at=0.0)                                  # 0.5 秒で現れる（96% から等倍へ）\n"
+              "g.sweep(at=0.7)                                  # 0.7 秒から光が一度走る\n"
               "g.build().time(4) <= move(x=0.5, y=0.4, anchor='center')"),
     "timeline": ("tl = timeline(18, 24, ticks=1, tick_format='{v}:00')       # 時刻の帯\n"
                  "tl.mark(19, '19:00\\nニコニコ 停止', note='予防のため', at=0.5)\n"
@@ -1607,7 +1607,7 @@ _MANIFEST_EXAMPLES = {
                  "d = timeline('2026-10-23', '2026-10-28', ticks='day', tick_place='between', grid=True)\n"
                  "d.span('2026-10-23 19:30', '2026-10-25 09:25', 'ドコモ', row=0, note='25日 9:25', at=1)"),
     "chart": ("c = chart(y_format='{v}万')                       # 1日の値動き（x は 'HH:MM'）\n"
-              "c.series(rows, kind='step', at=0.5, dur=6, tag='{v:.1f}万円', glow=True)\n"
+              "c.series(rows, kind='step', at=0.5, dur=6, readout='{v:.1f}万円', glow=True)\n"
               "c.rule(61, '公開価格 61万円')                      # 水平の基準線（破線）\n"
               "c.mark('9:27', '9:27 誤発注', color='accent', text_color='accent')   # 線の先が着くと出る\n"
               "c.span('9:31', '9:45', '売買停止')\n"
@@ -1616,8 +1616,8 @@ _MANIFEST_EXAMPLES = {
               "bg = chart(mode='background'); bg.series(rows, dur=20)   # 字幕の後ろで薄く流れる"),
     "globe": ("g = globe(projection='plate', size=(1400, 700))   # 陸は同梱の地球・中心は自動\n"
               "g.points(sites)                                # 出典を書くか「模式図」と明記する\n"
-              "g.arc((37.8, -122.4), (35.7, 139.7), t=1.0)    # 太平洋を渡る弧も1本につながる\n"
-              "g.ripple((35.7, 139.7), t=1.8)\n"
+              "g.arc((37.8, -122.4), (35.7, 139.7), at=1.0)   # 太平洋を渡る弧も1本につながる\n"
+              "g.ripple((35.7, 139.7), at=1.8)\n"
               "g.build().time(4) <= move(x=0.5, y=0.5, anchor='center')"),
     "keyframes": "img <= scale(keyframes((0, 1.0), (0.5, 1.5), (1, 1.0), easing=ease_in_out_sine))",
     "avolume": "bgm <= avolume(0.3)",
@@ -1642,7 +1642,7 @@ _MANIFEST_EXAMPLES = {
                    "g.send(0.5, ['lb', 's1']); g.send(0.9, ['s2', 'lb'], fate=('drop', 0.5))\n"
                    "g.state(2.0, 's2', dim=0.6, mark='x'); g.cut(2.0, ('lb', 's2'))\n"
                    "obj = g.build()          # obj.figure.pos['s1'] でノードの位置"),
-    "flow_tree": ("g = flow_tree([1, 50, 3000], t=0.5, amount=400000)   # 根から一斉に配る\n"
+    "flow_tree": ("g = flow_tree([1, 50, 3000], at=0.5, amount=400000)  # 根から一斉に配る\n"
                   "obj = g.build()\n"
                   "obj.figure.arrival['L2_0']      # 葉に届く秒"),
 }
@@ -1882,7 +1882,6 @@ _MANIFEST_CONSTRAINTS = [
         # どの項にも効くので applies_to は空（項の notes には展開しない）。
         # topic「命名」は describe --name の絞り込みには付けない
         # （_MANIFEST_NAME_FILTER_OMIT_TOPICS）。
-        # 括弧の中の「改名する途中」は、改名を入れる段で消す
         "id": "time_arg_names",
         "topic": "命名",
         "severity": "info",
@@ -1896,21 +1895,20 @@ _MANIFEST_CONSTRAINTS = [
                 "land・dur・until は keyword 専用。既存の図は引数の並びを変えず、既存の図に足す"
                 "メソッドもその図の並びに従う（slots・flow_graph・flow_tree・globe.turn は時刻が"
                 "先頭、annotate は2番目）。"
-                "（annotate・glint・globe・flow_graph・flow_tree・slots の t、globe.spin の t0 / t1、"
-                "終端 Effect の delay / duration、freeze_frame の duration は、この名前へ改名する途中）",
+                "例: annotate.box(rect, at=)・slots.fill(at, row, count)・globe.spin(at, until, "
+                "deg_per_sec)・morph_to(target, at=, dur=)・freeze_frame(at, dur)",
     },
     {
         "id": "zoom_land",
         "topic": "命名",
         "severity": "info",
         "applies_to": [],
-        "text": "寄り・流しの着地（動きの終わりの秒）を書く引数は land=。annotate の zoom と、"
-                "これから入るカメラ・地図の zoom で共通の名前（chart.zoom は at だけで land を"
-                "持たない）。at と land は片方でよい: at だけ → [at, at+dur]、land だけ → "
-                "[land−dur, land]、両方 → dur = land − at（dur を既定以外で書いて食い違えば "
-                "ValueError。land − dur が負でも ValueError）。寄りに until は使わず、"
-                "early= / end= という名前は作らない。"
-                "（今の annotate.zoom は t だけを受け、land はこれから入る）",
+        "text": "寄り・流しの着地（動きの終わりの秒）を書く引数は land=（寄りの口で共通の名前。"
+                "新しく作るカメラ・地図の zoom も同じ）。at と land は片方でよい: at だけ → "
+                "[at, at+dur]、land だけ → [land−dur, land]、両方 → dur = land − at（dur を既定以外で"
+                "書いて食い違えば ValueError。land − dur が負でも ValueError。規則は "
+                "validate._require_span の1か所）。寄りに until は使わず、early= / end= という名前は"
+                "作らない。annotate.zoom と chart.zoom は at だけを受け、land を持たない",
     },
     {
         "id": "rect_xyxy",
@@ -1919,8 +1917,7 @@ _MANIFEST_CONSTRAINTS = [
         "applies_to": [],
         "text": "矩形の組は (x0, y0, x1, y1)（左上と右下の座標。annotate の rect・crop= など）。"
                 "名前つきの x / y / w / h（crop()・pad() の Transform の引数）はそのまま。"
-                "（ken_burns の from_rect / to_rect だけは (x, y, w, h)。ken_burns は場面の"
-                "カメラへ置き換えて消す予定）",
+                "（ken_burns の from_rect / to_rect だけは (x, y, w, h)）",
     },
 ]
 

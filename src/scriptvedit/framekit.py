@@ -99,6 +99,13 @@ PALETTE = {
     "panel": "#14161a",    # 下地の板（透過キャンバスの上に置く面）
 }
 
+# 札の板（plate）の既定の色（PALETTE の panel と同じ暗い灰）。明るい板（輝度 140 超）の上の
+# 字の既定の色もこれ（_plate_text_color。chart の今の値の札が明るい板に載せる字と同じ色）
+_PLATE = (0x14, 0x16, 0x1A, 255)
+
+# plate が決めるので **fmt では受けない書式（板の色は fill=、幅は width=）
+_PLATE_FIXED = ("background", "background_radius", "padding", "canvas", "align")
+
 # 鍵に入れるフォントの情報。生のパス（path）は鍵に入れない（ffp・index・coords だけ）。
 FontRef = namedtuple("FontRef", "path index coords ffp")
 
@@ -261,6 +268,19 @@ def easing(fn, param, *, name="easing"):
     return f, key
 
 
+# --- 進み具合（描画の中で毎コマ呼ぶ小さな道具。鍵には入らない）---
+
+def clamp01(v):
+    """v を 0..1 に切り詰める（NaN はそのまま返す）"""
+    return 0.0 if v <= 0.0 else (1.0 if v >= 1.0 else v)
+
+
+def ease_io(u):
+    """ease_in_out_cubic（u は 0..1 に切り詰める）"""
+    u = clamp01(u)
+    return 4 * u * u * u if u < 0.5 else 1 - (-2 * u + 2) ** 3 / 2
+
+
 # --- 時刻 ---
 
 def _as_fps_frac(fps_frac):
@@ -278,6 +298,30 @@ def n_frames_for(duration, fps_frac):
     """尺（秒）→ コマ数（最低1コマ）"""
     _require_number("n_frames_for", "duration", duration, 0, None)
     return max(1, sec_frame(duration, fps_frac))
+
+
+def sec(fn, name, v, *, none=False):
+    """図の中の秒（出来事の始まり at・終わり until など）を検証して float にする。
+
+    0 以上の有限の数（上限は無い）。数でないもの・NaN・±inf・負は ValueError
+    （validate._require_number）。none=True のときだけ None を通す（None を返す）。
+    時刻は図の動画の先頭からの秒で、アンカー名などの後で解ける時刻は受けない。
+    """
+    if v is None and none:
+        return None
+    return float(_require_number(fn, name, v, 0, None))
+
+
+def dur(fn, name, v, *, zero=False):
+    """出来事1つの長さ（dur）・図の尺（duration）を検証して float にする。
+
+    0 より大きく 3600 以下。zero=True は 0 も通す（一瞬で切り替わる出来事）。
+    None は受けない（既定の長さは呼ぶ側が決める）。検証は validate._require_number。
+    """
+    f = float(_require_number(fn, name, v, 0, 3600))
+    if f <= 0 and not zero:
+        raise ValueError(f"{fn}: {name} は 0 より大きくしてください: {v!r}")
+    return f
 
 
 def _pace_starts(n, first, slow, ratio, min_dt, at):
@@ -682,6 +726,59 @@ def label(fn, content, **fmt):
             while len(_SPRITE_MEMO) > _SPRITE_MEMO_MAX:
                 _SPRITE_MEMO.popitem(last=False)
     return sprite
+
+
+def _plate_text_color(rgba):
+    """板の色に合う字の色（明るい板（輝度 140 超）には暗い字 _PLATE、ほかは白）"""
+    r, g, b = rgba[:3]
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    return _PLATE if lum > 140 else (255, 255, 255, 255)
+
+
+def plate(fn, content, *, fill=None, width=None, **fmt):
+    """板つきの字（角丸の下地に載せた札）の Sprite を返す（label の上に作る）。
+
+    fill: 板の色（色の表記か (r, g, b[, a])）。None は _PLATE（暗い灰。半透明は fill= で）。
+    width: 板の幅を固定する px（整数）。字は板の中央（横は中央、縦は板の高さの中央）に
+      置き、板の高さは width を省いたときと同じ。字と左右の余白が収まらなければ ValueError。
+      None は字の幅に合わせる。
+    fmt: label の書式（size・color・font・font_index・weight・border など）。
+      color を省く（か None）と、明るい板（輝度 140 超）には _PLATE の字、ほかは白い字。
+      太さの既定は付けない（weight を書かなければフォントの既定の太さ。可変でないフォントに
+      weight を書くと label と同じく ValueError）。
+      板の形は字の大きさで決まる: 角の丸み round(size × 0.28)・左右の余白 round(size × 0.38)・
+      上下の余白 round(size × 0.14)。background・background_radius・padding・canvas・align は
+      plate が決めるので受けない（TypeError）。
+    chart の今の値の札もこれで作る（fill=系列の色・weight=図の weight）。
+    """
+    fixed = sorted(set(fmt) & set(_PLATE_FIXED))
+    if fixed:
+        raise TypeError(
+            f"{fn}: 札の板は {', '.join(fixed)} を受けません"
+            f"（板の色は fill=、板の幅は width= で指定します）")
+    size = fmt.get("size", _LABEL_DEFAULTS["size"])
+    _require_number(fn, "size", size, 1, 2000)
+    need(fn)
+    rgba = _PLATE if fill is None else _color_value(fn, "fill", fill, _import_pil(fn))
+    args = dict(fmt)
+    if args.get("color") is None:
+        args["color"] = _plate_text_color(rgba)
+    args["background"] = tuple(rgba)
+    args["background_radius"] = int(round(float(size) * 0.28))
+    args["padding"] = (int(round(float(size) * 0.38)), int(round(float(size) * 0.14)))
+    sprite = label(fn, content, **args)
+    if width is None:
+        return sprite
+    if isinstance(width, bool) or not isinstance(width, int):
+        raise ValueError(f"{fn}: width は板の幅（整数 px）で指定してください: {width!r}")
+    _require_number(fn, "width", width, 2, _TEXT_IMAGE_MAX_PX)
+    pad_x = args["padding"][0]
+    content_w = sprite.meta["content_width"]
+    if content_w > width - 2 * pad_x + 0.5:
+        raise ValueError(
+            f"{fn}: 字（幅 {content_w:.0f}px）と左右の余白（{pad_x}px ずつ）が width={width}px の"
+            f"板に収まりません。width を広げるか size を下げてください")
+    return label(fn, content, canvas=(width, sprite.h), align="center", **args)
 
 
 def text_meta(sprites, *, width, height, content=None):
@@ -1815,8 +1912,12 @@ def _bezier2(p0, c, p1, n):
     return pts
 
 
-def _cut_path(pts, length):
-    """折れ線を始点から弧長 length のところで切る"""
+def cut_path(pts, length):
+    """折れ線 pts を始点から弧長 length のところで切った折れ線を返す。
+
+    切る点は線分の上で補間する（length が 0 なら始点を2つ並べた折れ線）。length が
+    全長以上なら pts の全部を返す。線を伸ばしながら描く図（矢印の軸・道すじ）で使う。
+    """
     out = [pts[0]]
     acc = 0.0
     for i in range(len(pts) - 1):
@@ -1869,7 +1970,7 @@ def arrow(dst, p0, p1, rgba, width, *, head=14, curve=0.0, dash=None, dash_offse
     head = float(min(head, total))
     if head > 0:
         # 矢じりの向き: 先端から head だけ戻った点 → 先端
-        back = _cut_path(path, max(0.0, total - head))[-1]
+        back = cut_path(path, max(0.0, total - head))[-1]
         ux, uy = b[0] - back[0], b[1] - back[1]
         ul = math.hypot(ux, uy) or 1.0
         ux, uy = ux / ul, uy / ul
@@ -1878,7 +1979,7 @@ def arrow(dst, p0, p1, rgba, width, *, head=14, curve=0.0, dash=None, dash_offse
         tri = [b, (base[0] - uy * half, base[1] + ux * half),
                (base[0] + uy * half, base[1] - ux * half)]
         _poly_into(layer, [tri])
-        shaft = _cut_path(path, max(0.0, total - head * 0.5))
+        shaft = cut_path(path, max(0.0, total - head * 0.5))
     else:
         shaft = path
     if width > 0 and len(shaft) >= 2:
@@ -2209,6 +2310,31 @@ def memo(kind, key, compute):
 
 
 # --- 組み立て ---
+
+def renderer_draw(make, n_frames, fps_frac):
+    """build(draw=) に渡す draw(i) を作る（描画役を持つ図の共通の形）。
+
+    make: 描画役を作る関数（引数なし）。描画役は frame(秒) でコマを返す。
+    draw(i) の最初の呼び出しで make() を呼び、renderer.frame(float(Fraction(i) / fps_frac))
+    を返す。最後のコマ（i == n_frames - 1）を描いた後は描画役を手放す（画像と全面の配列を
+    持ち続けない。Object は p.objects に残り続けるので、持ったままだと図の数だけ積み上がる）。
+    手放した後にまた呼ばれたら（描き直し）make() で作り直す。
+    dry_run では build が draw を呼ばないので、make() も呼ばれない。
+    """
+    if not callable(make):
+        raise TypeError(f"renderer_draw: make は描画役を作る関数で指定してください: {make!r}")
+    held = [None]
+
+    def draw(i):
+        if held[0] is None:
+            held[0] = make()
+        try:
+            return held[0].frame(float(Fraction(i) / fps_frac))
+        finally:
+            if i == n_frames - 1:
+                held[0] = None
+    return draw
+
 
 def _font_refs(fn, fonts):
     """fonts= を (FontRef の並び, Sprite の署名の並び) にする（どちらも重複を除いて並べ替える。

@@ -127,7 +127,7 @@ def test_box_draws_only_outside_the_rect_and_fades_in():
     _dry()
     src = _page()
     a = A.annotate(src, size=(320, 240), margin=12)
-    a.box((100, 100, 300, 150), t=0.2, width=4, pad=6, dur=0.2)
+    a.box((100, 100, 300, 150), at=0.2, width=4, pad=6, dur=0.2)
     o = a.build(duration=0.6)
     base = fk.draw_frame(o, 0)
     end = fk.draw_frame(o, 17)
@@ -152,7 +152,7 @@ def test_underline_grows_from_left_and_decelerates():
     src = _page()
     a = A.annotate(src, size=(640, 480), margin=12)
     r = (32, 110, 500, 124)
-    a.underline(r, t=0.0, dur=1.0, width=4, gap=4)
+    a.underline(r, at=0.0, dur=1.0, width=4, gap=4)
     o = a.build()
     x0, _y0, x1, y1 = o.figure.rect(r, 0)
     rights, lefts = [], []
@@ -174,7 +174,7 @@ def test_dim_darkens_outside_hole_only():
     src = _page()
     hole = (32, 110, 400, 124)
     a = A.annotate(src, size=(320, 240), margin=12)
-    a.dim(hole, t=0.0, dur=0.1, amount=0.5, pad=4)
+    a.dim(hole, at=0.0, dur=0.1, amount=0.5, pad=4)
     o = a.build(duration=0.3)
     plain = A.annotate(src, size=(320, 240), margin=12).build(duration=0.3)
     d = fk.draw_frame(o, 8).astype(float)
@@ -194,9 +194,9 @@ def test_dim_moves_to_next_rect_and_none_restores():
     _dry()
     src = _page()
     a = A.annotate(src, size=(320, 240), margin=12)
-    a.dim((32, 110, 400, 124), t=0.0, dur=0.2)
-    a.dim((32, 170, 400, 184), t=0.4, dur=0.2)
-    a.dim(None, t=0.8, dur=0.2)
+    a.dim((32, 110, 400, 124), at=0.0, dur=0.2)
+    a.dim((32, 170, 400, 184), at=0.4, dur=0.2)
+    a.dim(None, at=0.8, dur=0.2)
     o = a.build()
     plain = A.annotate(src, size=(320, 240), margin=12).build(duration=1.0)
     r2 = o.figure.rect((32, 170, 400, 184), 0)
@@ -221,11 +221,11 @@ def test_zoom_end_matches_static_crop_and_marks_follow():
     src = _page()
     c1 = (32, 100, 352, 340)                                       # 320x240 → 倍率 1.25
     a = A.annotate(src, size=(400, 300), margin=12)
-    a.box((40, 106, 200, 128), t=0.0, dur=0.1)
-    a.zoom(c1, t=0.2, dur=0.5)
+    a.box((40, 106, 200, 128), at=0.0, dur=0.1)
+    a.zoom(c1, at=0.2, dur=0.5)
     o = a.build(duration=1.0)
     s = A.annotate(src, size=(400, 300), margin=12, crop=c1)
-    s.box((40, 106, 200, 128), t=0.0, dur=0.1)
+    s.box((40, 106, 200, 128), at=0.0, dur=0.1)
     st = s.build(duration=1.0)
     assert o.figure.rect((40, 106, 200, 128), 0.9) == st.figure.rect((40, 106, 200, 128), 0.9)
     z = fk.draw_frame(o, 29).astype(int)
@@ -240,8 +240,8 @@ def test_marks_outside_view_are_not_drawn():
     _dry()
     src = _page()
     a = A.annotate(src, size=(320, 240), margin=24)
-    a.box((48, 418, 220, 440), t=0.0, dur=0.1)                     # コードの行（下の方）
-    a.zoom((32, 40, 352, 280), t=0.2, dur=0.2)                     # 上の方へ寄る
+    a.box((48, 418, 220, 440), at=0.0, dur=0.1)                     # コードの行（下の方）
+    a.zoom((32, 40, 352, 280), at=0.2, dur=0.2)                     # 上の方へ寄る
     o = a.build(duration=0.6)
     assert _red(fk.draw_frame(o, 5)).sum() > 100                   # 寄る前は見えている
     after = fk.draw_frame(o, 17)
@@ -270,7 +270,7 @@ def test_source_keeps_only_crop_region_and_shrinks_by_power_of_two(tmp_path):
 def test_static_frames_reuse_previous_frame():
     _dry()
     a = A.annotate(_page(), size=(320, 240))
-    a.box((100, 100, 300, 150), t=0.0, dur=0.1)
+    a.box((100, 100, 300, 150), at=0.0, dur=0.1)
     r = A._Renderer(os.path.abspath("page.png"), a._spec(), (368, 288))
     f1 = r.frame(0.5)
     assert r.frame(0.6) is f1                                      # 何も変わらない
@@ -280,10 +280,10 @@ def test_static_frames_reuse_previous_frame():
 # --- 鍵・決定性 ---------------------------------------------------------------------------
 
 def _scene(a):
-    a.underline((32, 110, 400, 124), t=0.1)
-    a.box((32, 140, 300, 154), t=0.3)
-    a.dim((32, 140, 300, 154), t=0.3)
-    a.zoom((0, 80, 480, 440), t=0.5, dur=0.4)
+    a.underline((32, 110, 400, 124), at=0.1)
+    a.box((32, 140, 300, 154), at=0.3)
+    a.dim((32, 140, 300, 154), at=0.3)
+    a.zoom((0, 80, 480, 440), at=0.5, dur=0.4)
     return a
 
 
@@ -307,16 +307,16 @@ def test_determinism_same_pixels_and_same_key(tmp_path):
     o5 = _scene(A.annotate(src, size=(320, 240), frame_width=7)).build()
     assert o5.source == o1.source
     b = A.annotate(src, size=(320, 240))
-    b.zoom((0, 80, 480, 440), t=0.5, dur=0.4)
-    b.dim((32, 140, 300, 154), t=0.3)
-    b.underline((32, 110, 400, 124), t=0.1, until=None)
-    b.box((32, 140, 300, 154), t=0.3)
+    b.zoom((0, 80, 480, 440), at=0.5, dur=0.4)
+    b.dim((32, 140, 300, 154), at=0.3)
+    b.underline((32, 110, 400, 124), at=0.1, until=None)
+    b.box((32, 140, 300, 154), at=0.3)
     assert b.build().source == o1.source
     # 効く値は入る
     assert _scene(A.annotate(src, size=(320, 240), frame="line")).build().source != o1.source
     assert _scene(A.annotate(src, size=(320, 242))).build().source != o1.source
     c = _scene(A.annotate(src, size=(320, 240)))
-    c.box((32, 200, 300, 214), t=0.6)
+    c.box((32, 200, 300, 214), at=0.6)
     assert c.build().source != o1.source
 
 
@@ -347,19 +347,19 @@ def test_range_errors():
     with pytest.raises(ValueError, match="外"):
         a.underline((0, 0, 641, 10))
     with pytest.raises(ValueError, match="until"):
-        a.box((0, 0, 10, 10), t=1.0, until=0.5)
+        a.box((0, 0, 10, 10), at=1.0, until=0.5)
     with pytest.raises(ValueError, match="dur"):
         a.underline((0, 0, 10, 10), dur=0)
     with pytest.raises(ValueError, match="amount"):
         a.dim((0, 0, 10, 10), amount=0)
     with pytest.raises(ValueError, match="easing"):
         a.zoom((0, 0, 100, 100), easing="bouncy")
-    a.dim((0, 0, 10, 10), t=1.0, dur=0.5)
+    a.dim((0, 0, 10, 10), at=1.0, dur=0.5)
     with pytest.raises(ValueError, match="重なって"):
-        a.dim((0, 0, 20, 20), t=1.2)
-    a.zoom((0, 0, 100, 100), t=1.0, dur=1.0)
+        a.dim((0, 0, 20, 20), at=1.2)
+    a.zoom((0, 0, 100, 100), at=1.0, dur=1.0)
     with pytest.raises(ValueError, match="重なって"):
-        a.zoom((0, 0, 200, 200), t=1.5)
+        a.zoom((0, 0, 200, 200), at=1.5)
     with pytest.raises(ValueError, match="width"):
         a.box((0, 0, 10, 10), width=0)
 
@@ -379,9 +379,9 @@ def test_real_render_frames_match_draw_frame(tmp_path):
     p = sv.Project()
     p.configure(width=320, height=180, fps=30)
     a = A.annotate(_page(), size=(240, 180), margin=8)
-    a.underline((32, 110, 400, 124), t=0.0, dur=0.2)
-    a.box((32, 140, 300, 154), t=0.1, dur=0.1)
-    a.dim((32, 140, 300, 154), t=0.1, dur=0.1)
+    a.underline((32, 110, 400, 124), at=0.0, dur=0.2)
+    a.box((32, 140, 300, 154), at=0.1, dur=0.1)
+    a.dim((32, 140, 300, 154), at=0.1, dur=0.1)
     obj = a.build(duration=0.4)                # Project が dry_run でないので実際に作る
     assert os.path.getsize(obj.source) > 0
     raw = subprocess.run(
@@ -406,25 +406,25 @@ def _gold():
 
 def test_golden_marks(request):
     a = _gold()
-    a.underline((32, 110, 400, 124), t=0.0, dur=0.3, width=3, gap=2)
-    a.box((32, 170, 300, 184), t=0.2, width=3, pad=3)
-    a.dim((32, 106, 420, 188), t=0.2, pad=3)
+    a.underline((32, 110, 400, 124), at=0.0, dur=0.3, width=3, gap=2)
+    a.box((32, 170, 300, 184), at=0.2, width=3, pad=3)
+    a.dim((32, 106, 420, 188), at=0.2, pad=3)
     assert_golden(request, "annotate", "marks", fk.draw_frame(a.build(duration=0.8), 23),
                   ver=A._ANNOTATE_VER)
 
 
 def test_golden_underline_mid(request):
     a = _gold()
-    a.underline((32, 110, 400, 124), t=0.0, dur=0.6)
+    a.underline((32, 110, 400, 124), at=0.0, dur=0.6)
     assert_golden(request, "annotate", "underline_mid", fk.draw_frame(a.build(), 6),
                   ver=A._ANNOTATE_VER)
 
 
 def test_golden_zoom_mid(request):
     a = _gold()
-    a.box((48, 418, 220, 440), t=0.0, dur=0.1)
-    a.dim((48, 418, 220, 440), t=0.0, dur=0.1)
-    a.zoom((20, 380, 380, 470), t=0.2, dur=0.6)
+    a.box((48, 418, 220, 440), at=0.0, dur=0.1)
+    a.dim((48, 418, 220, 440), at=0.0, dur=0.1)
+    a.zoom((20, 380, 380, 470), at=0.2, dur=0.6)
     assert_golden(request, "annotate", "zoom_mid", fk.draw_frame(a.build(), 15),
                   ver=A._ANNOTATE_VER)
 
@@ -432,7 +432,7 @@ def test_golden_zoom_mid(request):
 def test_golden_zoom_end_letterbox(request):
     """寄った先の縦横比が枠と違う（左右に余る）。印は寄った先の座標で描く"""
     a = _gold()
-    a.zoom((24, 96, 264, 256), t=0.0, dur=0.3)
-    a.box((32, 110, 200, 124), t=0.3, pad=3, width=3)
+    a.zoom((24, 96, 264, 256), at=0.0, dur=0.3)
+    a.box((32, 110, 200, 124), at=0.3, pad=3, width=3)
     assert_golden(request, "annotate", "zoom_end", fk.draw_frame(a.build(), 17),
                   ver=A._ANNOTATE_VER)

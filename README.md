@@ -432,12 +432,12 @@ morph_to の注意点:
 - パラメータ名のタイポは構築時（`morph_to()` 呼び出し時点）に ValueError で検出される
 - morph_to 直前の未ベイク transforms/effects は中間チェックポイントに自動ベイクされる（resize 等がサイレントに消えない）
 - effect や動画ソースと併用した場合は、直前結果の最終フレームを RGBA PNG に抽出してモーフ入力にする
-- `delay=秒` / `duration=秒`（`explode_to` / `assemble_from` と共通）: `a.time(3) <= morph_to(b, delay=0.5, duration=1.5)` は
+- `at=秒`（動き出すまでの秒）/ `dur=秒`（動く秒数）（`explode_to` / `assemble_from` / `fly_to` と共通）: `a.time(3) <= morph_to(b, at=0.5, dur=1.5)` は
   「0.5 秒待ち、1.5 秒で変形し、残りは b を保持」。待つ間と終わった後は最初・最後のコマを複製するだけで、
-  その分のコマは生成しない。前後に同じ絵の静止画 Object を別に置かなくてよい。`delay + duration` が
-  Object の尺を超えると ValueError。動く区間は最低2コマ（元の絵と到達点）を作るので、`duration` が
-  1コマ以下でも・`delay` が尺の終わりぎりぎりでも、最後は必ず到達点の絵になる（その場合は次のコマで切り替わる）
-- `delay` / `duration` に `None` を指定すると省略と同じ扱いになり、キャッシュ鍵も同じ（`morph_to` / `explode_to` / `assemble_from` / `fly_to` 共通）。
+  その分のコマは生成しない。前後に同じ絵の静止画 Object を別に置かなくてよい。`at + dur` が
+  Object の尺を超えると ValueError。動く区間は最低2コマ（元の絵と到達点）を作るので、`dur` が
+  1コマ以下でも・`at` が尺の終わりぎりぎりでも、最後は必ず到達点の絵になる（その場合は次のコマで切り替わる）
+- `at` / `dur` に `None` を指定すると省略と同じ扱いになり、キャッシュ鍵も同じ（`morph_to` / `explode_to` / `assemble_from` / `fly_to` 共通）。
 - **余白と `move` の anchor**: sdf の整列の余白・粒子の `expand` は左右・上下それぞれ対称に付き、
   `anchor` は余白を除いた元の絵の箱（`morph_to` は2枚を中央で重ねた共通キャンバス）を基準にする。
   `topleft` / `left` / `right` / `top` / `bottom` でも、静止画として置いたときと同じ位置に映る
@@ -1117,6 +1117,7 @@ fig.time(5)                                        # 3 秒より後は最後の�
 - `dash=(0, 隙間)` は点線（丸い端なら点・`cap="square"` なら正方形。SVG と同じ）
 - 合成の前の絵だけが欲しいとき（何チャンネルでもよい）は `fk.warp_patch(src, x, y, scale=, angle=, pivot=)` が `blit` と同じ変換で写した `(x0, y0, 絵)` を返す（`text_transition` の字もこれで写す）
 - 時刻は `fk.sec_frame(秒, fps)`（stills と同じ丸め）、拍の並びは `fk.pace(n, first=, ratio=, total=)`（だんだん速くなる数え上げ）
+- 図を組むときの小物（本体の図と同じもの）: `fk.sec(fn, 名前, 値)`・`fk.dur(fn, 名前, 値, zero=False)`（秒と長さの検証。sec は 0 以上で上限なし、dur は 0 より大きく 3600 以下。`zero=True` で 0 も通す）、`fk.plate(fn, 字, fill=None, width=None, **書式)`（角丸の板に載せた字の Sprite。`fill` を省くと暗い灰の板で、字の色は板の明るさで決まる。`width=` で板の幅を固定して字を中央に置く。chart の今の値の札もこれ）、`fk.renderer_draw(make, n, fps)`（描画役を最初のコマで作り、最後のコマの後に手放す `draw`）、`fk.cut_path(点の列, 長さ)`（折れ線を始点から弧長で切る）、`fk.clamp01`・`fk.ease_io`
 
 ### 合成・コンポジション
 
@@ -1168,8 +1169,8 @@ clip.time() <= speed(2.0)          # 2倍速（尺は半分、length() に反映
 # reverse: 逆再生（実効尺30秒超は明示エラー。音声は反転されない）
 clip.time() <= reverse()
 
-# freeze_frame: 時刻 at のフレームで duration 秒静止してから続きを再生（総尺 +duration）
-clip.time() <= freeze_frame(at=1.5, duration=2.0)
+# freeze_frame: 時刻 at のフレームで dur 秒静止してから続きを再生（総尺 +dur）
+clip.time() <= freeze_frame(at=1.5, dur=2.0)
 
 # video_sequence: 複数動画クリップを xfade（+全クリップ音声ありなら acrossfade）で連結
 seq = video_sequence("a.mp4", "b.mp4", transition="fade", t_dur=0.5)
@@ -1178,7 +1179,7 @@ seq <= move(x=0.5, y=0.5, anchor="center")     # 合成尺は自動で入る（t
 
 - `speed(factor)` は 0.01〜100。音声付き動画には対応する `atempo` が自動適用される（有効範囲0.5〜100を超える場合は多段に自動分解）
 - `reverse()` は全フレームをメモリ保持するため、**実効尺が30秒を超える素材には使用不可**（明示エラー。`trim()` で短縮してから適用）。音声は反転されない
-- `freeze_frame(at, duration)` の `at` は実効尺未満（**境界以上は拒否**）。音声は変化しない
+- `freeze_frame(at, dur)` の `at` は実効尺未満（**境界以上は拒否**）。音声は変化しない
 - `compute` / `from_project` などの生成 Object を連結するときは計画上の尺・音声有無を使い、cold/warm で計画を変えない。
 - `video_sequence(*objs, transition="fade", t_dur=0.5)` は2つ以上の動画Object/パスを連結。同じObjectを繰り返し指定でき、入力の順序と回数を保つ。合成尺は `sum(実長) - t_dur*(n-1)` 秒、`t_dur` は最短クリップ未満。返す Object の `duration` には合成尺が入る（`audio_sequence` と同じ。`time()` は不要で、引数なしの `time()` も生成前の初回レンダで通る）。この `duration` は仮の値で、後から `speed()` / `trim()` を足したり `compute(duration=d)` で焼き直したりすると、レイヤーの実行後に加工後の尺へ入れ直される（`time(d)` / `show(d)` で明示した尺は変えない）。Transform/Effect適用済みObjectは先に `compute()` で素材化してから渡す
 - 動画の尺（`length()`）は映像と音声の**長い方**で決まる。音声の方が長い動画（AAC は 1024 サンプル単位なので、scriptvedit が書き出す mp4 も含めて多くの動画は音声が数十 ms 長い）は、音声が終わるまで**映像の最後のフレームを保持**する。`Object("a.mp4").time()` と並べても、つなぎ目に背景の黒が挟まらない。`time(d)` で素材より長く伸ばした分は保持しない（従来どおり背景が見える）
@@ -1380,19 +1381,19 @@ img.time(3) <= explode_to(blend=lambda u: u)          # 自身が粒子化して
 img.time(3) <= assemble_from(Object("logo.png"))      # source の粒子が集合して画像になる
 ```
 
-- パーティクルパラメータ（`**particle_params`）: `max_pixels`, `speed`, `gravity`, `spread`, `swirl`, `particle_size`, `seed`, `dissolve`, `expand`, `fade`, `delay`, `duration`、`explode_to` は `toward`、`assemble_from` は `from_point`。既定値・単位・推奨値は `python -m scriptvedit describe --name explode_to --format md`
+- パーティクルパラメータ（`**particle_params`）: `max_pixels`, `speed`, `gravity`, `spread`, `swirl`, `particle_size`, `seed`, `dissolve`, `expand`, `fade`, `at`, `dur`、`explode_to` は `toward`、`assemble_from` は `from_point`。既定値・単位・推奨値は `python -m scriptvedit describe --name explode_to --format md`
 - `expand`（素材の周りに足す透明の余白 px）は既定 `None` = **自動**。粒が実際に飛ぶ範囲から決めるので、素材の矩形で箱型に切れない（左右と上下で別の幅。ほぼ消えた粒は数えず、画面の外になる分は足さない）。数値を渡すと四方に同じ幅。余白は対称に付き、`move` の `anchor` は余白を除いた元の絵の箱を基準にするので、`topleft` 等でも絵の位置は変わらない
 - `fade=False` … 粒が薄れず、散った位置に残る（既定 `True` は進行に合わせて消える）
-- `delay=秒` … 動き出すまで元の絵（assemble は最初のコマ）を出す。静止の間を `blend` で作るより速い（その間のコマを粒子計算で焼かない）。`duration=秒` … 動く秒数。終わった後は最後のコマを Object の尺の終わりまで保持する
+- `at=秒` … 動き出すまで元の絵（assemble は最初のコマ）を出す。静止の間を `blend` で作るより速い（その間のコマを粒子計算で焼かない）。`dur=秒` … 動く秒数。終わった後は最後のコマを Object の尺の終わりまで保持する
 
 ```python
 # 1 秒見せてから 1.5 秒で散り、散ったまま尺の終わりまで残る
 img.time(4) <= explode_to(max_pixels=12000, speed=380, gravity=0, fade=False,
-                          delay=1.0, duration=1.5)
+                          at=1.0, dur=1.5)
 # 右上の1点（素材の中心から右へ 700px・上へ 380px）へ吸い込まれて消える
 img.time(2) <= explode_to(max_pixels=10000, toward=(700, -380), swirl=0.6)
 # 左下の1点から出て集まり、2 秒で絵になる。残りの 1 秒は絵を保持
-logo.time(3) <= assemble_from(Object("logo.png"), from_point=(-600, 300), duration=2.0)
+logo.time(3) <= assemble_from(Object("logo.png"), from_point=(-600, 300), dur=2.0)
 ```
 
 - `toward` / `from_point` は (dx, dy)（素材の中心からのずれ px。右と下が正）。このとき `speed` は横ぶれの大きさ、`gravity` は道すじのたるみ、`spread` は粒の出発のばらつきになる
@@ -1412,12 +1413,12 @@ red = text_image([("Stack Overflow　", {"color": "white@0"}), ("34分、止ま�
                   "\n", ("Cloudflare　", {"color": "white@0"}), ("今も、書く人しだい", {"color": "#e0241b"})],
                  size=44, align="right")
 close = text_image("事件は、まだ、終わっていない。", size=96, color="#e0241b")
-red.time(3) <= fly_to(close, offset=(-420, -160), arc=0.2, stagger=0.35, delay=0.3, duration=2.2)
+red.time(3) <= fly_to(close, offset=(-420, -160), arc=0.2, stagger=0.35, at=0.3, dur=2.2)
 red <= move(x=0.68, y=0.62, anchor="center")
 ```
 
 - `offset=(dx, dy)` は A の中心から B の中心までのずれ（A の絵の px。fly_to の前の Transform を掛けた後）。B の左上は A の左上から `(⌈Wa/2⌉ + ⌊dx − Wb/2⌋, ⌈Ha/2⌉ + ⌊dy − Hb/2⌋)`（A の中心を整数の画素に置いたとき、中心を「A の中心 + offset」に置いた静止画の B と同じ丸め）
-- **最初のコマは A、最後のコマは offset の位置の B と画素一致**する。`delay` の間は A、`duration` の後は B を Object の尺の終わりまで保持（前後に同じ絵の静止画を置かなくてよい）
+- **最初のコマは A、最後のコマは offset の位置の B と画素一致**する。`at` の間は A、`dur` の後は B を Object の尺の終わりまで保持（前後に同じ絵の静止画を置かなくてよい）
 - 着いた B を出し続けるなら、別の Object へ引き継がず **fly_to の Object の `time()` を延ばす**（B を保持するだけなので軽い。消すときは `-fade(...)` を後ろに置ける）。別の静止画の B（`anchor="center"`・中心 = A の中心 + offset）へ引き継ぐときは、A の中心を整数の画素に置き、`⌈Wa/2⌉ + ⌊dx − Wb/2⌋` と `⌈Ha/2⌉ + ⌊dy − Hb/2⌋` が偶数になるよう offset を 1px 調整すると画素一致する（overlay は左上を 4:2:0 の 2px 格子へ切り捨てるので、静止画どうしのずれは常に偶数。奇数だと 1px 跳ねる）
 - 粒: A と B の不透明な画素（α>0.1）を α の重みで N 粒ずつ取る（N = min(`max_pixels`, 多い方の画素数)。少ない側は複製して ±0.35px 揺らし、α を分け合う）
 - 対応 `match`: `"ot"`（既定。スライスした最適輸送: 64 方向への射影のソートで 40 回流してから Hilbert 曲線の順で組む。移動の総量はハンガリアン法とほぼ同じで、1.2 万粒でも 1〜2 秒）/ `"angle"` / `"random"`
@@ -1442,10 +1443,10 @@ from datetime import datetime, timezone
 # 世界地図。陸は同梱の地球（Natural Earth 1:110m）、中心の経度は弧に合わせて自動（view="auto"）
 g = globe(projection="plate", size=(1400, 700))
 g.points(sites)                                      # 拠点（出典を書くか「模式図」と明記する）
-g.arc((37.8, -122.4), (35.7, 139.7), t=1.0)          # 太平洋を渡る弧も端で切れず1本につながる
-g.ripple((35.7, 139.7), t=1.8)
+g.arc((37.8, -122.4), (35.7, 139.7), at=1.0)         # 太平洋を渡る弧も端で切れず1本につながる
+g.ripple((35.7, 139.7), at=1.8)
 g.night(datetime(2024, 7, 19, 4, 9, tzinfo=timezone.utc))   # 夜の側の点を暗く
-g.label((35.7, 139.7), "東京 13:09", t=2.0)
+g.label((35.7, 139.7), "東京 13:09", at=2.0)
 obj = g.build()                                      # obj.figure.xy(座標, 秒)・obj.figure.view
 obj.time(5) <= move(x=0.5, y=0.5, anchor="center")
 
@@ -1460,7 +1461,7 @@ e.points(cities, appear=("staged", [(0.5, 1), (0.8, 300)]))   # 1点 → 300点�
 - plate の中心の経度: `view` の既定（`None`）は ortho で `(20, 0)`、plate で `"auto"`。`"auto"` は build のときに、弧が地図の左右の端をまたがず、点・弧・波紋・札が端の近くで切れず、端の経線がなるべく大陸を切らない経度を選ぶ（何も無ければ 0。選んだ向きは `obj.figure.view`。手で同じ経度を書いたのと同じ鍵）。`view=(0, 150)` のように書けば固定。日付変更線をまたぐ弧を端で分けて描く動き（右端から出て左端から続く）は、端をまたがせたときにだけ起きる
 - 点: ortho は Fibonacci 球、plate は画面上の格子。`step=None`（既定）は画面上の点の間隔 ≒ 3.9×`dot` px になる角度（ortho は地球の中心で。`size=900` で 1.19 度＝全体約 2.9 万点・陸に約 8 千点、`size=300` で 3.56 度）なので、小さい地球でも点がつぶれて面にならない（間隔が点の直径を下回る `step` は警告）。明るさ = `limb + (1 − limb)·√z`、縁で詰まった点は不透明度を下げて白い筋にしない。`dot`（半径 px）は 2 以上（2 未満は回転で瞬く）
 - 隠れ: 地表の点は z ≤ 0 で裏。持ち上げた弧は「z < 0 かつ投影が円の内側」のときだけ隠れ、縁の外へ出た部分は描く（境目は二分法）。plate の弧は日付変更線で分けて描く。plate の弧の反りは弦に垂直で上向き（弦が縦に近いときは地図の内側へ）で、反りで日付変更線をまたいで反対の端に描かれるときは反りを縮める
-- 出来事: `turn(t, (lat, lon), dur, easing)`・`spin(t0, t1, 度/秒)`・`points(coords, appear="at" | ("wave", 起点, 度/秒) | ("staged", [(秒, 件数), …]), halo=True)`・`arc(src, dst, t=, height, width, head, trail)`・`ripple(coord, t=, max_deg)`・`night(when, dim, twilight)`（when は UTC の datetime。naive は ValueError。太陽の真下は NOAA の簡略式）・`label(coord, text, side)`（裏へ回ると消える。重なり・はみ出しは警告）
+- 出来事（時刻 `at` は Object の先頭からの秒）: `turn(at, (lat, lon), dur, easing)`・`spin(at, until, 度/秒)`・`points(coords, at=0, appear="at" | ("wave", 起点, 度/秒) | ("staged", [(秒, 件数), …]), halo=True)`・`arc(src, dst, at=, height, width, head, trail)`・`ripple(coord, at=, max_deg)`・`night(when, dim, twilight)`（when は UTC の datetime。naive は ValueError。太陽の真下は NOAA の簡略式）・`label(coord, text, at=0, side)`（裏へ回ると消える。重なり・はみ出しは警告）
 - キャンバスは絵の外接矩形: 地球（地図）の箱に、縁の外へ出る弧・大気の光・札が切れないだけの余白を上下・左右に対称に足す（地球は真ん中のまま。`obj.figure.center` / `obj.figure.margin` で分かる）
 - `spin` は既定では使わない。毎コマ全面が変わり qtrle が効かない（900×900 で 5 秒回すと約 80MB）。3 度/秒を超えると警告
 - 重さ（1コマ。900×900・同梱の地球）: 回転なし 約 22ms（地球の点の層を使い回す）、spin / turn 中 約 60ms（毎コマ点の層を描き直す）。plate 1400×700・night で 約 30ms。1 秒ぶんで 1.5〜2.5 秒
@@ -1473,17 +1474,17 @@ e.points(cities, appear=("staged", [(0.5, 1), (0.8, 300)]))   # 1点 → 300点�
 
 ```python
 a = annotate("shots/page.png", size=(1600, 900), frame="line")   # 画像は枠に収めて中央（拡大もする）
-a.underline((212, 388, 1180, 426), t=1.2)      # 引用の一文に 1.2 秒で下線（左から引く）
-a.box((640, 520, 812, 560), t=2.0)             # 2.0 秒で別の語を赤で囲む
-a.dim((640, 520, 812, 560), t=2.0)             # 同じ時刻にまわりを暗く（囲みの枠は穴に入る）
-a.zoom((400, 300, 1300, 806), t=3.0, dur=1.2)  # 3.0 秒から寄る（印と穴もいっしょに動く）
+a.underline((212, 388, 1180, 426), at=1.2)     # 引用の一文に 1.2 秒で下線（左から引く）
+a.box((640, 520, 812, 560), at=2.0)            # 2.0 秒で別の語を赤で囲む
+a.dim((640, 520, 812, 560), at=2.0)            # 同じ時刻にまわりを暗く（囲みの枠は穴に入る）
+a.zoom((400, 300, 1300, 806), at=3.0, dur=1.2) # 3.0 秒から寄る（印と穴もいっしょに動く）
 a.build().time(6) <= move(x=0.5, y=0.5, anchor="center")
 ```
 
 - **矩形はどれも元の画像の画素座標 `(x0, y0, x1, y1)`**（左上と右下。画像を開いて読んだ値をそのまま書ける）。`ken_burns` の `(x, y, w, h)` とは形が違う（取り違えは ValueError で案内する）。線の太さ・あき（`width` / `pad` / `gap` / `radius`）は画面の px で、寄っても太さは変わらない
-- 印: `box(rect, t, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)`（`dur` 秒で現れる角丸の枠）・`underline(rect, t, width=5, gap=6, dur=0.4, until=None)`（左から右へ引く。終わりで減速）。`until` の秒から 0.25 秒で消える。色の既定は図の赤（`accent` = `#e0241b`。`colors=` で差し替え）
-- 暗く: `dim(rect, t, amount=0.6, pad=8, dur=0.3)` は画像の見えている範囲のうち `rect` の外を黒で暗くする（印は暗くならない）。続けて `dim(別の矩形, t=)` を積むと穴がその矩形へ移り、`dim(None, t=)` で戻る。dim は区間を重ねずに順に積む
-- 寄り: `zoom(rect, t, dur=1.0, easing="ease_in_out_cubic")` はいまの切り出しから `rect` へ切り出しを動かす（寄る・引く・横へ動く）。縦横比は保って枠に収める。`annotate(crop=…)` が最初の切り出し。矩形が見えている範囲の外へ出た印は描かない
+- 印（`at` は Object の先頭からの秒）: `box(rect, at, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)`（`dur` 秒で現れる角丸の枠）・`underline(rect, at, width=5, gap=6, dur=0.4, until=None)`（左から右へ引く。終わりで減速）。`until` の秒から 0.25 秒で消える。色の既定は図の赤（`accent` = `#e0241b`。`colors=` で差し替え）
+- 暗く: `dim(rect, at, amount=0.6, pad=8, dur=0.3)` は画像の見えている範囲のうち `rect` の外を黒で暗くする（印は暗くならない）。続けて `dim(別の矩形, at=)` を積むと穴がその矩形へ移り、`dim(None, at=)` で戻る。dim は区間を重ねずに順に積む
+- 寄り: `zoom(rect, at, dur=1.0, easing="ease_in_out_cubic")` はいまの切り出しから `rect` へ切り出しを動かす（寄る・引く・横へ動く）。縦横比は保って枠に収める。`annotate(crop=…)` が最初の切り出し。矩形が見えている範囲の外へ出た印は描かない
 - キャンバスは `size`（既定は画面の大きさ）の上下左右に `margin`（既定 24px）の透明な余白を足した大きさで、印と `frame`（画像のまわりの細い枠）がはみ出せる。`obj.figure.area(t)`（画像が見えている範囲）・`obj.figure.rect(r, t)`（元の画像の矩形がキャンバスのどこに来るか）で、札（`text_image`）などを横に置ける
 - `build()` の尺の既定は最後の印・寄りが終わるまで。`time()` で長く出すと最後のコマが残る。止まっている区間は前のコマを使い回すので軽い（1600×900 で、下線が伸びるコマ 約 35ms・寄りのコマ 約 150ms。1 秒の寄りの生成に約 5 秒。2 回目からはキャッシュ）
 - 鍵は画像の**内容指紋**（パスは入らない）と、枠・切り出し・印と寄りの並び。文字の札・矢印・ぼかしは持たない（札は `text_image` を重ね、氏名などは撮るときにぼかす）
@@ -1495,18 +1496,18 @@ a.build().time(6) <= move(x=0.5, y=0.5, anchor="center")
 
 ```python
 g = glint("logos/acme.png", size=(640, 240))   # 枠に収めて中央（拡大もする）。白地の JPEG は角丸の板
-g.enter(t=0.0)                                  # 0.5 秒で現れる（96% から等倍へ）
-g.sweep(t=0.7)                                  # 0.7 秒から光が一度走る
-g.sweep(t=3.0, angle=-20, strength=0.3)         # もう一度（何回でも積める）
+g.enter(at=0.0)                                 # 0.5 秒で現れる（96% から等倍へ）
+g.sweep(at=0.7)                                 # 0.7 秒から光が一度走る
+g.sweep(at=3.0, angle=-20, strength=0.3)        # もう一度（何回でも積める）
 g.exit(4.2)                                     # 0.4 秒で消える
 g.build().time(5) <= move(x=0.5, y=0.4, anchor="center")
 ```
 
 - `glint(image, size=None, matte="auto", radius=12)`: `size` は画像を収める枠（縦横比を保って中央へ。省くと画像の大きさのまま）で、キャンバスもこの大きさ。`obj.figure.box` が等倍のときに画像が来る範囲
-- 光: `sweep(t, dur=0.9, angle=20, width=0.22, strength=0.45, color="white", easing="ease_in_out_sine")`。帯は画像の中身の外から外まで `dur` 秒で左から右へ通る。`angle` は傾き（度。正で「/」、負で「\」）、`width` は帯の幅（道のりに対する割合）、`strength` は帯の中心の明るさ
+- 光: `sweep(at, dur=0.9, angle=20, width=0.22, strength=0.45, color="white", easing="ease_in_out_sine")`。帯は画像の中身の外から外まで `dur` 秒で左から右へ通る。`angle` は傾き（度。正で「/」、負で「\」）、`width` は帯の幅（道のりに対する割合）、`strength` は帯の中心の明るさ
 - **光はスクリーンで掛ける**（加算ではない）: 透明な画素は透明のまま、白い画素は白のまま、255 を超えない。暗い色ほどよく明るくなり、ロゴの色と形は読めるまま。白の多いロゴでは光はほとんど見えない
 - 地の扱い `matte`: `"alpha"`（画像のアルファのまま）・`"plate"`（不透過の画像を角を丸めた板として出し、地の色の画素には光を当てない）・`"key"`（縁につながる地の色を透明にする。地の色が一様でない画像は ValueError）。既定の `"auto"` は透明な画素があれば alpha、無ければ plate。**白地のロゴを暗いカードへ抜くと黒い字が読めなくなるので、不透過の画像の既定は plate**。明るいカードに直に置くなら `matte="key"`
-- 出入り: `enter(t, dur=0.5, scale=0.96, easing="ease_out_cubic")`（t より前は透明）・`exit(t, dur=0.4, scale=1.0, easing="ease_in_cubic")`（後は透明）。拡大縮小は端数位置で、縮小は面積平均（ちらつかない）
+- 出入り: `enter(at, dur=0.5, scale=0.96, easing="ease_out_cubic")`（at より前は透明）・`exit(at, dur=0.4, scale=1.0, easing="ease_in_cubic")`（後は透明）。拡大縮小は端数位置で、縮小は面積平均（ちらつかない）
 - 重さ（1コマ。1920×1080 の枠に収めた 3600×1040 の画像）: 光の通るコマ 約 15ms・出入りのコマ 約 17〜27ms・止まっているコマは前のコマの使い回しでほぼ 0。640×185 の枠なら光の通るコマで 約 2〜4ms
 - 鍵は画像の**内容指紋**と、枠・地の扱い（`"auto"` は解決した値）・光と出入りの並び（sweep を積む順は入らない）
 
@@ -1583,7 +1584,7 @@ u.compare(1.0, "arr", 1, 2, by="str")              # 最初に違う字（'2' �
 u.swap(2.2, "arr", 1, 2)                           # 上下に分かれた弧で入れ替わる
 ```
 
-- 出来事: `fill(t, row, count, dur=1.0, order='left', source='right', spill=True, spill_visible=24)` / `read(t, row, index, dur=0.3)` / `link(t, (row_a, i), (row_b, j), dur=0.5, label=None)` / `put(t, row, index, text, dur=0.4)` / `set(t, row, index, value, dur=0.3)` / `mark(t, row, index, color='accent', style='frame'|'fill')` / `unmark` / `to_str(t, row)` / `compare(t, row, i, j, by='str'|'num', dur=0.6)` / `swap(t, row, i, j, dur=0.5)` / `halt(t, style='dim'|'freeze', dur=0.3)`。時刻は Object の先頭からの秒
+- 出来事: `fill(at, row, count, dur=1.0, order='left', source='right', spill=True, spill_visible=24)` / `read(at, row, index, dur=0.3)` / `link(at, (row_a, i), (row_b, j), dur=0.5, label=None)` / `put(at, row, index, text, dur=0.4)` / `set(at, row, index, value, dur=0.3)` / `mark(at, row, index, color='accent', style='frame'|'fill')` / `unmark` / `to_str(at, row)` / `compare(at, row, i, j, by='str'|'num', dur=0.6)` / `swap(at, row, i, j, dur=0.5)` / `halt(at, style='dim'|'freeze', dur=0.3)`。時刻 `at` は Object の先頭からの秒
 - 行: `row(name, n, label=, values=, index=True, index_base=1, capacity=, elide=(先頭, 末尾), ghost=[番号], offset=, overflow_label='total')`。elide なしは 64 箱まで（n は 100,000 まで）。capacity・ghost・出来事が触る番号の前後は畳んでも見せる。番号の列は全行で揃う（offset は cell 単位のずれ）
 - あふれの札（`overflow_label`。fill があふれたら「上限 N」の右、線の外にも箱があれば番号の帯の下に accent で出し、あふれが線に着くたびに数が増える）: `'total'`（既定。入った数の合計「400件」）/ `'over'`（上限を超えた数「+200」）/ `'undrawn'`（描かなかった塊の数「+190」。描かない塊があるときだけ）/ `None`（出さない）か、書式の文字列（名前は `total` / `over` / `undrawn` / `limit`。例 `'{total:,}件（上限{limit}）'`。数として `{undrawn}` だけを使う書式は描かない塊があるときだけ出し、`{limit}` だけの書式は最初のあふれから出す）。以前の「+N」は描かなかった数だけを数え、400 を入れて「+190」と出て数として誤解された
 - 範囲外の番号を受けるのは read と link だけ（行の外の斜線の区画「?」へ。区画は一番外の ghost のさらに外。ghost の番号はその点線の箱）。put / set / mark などの範囲外・負の時刻・無い行・values の長さ違い・`build(duration=)` より後に終わる出来事は ValueError
@@ -1620,7 +1621,7 @@ h.send(0.3, ["bb", "ny", "ph"], n=30, every=0.09, fate=("stop", "ny"))
 h.send(3.2, ["bb", "ny", "ph"], n=5, every=0.09)
 
 # 1 → 50 → 3000 へ一斉に散る（葉が 500 を超える段は点の塊。amount で直径が √(量)）
-t = flow_tree([1, 50, 3000], t=0.5, amount=400000)
+t = flow_tree([1, 50, 3000], at=0.5, amount=400000)
 fig3 = t.build()
 fig3.figure.arrival["L2_0"]      # 葉に届く秒（字幕・効果音の時刻合わせに）
 ```
@@ -1628,11 +1629,11 @@ fig3.figure.arrival["L2_0"]      # 葉に届く秒（字幕・効果音の時刻
 - `flow_graph(nodes, edges=(), *, layout='given'|'layered'|'radial'|'rings', direction='down', size=None, padding=40, node='dot'|'box', node_radius=10, box=(240, 72), edge_width=3, curve=0.0, colors=None, font=None, weight=None, label_size=36, label_pos='auto', seed=0)`。nodes は `{名前: {'pos', 'label', 'shape', 'layer'}}` か名前のリスト。`nodes()` と `edges()` を持つグラフ（networkx など）も duck typing で読む（networkx は import しない）。edges は `(a, b)` か `(a, b, {'delay': 秒, 'curve': 0.2})`
 - `curve`（図全体の曲がり）は、辺の集まるノードで自動で弱める: ノードから出る辺の組・入る辺の組ごとに、弦の向きの角の間（中央値 g）の半分までしか端で傾かないよう、curve を tan(g/2)/2 までにする。上限は辺の本数ではなく隣の辺との角の間で決まる: 周りに均等に散った辺（radial の `flow_tree`）なら 3〜4 本の組で 0.3 はそのまま、40 本なら約 0.04。片側へ開く扇（layered や given で子が同じ側に並ぶ）は角の間が狭いので少なくても弱まる（layered の根から子へ 2 本で約 0.28、3 本で約 0.16、4 本で約 0.11）。どの辺も同じ向きに曲がって隣の辺へ倒れ込み、渦（風車）に見えるのを防ぐ（`flow_tree([1, 40, 3000], curve=0.3)` で起きた）。辺ごとの `'curve'` は指定どおり
 - 配置: given は pos の通り。layered は BFS の段（`'layer'` で上書き）で、段の中の順は重心法を2往復して交差を減らす。radial は根が中心で、角度は部分木の葉の数に比例。rings は段ごとの同心円。layered / radial で根から辿れないノードがあると ValueError。配置も経路（BFS・Dijkstra）も自前なので、ライブラリの版で結果が変わらない
-- 出来事（秒は Object の先頭から）:
-  - `send(t, path, n=1, every=0.12, speed=700, color='fg', size=7, trail=0.25, fate='pass', label=None)` → 各パケットが止まる秒のリスト。パケットは辺を細かい折れ線にした道の上を弧長で等速に進む（曲がった辺でも辺から外れず、隣り合うコマの移動量がそろう）。size は直径。`fate=('stop', 名前)` はそのノードの手前で止まって accent になり、前のパケットとの中心の間隔 1.6 ×（2つの直径の平均）で手前へ並ぶ（大きさが違っても重ならない。列が手前のノードに届いたら、そのノードを跨いでさらに手前の辺へ並ぶ）。`('drop', 0.6)` は最初の辺の 60% で止まり、0.4 秒で薄れて消える。`label` は先頭のパケットと一緒に端数の位置で動く文字。ノードの枠・点・ノードの文字・先に出た札には重ねない: 重なるコマでは隠し、0.15 秒手前から薄れて、離れてから 0.15 秒で現れる（出るときも薄く現れ、pass は着く手前で薄れる。見える間が 0.3 秒に満たなければ出さない。どのコマでも出せない札は警告する）。置き場所は画面の上・進行方向の左右・画面の下から、パケットが見えている間（止まったパケットは終わりまで）に隠れる間・辺が下を通る間・キャンバスの外へのはみ出しが最も少ないものを札ごとに選び、動く間は保つ（ぱたぱた入れ替わらない。進行方向の左右に置く札は曲がり角で回り込む。斜めの辺でも辺が札を貫かない）。側が変わりうるのは、途中のノードの先（次の辺へ移る所）で1回と、`fate=('stop', …)` で止まる所で1回だけで、変わる所では札が一度消えてから現れる（止まった札は、パケットより後ろの進行方向の左右に、札の前の端をパケットの前の端にそろえて残る。中央のままだと止まる先のノードに掛かる）。途中の box の中（文字の上）ではパケットを描かない（手前で薄れて消え、出る辺の端から現れる）。途中の点を通る間はパケットの暗い縁を消す
-  - `broadcast(t, root, hop=0.35, color='accent', packets=True, ripple=True)` → `{名前: 届く秒}`。辺の delay（無ければ hop）で Dijkstra。届いた順に色が変わり、波紋が出る
-  - `state(t, node, color=None, dim=None, mark='x'|'check'|'none'|None, dur=0.25)`・`cut(t, (a, b), dur=0.3)`
-- `flow_tree(levels, *, t=0, hop=0.4, layout='radial', amount=None, **kw)`: 名前は `'L段_番号'`。葉が 500 を超える段は点の塊（直径 5px・seed で散らす）で、そこへの辺は細く薄い扇、broadcast のパケットは親1つあたり 4 個に束ねる（量は束ねた分の合計）。子が 64 を超える親からの辺も扇にする（何百本も 3px で描くと根の周りが白く潰れる）。`curve=` を渡すと扇の辺も曲線で描く（パケットは同じ曲線の上を走る）。子の多い親からの辺の曲がりは自動で弱まる（下の `curve` の項）
+- 出来事（時刻 `at` は Object の先頭からの秒）:
+  - `send(at, path, n=1, every=0.12, speed=700, color='fg', size=7, trail=0.25, fate='pass', label=None)` → 各パケットが止まる秒のリスト。パケットは辺を細かい折れ線にした道の上を弧長で等速に進む（曲がった辺でも辺から外れず、隣り合うコマの移動量がそろう）。size は直径。`fate=('stop', 名前)` はそのノードの手前で止まって accent になり、前のパケットとの中心の間隔 1.6 ×（2つの直径の平均）で手前へ並ぶ（大きさが違っても重ならない。列が手前のノードに届いたら、そのノードを跨いでさらに手前の辺へ並ぶ）。`('drop', 0.6)` は最初の辺の 60% で止まり、0.4 秒で薄れて消える。`label` は先頭のパケットと一緒に端数の位置で動く文字。ノードの枠・点・ノードの文字・先に出た札には重ねない: 重なるコマでは隠し、0.15 秒手前から薄れて、離れてから 0.15 秒で現れる（出るときも薄く現れ、pass は着く手前で薄れる。見える間が 0.3 秒に満たなければ出さない。どのコマでも出せない札は警告する）。置き場所は画面の上・進行方向の左右・画面の下から、パケットが見えている間（止まったパケットは終わりまで）に隠れる間・辺が下を通る間・キャンバスの外へのはみ出しが最も少ないものを札ごとに選び、動く間は保つ（ぱたぱた入れ替わらない。進行方向の左右に置く札は曲がり角で回り込む。斜めの辺でも辺が札を貫かない）。側が変わりうるのは、途中のノードの先（次の辺へ移る所）で1回と、`fate=('stop', …)` で止まる所で1回だけで、変わる所では札が一度消えてから現れる（止まった札は、パケットより後ろの進行方向の左右に、札の前の端をパケットの前の端にそろえて残る。中央のままだと止まる先のノードに掛かる）。途中の box の中（文字の上）ではパケットを描かない（手前で薄れて消え、出る辺の端から現れる）。途中の点を通る間はパケットの暗い縁を消す
+  - `broadcast(at, root, hop=0.35, color='accent', packets=True, ripple=True)` → `{名前: 届く秒}`。辺の delay（無ければ hop）で Dijkstra。届いた順に色が変わり、波紋が出る
+  - `state(at, node, color=None, dim=None, mark='x'|'check'|'none'|None, dur=0.25)`・`cut(at, (a, b), dur=0.3)`
+- `flow_tree(levels, *, at=0, hop=0.4, layout='radial', amount=None, **kw)`（`at` は根から一斉に配る秒。`None` なら配らない）: 名前は `'L段_番号'`。葉が 500 を超える段は点の塊（直径 5px・seed で散らす）で、そこへの辺は細く薄い扇、broadcast のパケットは親1つあたり 4 個に束ねる（量は束ねた分の合計）。子が 64 を超える親からの辺も扇にする（何百本も 3px で描くと根の周りが白く潰れる）。`curve=` を渡すと扇の辺も曲線で描く（パケットは同じ曲線の上を走る）。子の多い親からの辺の曲がりは自動で弱まる（下の `curve` の項）
 - 絵: 辺は line 色の 3px、ノードは fg の点か角丸の枠（文字は中）、パケットは panel の縁つきの点と、trail 秒ぶんの α が下がる点3つ。届く・止まる・外す瞬間に波紋（半径 1.0 → 2.2 倍、0.4 秒）。文字は 30px 以上（下回ると ValueError）で、重なり・はみ出しは警告する。点の文字（`label_pos='auto'`）は、layered では葉だけを流れの向きに置き、根は逆の側、途中の点は横（down / up は右、right / left は上）。radial / rings は外向き、given は下が第一候補で、配置の後に辺・ほかのノードと重ならない側を選び直す。どの側も辺が通るとき（radial の根など）は、文字の下に panel 色の板を敷いて警告する。色は framekit の PALETTE（`colors=` で上書き）。同時に動くのは白のパケット1系統と赤1色を推奨
 - 戻り値の `obj.figure`: `pos`（{名前: (x, y)} キャンバスの px）・`arrival`（broadcast で最初に届く秒）・`size`・`duration`・`levels`・`amount`
 - 上限: ノード 5,000・辺 10,000・同時に見えるパケット 2,000（止まって残るものを含む）。超えたら ValueError
@@ -1713,7 +1714,7 @@ rows = [("9:00", 67.2), ("9:26", 64.2), ("9:27", 61.0), ("9:28", 57.2), ("9:30",
         ("9:45", 57.2), ("11:00", 68.3), ("11:01", None),  # 昼休み
         ("12:30", 69.0), ("15:00", 76.4)]
 c = chart(y_format="{v}万")
-c.series(rows, kind="step", at=0.5, dur=6, tag="{v:.1f}万円", glow=True)  # 線の先に今の値の札
+c.series(rows, kind="step", at=0.5, dur=6, readout="{v:.1f}万円", glow=True)  # 線の先に今の値の札
 c.rule(61, "公開価格 61万円")                              # 水平の基準線（破線。札は右端の上）
 c.rule(57.2, "ストップ安 57.2万円", color="accent")
 c.rule(77.2, "ストップ高 77.2万円")
@@ -1732,7 +1733,7 @@ bg.build(duration=20).time()
 
 # 3. 日足のローソク足と、ある日付の印（x は date）
 d = chart(y_format="{v}万")
-d.series(candles, kind="candle", dur=3, tag="{v:.1f}万円")   # [(date, 始値, 高値, 安値, 終値), …]
+d.series(candles, kind="candle", dur=3, readout="{v:.1f}万円")   # [(date, 始値, 高値, 安値, 終値), …]
 d.mark(date(2005, 12, 8), "12/8", color="accent", text_color="accent", dash=True)
 
 # 4. 件数の推移（点の少ない線は点と値の札）と、年ごとの棒（値が数えあがる）
@@ -1744,7 +1745,7 @@ b.series([(2021, 113), (2022, 160), (2023, 321)], kind="bar", values="{v:,}件")
 
 - `chart(*, x=None, y=None, mode='main'|'background', x_ticks=None, y_ticks=None, x_format=None, y_format=None, size=None, padding=40, label_size=36, tick_size=32, opacity=None, drift=None, font=None, weight=None, colors=None)`。x の値は数値・日時（`datetime`・`date`・ISO の文字列）・時刻（`'HH:MM'`）のどれか（全部同じ種類。タイムゾーンの有無も揃える）。範囲は省くと値と基準線を含むきりのよい範囲（棒は 0 を含む）
 - 要素（`at` は Object の先頭からの秒。どれも self を返す）:
-  - `series(data, kind='line', *, at=0, dur=2.0, color='fg', down=None, width=None, tag=None, glow=False, values=None)`: data は `[(x, y), …]`（candle は `[(x, 始値, 高値, 安値, 終値), …]`）。線は `at` から `dur` 秒で x に比例して伸び、candle / bar は線の先が通った所から 1 本ずつ立ち上がる。`down` は陰線・負の棒の色。`tag` は今の値の札（`'{v:.1f}万円'` か True）、`values` は点ごと・棒ごとの値の札（点の少ない線と棒向け。線の無い側に置き、重なる札は描かない）。点が 24 個以下の線は点を描き、左右を少し空ける
+  - `series(data, kind='line', *, at=0, dur=2.0, color='fg', down=None, width=None, readout=None, glow=False, values=None)`: data は `[(x, y), …]`（candle は `[(x, 始値, 高値, 安値, 終値), …]`）。線は `at` から `dur` 秒で x に比例して伸び、candle / bar は線の先が通った所から 1 本ずつ立ち上がる。`down` は陰線・負の棒の色。`readout` は今の値の札（`'{v:.1f}万円'` か True）、`values` は点ごと・棒ごとの値の札（点の少ない線と棒向け。線の無い側に置き、重なる札は描かない）。点が 24 個以下の線は点を描き、左右を少し空ける
   - `rule(y, label=None, *, at=0, dur=0.6, color='muted', dash=True)`: 水平の基準線
   - `mark(x, label=None, *, at=None, dur=0.5, color='line', text_color='fg', dash=False)`: 出来事の印（縦の線と、枠の上の札）
   - `span(a, b, label=None, *, at=None, dur=0.5, color='line')`: 区間の帯

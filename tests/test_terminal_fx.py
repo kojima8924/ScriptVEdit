@@ -5,7 +5,8 @@
   (a) 焼く枚数: 動画チェックポイントは閉区間の enable 窓を覆う枚数
       （ceil(fps*尺 + 0.5)）を焼く。以前は round(fps*尺) 枚で、窓の最後の1枚
       （開始 + 尺ちょうどのフレーム）が背景になった。
-  (b) delay / duration: 動く区間のコマだけを作り、前後は最初・最後のコマを複製する。
+  (b) at / dur（Effect.params のキーは delay / duration）: 動く区間のコマだけを作り、
+      前後は最初・最後のコマを複製する。古い名前 delay= / duration= は未知のキーで止まる。
   (c) 粒子: expand の自動・fade=False・toward / from_point。
   (d) sdf モーフ: 大きさの違う2枚の fit、実質クロスフェードになる組の診断。
   (e) describe: **params の各キーが実装と同じ既定値で載る。
@@ -25,7 +26,7 @@ from scriptvedit.checkpoint import (
     _build_morph_webm_cmd, _morph_frame_count, _terminal_frame_plan)
 from scriptvedit.context import _exec_stack, activate, current_project
 from scriptvedit.manifest import describe
-from scriptvedit.state import _TERMINAL_TIMING_KEYS
+from scriptvedit.state import _TERMINAL_TIMING_ARGS, _TERMINAL_TIMING_KEYS
 
 
 @pytest.fixture(autouse=True)
@@ -100,7 +101,7 @@ def test_checkpoint_key_carries_tail_version(monkeypatch):
     assert c == cache_mod._checkpoint_cache_path("nosuch.png", [], None, None)
 
 
-# --- (b) delay / duration ----------------------------------------------------
+# --- (b) at / dur（Effect.params の delay / duration）------------------------
 
 def test_terminal_frame_plan_default_is_unchanged():
     assert _terminal_frame_plan(_Op(), 2, 30) == (0, 60, 1)
@@ -149,30 +150,31 @@ def test_terminal_frame_plan_always_reaches_the_end(params, dur, expect):
 
 
 def test_terminal_frame_plan_rejects_out_of_range():
-    with pytest.raises(ValueError, match="delay"):
+    # 文言は書く名前（at / dur）で出す（Effect.params のキーは delay / duration）
+    with pytest.raises(ValueError, match="at=2.0"):
         _terminal_frame_plan(_Op(delay=2.0), 2, 30)
-    with pytest.raises(ValueError, match="delay \\+ duration"):
+    with pytest.raises(ValueError, match="at \\+ dur"):
         _terminal_frame_plan(_Op(delay=1.0, duration=1.5), 2, 30)
 
 
 def test_timing_overflow_stops_dry_run(tmp_path):
-    """尺に収まらない delay は dry_run でも同じ所で止まる"""
+    """尺に収まらない at は dry_run でも同じ所で止まる"""
     from PIL import Image
     img = tmp_path / "a.png"
     Image.new("RGBA", (8, 8), (255, 0, 0, 255)).save(img)
     layer = tmp_path / "l.py"
     layer.write_text(
         "from scriptvedit import *\n"
-        f"Object({str(img)!r}).time(1) <= explode_to(delay=1.5)\n", encoding="utf-8")
+        f"Object({str(img)!r}).time(1) <= explode_to(at=1.5)\n", encoding="utf-8")
     p = sv.Project()
     p.configure(width=64, height=36, fps=30)
     p.layer(str(layer), priority=0)
-    with pytest.raises(ValueError, match="delay=1.5"):
+    with pytest.raises(ValueError, match="at=1.5"):
         p.render(str(tmp_path / "o.mp4"), dry_run=True)
 
 
 def test_timing_dry_run_command(tmp_path):
-    """delay / duration が dry_run の粒子コマンドに現れ、鍵にも効く"""
+    """at / dur が dry_run の粒子コマンドに現れ、鍵にも効く"""
     from PIL import Image
     img = tmp_path / "a.png"
     Image.new("RGBA", (8, 8), (255, 0, 0, 255)).save(img)
@@ -191,7 +193,7 @@ def test_timing_dry_run_command(tmp_path):
         return path, cmd[cmd.index("-vf") + 1]
 
     base_path, base_vf = plan("")
-    path, vf = plan(", delay=0.5, duration=1.0")
+    path, vf = plan(", at=0.5, dur=1.0")
     assert base_vf == "tpad=stop_mode=clone:stop=1"
     assert vf == "tpad=start=15:start_mode=clone:stop=16:stop_mode=clone"
     assert path != base_path
@@ -207,16 +209,19 @@ def _img(tmp_path, name="a.png", size=(8, 8), color=(255, 0, 0, 255)):
 
 
 @pytest.mark.parametrize("kwargs, match", [
-    (dict(delay=-1), "delay"),
-    (dict(delay=float("nan")), "delay"),
-    (dict(duration=0), "duration"),
-    (dict(duration="1"), "duration"),
+    pytest.param(dict(at=-1), "explode_to: at ", id="kwargs0-delay"),
+    pytest.param(dict(at=float("nan")), "explode_to: at ", id="kwargs1-delay"),
+    pytest.param(dict(dur=0), "explode_to: dur ", id="kwargs2-duration"),
+    pytest.param(dict(dur="1"), "explode_to: dur ", id="kwargs3-duration"),
     (dict(expand=-5), "expand"),
     (dict(fade=1), "fade"),
     (dict(toward=3), "toward"),
     (dict(toward=(1, float("inf"))), "toward"),
     (dict(from_point=(0, 0)), "未知のパラメータ"),     # assemble 専用のキー
     (dict(hold=True), "未知のパラメータ"),
+    # 時間指定の古い名前（Effect.params のキーの名前）は書く名前ではない
+    pytest.param(dict(delay=0.5), "未知のパラメータ \\['delay'\\]", id="old-delay"),
+    pytest.param(dict(duration=1.0), "未知のパラメータ \\['duration'\\]", id="old-duration"),
 ])
 def test_explode_to_rejects_bad_params(kwargs, match):
     pytest.importorskip("numpy")
@@ -233,7 +238,7 @@ def test_assemble_from_param_keys(tmp_path):
     with pytest.raises(ValueError, match="未知のパラメータ"):
         sv.assemble_from(sv.Object(_img(tmp_path)), toward=(0, 0))
     eff = sv.assemble_from(sv.Object(_img(tmp_path)), from_point=(10, -20),
-                           fade=False, duration=1.0)
+                           fade=False, dur=1.0)
     assert eff.params["from_point"] == (10, -20)
 
 
@@ -242,10 +247,13 @@ def test_morph_to_accepts_timing_and_fit(tmp_path):
     pytest.importorskip("cv2")
     p = sv.Project()
     activate(p)
-    eff = sv.morph_to(sv.Object(_img(tmp_path)), delay=0.5, duration=1.0, fit=True)
-    assert eff.params["delay"] == 0.5 and eff.params["fit"] is True
-    with pytest.raises(ValueError, match="duration"):
-        sv.morph_to(sv.Object(_img(tmp_path, "b.png")), duration=-1)
+    eff = sv.morph_to(sv.Object(_img(tmp_path)), at=0.5, dur=1.0, fit=True)
+    # 書く名前は at / dur、Effect.params のキー（鍵に入る）は delay / duration
+    assert eff.params["delay"] == 0.5 and eff.params["duration"] == 1.0
+    assert "at" not in eff.params and "dur" not in eff.params
+    assert eff.params["fit"] is True
+    with pytest.raises(ValueError, match="dur"):
+        sv.morph_to(sv.Object(_img(tmp_path, "b.png")), dur=-1)
     # fit は sdf 専用（transport と混ぜると生成時にエラー。キー集合で確かめる）
     from scriptvedit import morph
     assert "fit" in morph.SDF_PARAM_KEYS and "fit" not in morph.TRANSPORT_PARAM_KEYS
@@ -490,7 +498,7 @@ def test_manifest_lists_particle_params_with_real_defaults():
     for fn, keys in (("explode_to", morph.EXPLODE_PARAM_KEYS),
                      ("assemble_from", morph.ASSEMBLE_PARAM_KEYS)):
         params = _entry(fn)["params"]
-        for key in set(keys) | set(_TERMINAL_TIMING_KEYS):
+        for key in set(keys) | set(_TERMINAL_TIMING_ARGS):
             assert key in params, (fn, key)
             assert params[key].get("desc"), (fn, key)
         for key, default in morph.PARTICLE_PARAM_DEFAULTS.items():
@@ -509,8 +517,10 @@ def test_manifest_lists_morph_params_with_real_defaults():
     assert set(params["method"]["choices"]) == set(morph.MORPH_METHODS)
     assert params["max_pixels"]["default"] == inspect.signature(
         morph._prepare_morph).parameters["max_pixels"].default
-    for key in _TERMINAL_TIMING_KEYS:
+    for key in _TERMINAL_TIMING_ARGS:
         assert key in params
+    # Effect.params のキー（delay / duration）は書く名前ではないので describe に載らない
+    assert not set(_TERMINAL_TIMING_KEYS) & set(params)
 
 
 # --- (f) 実レンダ ------------------------------------------------------------
@@ -575,7 +585,7 @@ def test_baked_effect_fills_its_window(tmp_path, start, dur):
 
 
 def test_explode_delay_duration_and_hold_render(tmp_path):
-    """delay の間は元の絵、duration の後は散ったままの最後のコマが窓の終わりまで残る"""
+    """at の間は元の絵、dur の後は散ったままの最後のコマが窓の終わりまで残る"""
     _need_ffmpeg()
     pytest.importorskip("scriptvedit.morph")
     red = _img(tmp_path, "red.png", (16, 16), (255, 0, 0, 255))
@@ -583,7 +593,7 @@ def test_explode_delay_duration_and_hold_render(tmp_path):
     frames = _render(tmp_path, [
         f"o = Object({red!r})",
         "o.time(1.5) <= explode_to(max_pixels=200, speed=10, gravity=0, spread=0.3,"
-        " particle_size=1, dissolve=0.05, seed=4, fade=False, delay=0.5, duration=0.5)",
+        " particle_size=1, dissolve=0.05, seed=4, fade=False, at=0.5, dur=0.5)",
         f"Object({pad!r}).time(2.2) <= move(x=0.02, y=0.05, anchor='center')",
     ])
 
@@ -593,17 +603,18 @@ def test_explode_delay_duration_and_hold_render(tmp_path):
 
     still = red_count(0)
     assert still >= 150            # 16x16 の赤い四角（縁は 4:2:0 の色差でにじむ）
-    assert all(red_count(i) == still for i in range(0, 15))   # delay の間は元の絵
+    assert all(red_count(i) == still for i in range(0, 15))   # at の間は元の絵
     assert red_count(22) != still                         # 動いている
     held = red_count(31)
     assert held > 0
-    # duration の後（1.0 秒〜）は最後のコマのまま、窓の最後の1枚（45 枚目）まで
+    # dur の後（1.0 秒〜）は最後のコマのまま、窓の最後の1枚（45 枚目）まで
     assert all(red_count(i) == held for i in range(31, 46)), [
         red_count(i) for i in range(29, 47)]
     assert red_count(46) == 0                             # 窓の外は背景
 
 
-@pytest.mark.parametrize("timing", ["duration=1/30", "duration=0.02", "delay=0.99"])
+@pytest.mark.parametrize("timing", ["dur=1/30", "dur=0.02", "at=0.99"],
+                         ids=["duration=1/30", "duration=0.02", "delay=0.99"])
 def test_terminal_effect_with_one_frame_of_motion_reaches_the_end(tmp_path, timing):
     """動く区間が1コマしか無い指定でも、最後は到達点の絵になる（元の絵のまま残らない）"""
     _need_ffmpeg()
@@ -704,7 +715,7 @@ def test_explode_margin_does_not_shift_anchored_object(tmp_path, anchor):
     still = _render(tmp_path, [f"o = Object({red!r})", "o.time(1)", mv, tail], "still.mp4")
     baked = _render(tmp_path, [
         f"o = Object({red!r})",
-        "o.time(1) <= explode_to(max_pixels=150, speed=40, seed=1, delay=0.5)",
+        "o.time(1) <= explode_to(max_pixels=150, speed=40, seed=1, at=0.5)",
         mv, tail], "baked.mp4")
     assert _box(still[0]) is not None
     assert _box(baked[0]) == _box(still[0])
@@ -724,7 +735,7 @@ def test_morph_margin_does_not_shift_anchored_object(tmp_path, anchor):
     still_b = _render(tmp_path, [f"o = Object({b!r})", "o.time(1)", mv, tail], "sb.mp4")
     baked = _render(tmp_path, [
         f"o = Object({a!r})",
-        f"o.time(1) <= morph_to(Object({b!r}), delay=0.3, duration=0.4)", mv, tail],
+        f"o.time(1) <= morph_to(Object({b!r}), at=0.3, dur=0.4)", mv, tail],
         "baked.mp4")
     assert _box(still_a[0]) is not None and _box(still_b[0], "green") is not None
     assert _box(baked[0]) == _box(still_a[0])
@@ -734,9 +745,9 @@ def test_morph_margin_does_not_shift_anchored_object(tmp_path, anchor):
 
 
 @pytest.mark.parametrize("factory, keys", [
-    ("morph_to", ("delay", "duration", "method", "fit")),
-    ("explode_to", ("delay", "duration", "expand", "toward")),
-    ("assemble_from", ("delay", "duration", "expand", "from_point")),
+    ("morph_to", ("at", "dur", "method", "fit")),
+    ("explode_to", ("at", "dur", "expand", "toward")),
+    ("assemble_from", ("at", "dur", "expand", "from_point")),
 ])
 def test_terminal_none_defaults_share_cache_key(factory, keys):
     """省略と同じ意味の None は指紋・生成物パス・時間計画を変えない"""
@@ -759,5 +770,5 @@ def test_terminal_none_normalization_preserves_other_arguments():
     assert "speed" in sv.explode_to(speed=None).params
     assert "fit" in sv.morph_to(sv.Object("target.png"), method="transport", fit=None).params
     assert "fit" in sv.morph_to(sv.Object("target.png"), max_pixels=100, fit=None).params
-    assert sv.explode_to(delay=0, expand=0, fade=False).params["expand"] == 0
+    assert sv.explode_to(at=0, expand=0, fade=False).params["expand"] == 0
     assert sv.morph_to(sv.Object("target.png"), fit=False).params["fit"] is False

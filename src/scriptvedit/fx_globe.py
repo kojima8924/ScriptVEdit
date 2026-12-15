@@ -8,8 +8,8 @@
 
     g = globe(size=900)                               # 陸は同梱の地球（Natural Earth 1:110m）
     g.points(cities)                                  # 出典を書くか「模式図」と明記する
-    g.arc((51.5, -0.1), (35.7, 139.7), t=1.0)
-    g.ripple((35.7, 139.7), t=1.8)
+    g.arc((51.5, -0.1), (35.7, 139.7), at=1.0)
+    g.ripple((35.7, 139.7), at=1.8)
     obj = g.build()
     obj.time(4) <= move(x=0.5, y=0.5, anchor="center")
     obj.figure.xy((35.7, 139.7), 2.0)                 # その時刻の東京の位置（キャンバスの px）
@@ -196,17 +196,6 @@ def _coord(fn, name, value):
     lat = _num(fn, f"{name} の緯度", value[0], -90, 90)
     lon = _num(fn, f"{name} の経度", value[1], -360, 360)
     return (lat, _wrap_lon(lon))
-
-
-def _time(fn, name, value):
-    return _num(fn, name, value, 0, 36000)
-
-
-def _dur(fn, name, value):
-    v = _num(fn, name, value, 0, 600)
-    if v <= 0:
-        raise ValueError(f"{fn}: {name} は 0 より大きくしてください: {value!r}")
-    return v
 
 
 def _check_easing(fn, easing):
@@ -589,7 +578,7 @@ def _auto_center_lon(events, land):
 class Globe:
     """globe() が返す組み立て役。出来事を積んで build() で動画 Object にする。
 
-    時刻 t はすべて build() で作る動画の先頭を 0 とした秒。メソッドは自分を返す。
+    時刻 at はすべて build() で作る動画の先頭を 0 とした秒。メソッドは自分を返す。
     """
 
     def __init__(self, params, palette, land, font_spec):
@@ -623,45 +612,46 @@ class Globe:
                     f"先に積んだ {ev['kind']}（{a0:g}〜{a1:g} 秒）と重なっています。"
                     f"回転は1つずつ順に積んでください")
 
-    def turn(self, t, to, *, dur=1.5, easing="ease_in_out_cubic"):
-        """時刻 t から dur 秒で、to（(緯度, 経度)）を画面の中心へ回す（北が上）。
+    def turn(self, at, to, *, dur=1.5, easing="ease_in_out_cubic"):
+        """時刻 at から dur 秒で、to（(緯度, 経度)）を画面の中心へ回す（北が上）。
 
         向きは四元数の slerp で補間する（等角速度。経度を補間するのと違い、日付変更線や
         極の近くで遠回りしない）。plate では中心の経度だけが動く（近い向きへ回る）。
         """
         fn = "globe.turn"
-        t = _time(fn, "t", t)
-        dur = _dur(fn, "dur", dur)
+        at = fk.sec(fn, "at", at)
+        dur = fk.dur(fn, "dur", dur)
         to = _coord(fn, "to", to)
         easing = _check_easing(fn, easing)
-        self._motion_overlap(fn, t, t + dur)
-        self._events.append({"kind": "turn", "t": t, "to": list(to), "dur": dur,
+        self._motion_overlap(fn, at, at + dur)
+        self._events.append({"kind": "turn", "t": at, "to": list(to), "dur": dur,
                              "easing": easing})
         return self
 
-    def spin(self, t0, t1, deg_per_sec):
-        """t0〜t1 秒のあいだ地軸まわりに回す（正 = 本物の地球と同じ向き。表面が左から右へ）。
+    def spin(self, at, until, deg_per_sec):
+        """at〜until 秒のあいだ地軸まわりに回す（正 = 本物の地球と同じ向き。表面が左から右へ）。
 
         既定では回さない。回すと毎コマ全面が変わり、qtrle の「同じ画素を飛ばす」が
         効かない（実測: 900×900 で 5 秒回すと約 80MB）。3 度/秒を超えると警告する。
         """
         fn = "globe.spin"
-        t0 = _time(fn, "t0", t0)
-        t1 = _time(fn, "t1", t1)
-        if t1 <= t0:
-            raise ValueError(f"{fn}: t1（{t1:g}）は t0（{t0:g}）より後にしてください")
+        at = fk.sec(fn, "at", at)
+        until = fk.sec(fn, "until", until)
+        if until <= at:
+            raise ValueError(f"{fn}: until（{until:g}）は at（{at:g}）より後にしてください")
         dps = _num(fn, "deg_per_sec", deg_per_sec, -90, 90)
         if dps == 0:
             raise ValueError(f"{fn}: deg_per_sec は 0 以外にしてください")
-        self._motion_overlap(fn, t0, t1)
+        self._motion_overlap(fn, at, until)
         if abs(dps) > _SPIN_WARN_DPS:
             _warn(current_project(),
                   f"globe.spin: {dps:g} 度/秒は速すぎます（{_SPIN_WARN_DPS:g} 度/秒まで）。"
                   f"点が流れて読めず、動画も大きくなります（qtrle が効かない）")
-        self._events.append({"kind": "spin", "t0": t0, "t1": t1, "dps": dps})
+        # 鍵に入るキーは t0 / t1（引数の名前は at / until。キーを変えると鍵が変わる）
+        self._events.append({"kind": "spin", "t0": at, "t1": until, "dps": dps})
         return self
 
-    def points(self, coords, *, t=0, color="fg", radius=4, appear="at", dur=0.3, name=None,
+    def points(self, coords, *, at=0, color="fg", radius=4, appear="at", dur=0.3, name=None,
                halo=True):
         """都市などの点を置く。
 
@@ -672,9 +662,9 @@ class Globe:
           900px の地球に 300 点ほどなら既定のままで陸が読める。
         coords: [(緯度, 経度), …]（1点だけなら (緯度, 経度) でもよい）。
         appear: 点き方。
-          "at"                          … 全部が t に点く
-          ("wave", (緯度, 経度), 度/秒)   … 起点から近い順に、t + 角度の距離 ÷ 速さ に点く
-          ("staged", [(秒, 件数), …])     … t + 秒 の時点で、先頭から「件数」番目までが点く
+          "at"                          … 全部が at に点く
+          ("wave", (緯度, 経度), 度/秒)   … 起点から近い順に、at + 角度の距離 ÷ 速さ に点く
+          ("staged", [(秒, 件数), …])     … at + 秒 の時点で、先頭から「件数」番目までが点く
                                            （件数は累積。最後の件数は coords の件数と同じ）。
                                            1段の中では seed で決まる 0.12 秒以内のばらつきがつく
         dur: 1点が点くのにかける秒（明るくなりながら少し大きい所から縮んで落ち着く）。
@@ -692,10 +682,10 @@ class Globe:
                 f"{fn}: 点が多すぎます（地球の点 {self._p['n_base']} と合わせて"
                 f" {_MAX_POINTS} 点まで）")
         pts = [list(_coord(fn, f"coords[{i}]", c)) for i, c in enumerate(coords)]
-        t = _time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         col = fk.color(fn, color, self._palette)
         radius = _num(fn, "radius", radius, 2, 40)
-        dur = _dur(fn, "dur", dur)
+        dur = fk.dur(fn, "dur", dur)
         if name is not None and (not isinstance(name, str) or not name):
             raise ValueError(f"{fn}: name は空でない文字列で指定してください: {name!r}")
         if name is not None and any(e.get("name") == name for e in self._events):
@@ -703,7 +693,7 @@ class Globe:
         if not isinstance(halo, bool):
             raise ValueError(f"{fn}: halo は True か False で指定してください: {halo!r}")
         app = self._check_appear(fn, appear, len(pts))
-        self._events.append({"kind": "points", "t": t, "coords": pts, "color": list(col),
+        self._events.append({"kind": "points", "t": at, "coords": pts, "color": list(col),
                              "radius": radius, "appear": app, "dur": dur, "name": name,
                              "halo": halo})
         return self
@@ -729,7 +719,7 @@ class Globe:
                 if not isinstance(st, (tuple, list)) or len(st) != 2:
                     raise ValueError(
                         f"{fn}: appear の段[{k}] は (秒, 件数) の組にしてください: {st!r}")
-                s = _time(fn, f"appear の段[{k}] の秒", st[0])
+                s = fk.sec(fn, f"appear の段[{k}] の秒", st[0])
                 c = st[1]
                 if isinstance(c, bool) or not isinstance(c, int) or c < 1:
                     raise ValueError(
@@ -751,9 +741,9 @@ class Globe:
     def _count_points(self):
         return sum(len(e["coords"]) for e in self._events if e["kind"] == "points")
 
-    def arc(self, src, dst, *, t, dur=0.8, height=0.15, color="accent", width=3,
+    def arc(self, src, dst, *, at, dur=0.8, height=0.15, color="accent", width=3,
             head=True, trail=0.35):
-        """src から dst へ大円の弧を引く（t から dur 秒で先頭が進む）。
+        """src から dst へ大円の弧を引く（at から dur 秒で先頭が進む）。
 
         弧は単位ベクトルの slerp を sin(πs)×height だけ持ち上げた形（ortho は地球の
         半径の割合、plate は画面上の弦の長さの割合で、弦に垂直に上へ反らせる。plate で弦が
@@ -769,28 +759,28 @@ class Globe:
         b = _coord(fn, "dst", dst)
         if _angle(_unit(*a), _unit(*b)) > math.pi - 1e-6:
             raise ValueError(f"{fn}: src と dst が地球の真裏どうしです（大円が1つに決まりません）")
-        t = _time(fn, "t", t)
-        dur = _dur(fn, "dur", dur)
+        at = fk.sec(fn, "at", at)
+        dur = fk.dur(fn, "dur", dur)
         height = _num(fn, "height", height, 0, 1)
         col = fk.color(fn, color, self._palette)
         width = _num(fn, "width", width, 1, 24)
         if not isinstance(head, bool):
             raise ValueError(f"{fn}: head は True / False で指定してください: {head!r}")
         trail = _num(fn, "trail", trail, 0, 1)
-        self._events.append({"kind": "arc", "src": list(a), "dst": list(b), "t": t,
+        self._events.append({"kind": "arc", "src": list(a), "dst": list(b), "t": at,
                              "dur": dur, "height": height, "color": list(col), "width": width,
                              "head": head, "trail": trail})
         return self
 
-    def ripple(self, coord, *, t, dur=1.0, max_deg=8, color="accent"):
+    def ripple(self, coord, *, at, dur=1.0, max_deg=8, color="accent"):
         """coord から地表に沿って広がる輪（角度の半径が max_deg 度まで広がりながら薄れる）。"""
         fn = "globe.ripple"
         c = _coord(fn, "coord", coord)
-        t = _time(fn, "t", t)
-        dur = _dur(fn, "dur", dur)
+        at = fk.sec(fn, "at", at)
+        dur = fk.dur(fn, "dur", dur)
         max_deg = _num(fn, "max_deg", max_deg, 0.5, 60)
         col = fk.color(fn, color, self._palette)
-        self._events.append({"kind": "ripple", "coord": list(c), "t": t, "dur": dur,
+        self._events.append({"kind": "ripple", "coord": list(c), "t": at, "dur": dur,
                              "max_deg": max_deg, "color": list(col)})
         return self
 
@@ -817,7 +807,7 @@ class Globe:
                              "twilight": twilight})
         return self
 
-    def label(self, coord, text, *, t=0, side="right", dur=0.3):
+    def label(self, coord, text, *, at=0, side="right", dur=0.3):
         """coord の横に札（文字）を出す。裏側へ回ると消える。札どうしが重なると警告。"""
         fn = "globe.label"
         c = _coord(fn, "coord", coord)
@@ -825,12 +815,12 @@ class Globe:
             raise ValueError(f"{fn}: text は空でない文字列で指定してください: {text!r}")
         if "\n" in text:
             raise ValueError(f"{fn}: text は1行にしてください（改行は使えません）")
-        t = _time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         if side not in _LABEL_SIDES:
             raise ValueError(
                 f"{fn}: side は {', '.join(_LABEL_SIDES)} のどれかにしてください: {side!r}")
-        dur = _dur(fn, "dur", dur)
-        self._events.append({"kind": "label", "coord": list(c), "text": text, "t": t,
+        dur = fk.dur(fn, "dur", dur)
+        self._events.append({"kind": "label", "coord": list(c), "text": text, "t": at,
                              "side": side, "dur": dur})
         return self
 
@@ -979,7 +969,7 @@ class Globe:
         spec = self._spec()
         fps_frac = _fps_fraction(_resolve_fps(fn, None))
         spec["fps"] = fps_frac
-        total = self._end_time(spec) if duration is None else _dur(fn, "duration", duration)
+        total = self._end_time(spec) if duration is None else fk.dur(fn, "duration", duration)
         n_frames = fk.n_frames_for(total, fps_frac) if total > 0 else 1
         sprites = self._sprites(spec)
         _set_margin(spec, n_frames, sprites)
@@ -1124,7 +1114,7 @@ class _XY:
 
     def __call__(self, coord, t=0):
         spec = self._spec
-        t = _time("globe.xy", "t", t)
+        t = fk.sec("globe.xy", "t", t)
         orient = _orient_at(spec, t)
         if isinstance(coord, str):
             for ev in spec["events"]:
@@ -2212,16 +2202,16 @@ def globe(*, size=900, projection="ortho", radius=None, view=None, land=True, st
       （framekit.label = text_image と同じ描き方。縁取り size/10 px）。
     seed: points(appear=("staged", …)) の1段の中のばらつきを決める。
 
-    出来事（時刻 t は動画の先頭からの秒。メソッドは自分を返すので続けて書ける）:
-      g.turn(t, (lat, lon), dur=1.5, easing="ease_in_out_cubic")   四元数の slerp で向ける
-      g.spin(t0, t1, deg_per_sec)       地軸まわりに回す（3 度/秒を超えると警告）
-      g.points(coords, t=0, color="fg", radius=4, appear="at", dur=0.3, name=None, halo=True)
+    出来事（時刻 at は動画の先頭からの秒。メソッドは自分を返すので続けて書ける）:
+      g.turn(at, (lat, lon), dur=1.5, easing="ease_in_out_cubic")   四元数の slerp で向ける
+      g.spin(at, until, deg_per_sec)    地軸まわりに回す（3 度/秒を超えると警告）
+      g.points(coords, at=0, color="fg", radius=4, appear="at", dur=0.3, name=None, halo=True)
                                         まわりの陸の点を抜いて（堀）光の輪を敷くので埋もれない。
                                         点が密で堀が陸を消すとき（数千点など）は halo=False（芯だけ）
-      g.arc(src, dst, t=, dur=0.8, height=0.15, color="accent", width=3, head=True, trail=0.35)
-      g.ripple(coord, t=, dur=1.0, max_deg=8, color="accent")
+      g.arc(src, dst, at=, dur=0.8, height=0.15, color="accent", width=3, head=True, trail=0.35)
+      g.ripple(coord, at=, dur=1.0, max_deg=8, color="accent")
       g.night(when, dim=0.25, twilight=6)   when は UTC の datetime（naive は ValueError）
-      g.label(coord, text, t=0, side="right", dur=0.3)   裏へ回ると消える。重なると警告
+      g.label(coord, text, at=0, side="right", dur=0.3)   裏へ回ると消える。重なると警告
       obj = g.build(duration=None)   → obj.figure.xy(coord, t)・obj.figure.subsolar・
                                        obj.figure.view
 

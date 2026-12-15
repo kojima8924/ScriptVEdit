@@ -17,10 +17,10 @@ g = globe(size=480, land=LAND, view=(25, 60), step=2.0)
 cities = [(35.7, 139.7), (51.5, -0.1), (1.35, 103.8), (-33.9, 18.4), (19.1, 72.9),
           (55.8, 37.6), (30.0, 31.2), (-23.5, -46.6), (40.7, -74.0)]
 # 起点から近い順に 60 度/秒で点く（角度の距離 ÷ 速さ）
-g.points(cities, t=0.2, appear=("wave", (30.0, 60.0), 60), color="fg")
+g.points(cities, at=0.2, appear=("wave", (30.0, 60.0), 60), color="fg")
 # 1点 → 残り全部（件数は累積）
 g.points([(48.9, 2.4), (52.5, 13.4), (41.9, 12.5), (59.3, 18.1), (39.9, 116.4)],
-         t=0.5, appear=("staged", [(0.0, 1), (0.6, 5)]), color="muted", radius=3,
+         at=0.5, appear=("staged", [(0.0, 1), (0.6, 5)]), color="muted", radius=3,
          name="sites")
 obj = g.build(duration=2.5)
 obj.time(3) <= move(x=0.5, y=0.5, anchor="center")

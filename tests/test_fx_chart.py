@@ -112,7 +112,7 @@ def _day_rows():
 
 def _day_chart(mode="main", **kw):
     c = chart(y_format="{v}万", mode=mode, **_small(**kw))
-    c.series(_day_rows(), kind="step", at=0.2, dur=3.0, tag="{v:.1f}万円", glow=True)
+    c.series(_day_rows(), kind="step", at=0.2, dur=3.0, readout="{v:.1f}万円", glow=True)
     c.rule(61, "公開価格 61万円")
     c.rule(57.2, "ストップ安 57.2万円", color="accent")
     c.rule(77.2, "ストップ高 77.2万円")
@@ -223,8 +223,8 @@ def test_tag_stays_in_plot_and_avoids_rule_labels_and_other_tags():
     _proj(1920, 1080)
     c = chart(y_format="{v}万")
     rows = [(x, 60 + 16 * x / 100) for x in range(0, 101)]
-    c.series(rows, dur=3, tag="{v:.1f}万円")
-    c.series([(x, 61 + 15 * x / 100) for x in range(0, 101)], dur=3, tag="{v:.1f}万円",
+    c.series(rows, dur=3, readout="{v:.1f}万円")
+    c.series([(x, 61 + 15 * x / 100) for x in range(0, 101)], dur=3, readout="{v:.1f}万円",
              color="accent")
     c.rule(76, "ストップ高 76万円")
     sc = c._resolve(4.0)
@@ -261,8 +261,8 @@ def test_tag_offset_moves_smoothly():
     _need_font()
     _proj(1920, 1080)
     c = chart(y=(0, 100))
-    c.series([(x, 60) for x in range(0, 50)], dur=3, tag=True)
-    c.series([(x, 40 + 40 * x / 49) for x in range(0, 50)], dur=3, tag=True)   # 途中で交わる
+    c.series([(x, 60) for x in range(0, 50)], dur=3, readout=True)
+    c.series([(x, 40 + 40 * x / 49) for x in range(0, 50)], dur=3, readout=True)   # 途中で交わる
     r = _Renderer(c._resolve(4.0))
     tr = r._tag_track()
     steps = [abs(a - b) for a, b in zip(tr[1], tr[1][1:])]
@@ -475,7 +475,7 @@ def test_audit_reads_text_meta(tmp_path):
     """既定（札 36px・目盛り 32px・縁取り 3px か下地）なら warning は出ない。小さすぎる字は出る"""
     _need_font()
     ok = _audit(tmp_path, "c = chart(y_format='{v}万')\n"
-                          "c.series([('9:00', 61), ('10:00', 65)], tag='{v:.1f}万円')\n"
+                          "c.series([('9:00', 61), ('10:00', 65)], readout='{v:.1f}万円')\n"
                           "c.rule(61, '公開価格')\nc.mark('9:30', '誤発注')\n"
                           "c.build().time()\n")
     assert ok, "申告が読まれていない"
@@ -506,7 +506,8 @@ def test_describe_lists_chart_and_choices_match():
     (lambda: chart().series([(0, 5, 4, 3, 4)], kind="candle"), ValueError, "安値"),
     (lambda: chart().series([(0, 1)], kind="bar", glow=True), ValueError, "glow"),
     (lambda: chart().series([(0, 1)], down="red"), ValueError, "down"),
-    (lambda: chart().series([(0, 1)], tag="{w}"), ValueError, "tag"),
+    pytest.param(lambda: chart().series([(0, 1)], readout="{w}"), ValueError, "readout",
+                 id="<lambda>-ValueError-tag"),
     (lambda: chart().series([(0, 1)], color="accnt"), ValueError, "accent"),
     (lambda: chart().series([(0, float("inf"))]), ValueError, "NaN"),
     (lambda: chart().series([("25:99", 1)]), ValueError, "HH:MM"),
@@ -543,7 +544,7 @@ def _golden_day():
 def _golden_candle():
     _proj()
     c = chart(y_format="{v}万", **_small())
-    c.series(_candle_rows(), kind="candle", at=0.0, dur=1.5, tag="{v:.1f}万円")
+    c.series(_candle_rows(), kind="candle", at=0.0, dur=1.5, readout="{v:.1f}万円")
     c.mark(date(2005, 12, 8), "12/8", color="accent", text_color="accent", dash=True)
     return c.build(), 2.0
 
@@ -579,7 +580,7 @@ def test_frame_cost_is_small():
     _need_font()
     _proj(1920, 1080)
     c = chart(y_format="{v}万")
-    c.series(_day_rows() * 1, kind="step", at=0.2, dur=3.0, tag="{v:.1f}万円", glow=True)
+    c.series(_day_rows() * 1, kind="step", at=0.2, dur=3.0, readout="{v:.1f}万円", glow=True)
     c.rule(61, "公開価格 61万円")
     c.mark("9:27", "9:27 誤発注", color="accent")
     r = _Renderer(c._resolve(4.0))

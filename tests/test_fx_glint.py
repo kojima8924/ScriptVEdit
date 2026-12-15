@@ -145,7 +145,7 @@ def test_light_only_brightens_opaque_pixels():
     src = _logo_alpha()
     plain = G.glint(src, size=(300, 100)).build(duration=1.5)
     g = G.glint(src, size=(300, 100))
-    g.sweep(t=0.2, dur=1.0, strength=0.8)
+    g.sweep(at=0.2, dur=1.0, strength=0.8)
     o = g.build(duration=1.5)
     base = fk.draw_frame(plain, 0).astype(int)
     clear = base[..., 3] == 0
@@ -166,7 +166,7 @@ def test_band_moves_left_to_right_and_is_off_outside():
     src = _flat()
     plain = fk.draw_frame(G.glint(src).build(), 0).astype(int)
     g = G.glint(src)
-    g.sweep(t=0.5, dur=1.0, easing=None)
+    g.sweep(at=0.5, dur=1.0, easing=None)
     o = g.build(duration=2.0)
     for i in (0, 10, 15, 45, 50, 59):                               # 通る前・通った後
         assert np.array_equal(fk.draw_frame(o, i).astype(int), plain), i
@@ -185,7 +185,7 @@ def test_light_matches_band_formula():
     rgb = (40, 60, 100)
     src = _flat(rgb=rgb)
     g = G.glint(src)
-    g.sweep(t=0.0, dur=1.0, angle=25, width=0.3, strength=0.6, easing=None)
+    g.sweep(at=0.0, dur=1.0, angle=25, width=0.3, strength=0.6, easing=None)
     o = g.build()
     i = 12
     f = fk.draw_frame(o, i).astype(float)
@@ -211,7 +211,7 @@ def test_multiple_sweeps_and_color():
     _dry()
     src = _flat()
     g = G.glint(src)
-    g.sweep(t=0.0, dur=0.5).sweep(t=1.0, dur=0.5, color="#ffd060")
+    g.sweep(at=0.0, dur=0.5).sweep(at=1.0, dur=0.5, color="#ffd060")
     o = g.build()
     plain = fk.draw_frame(o, 0).astype(int)
     a = fk.draw_frame(o, 8).astype(int) - plain
@@ -229,7 +229,7 @@ def test_plate_rounds_corners_and_keeps_ground_unlit():
     src = _logo_white()
     g = G.glint(src, radius=16)
     assert g._matte == "plate"
-    g.sweep(t=0.0, dur=1.0, strength=1.0)
+    g.sweep(at=0.0, dur=1.0, strength=1.0)
     o = g.build()
     plain = fk.draw_frame(G.glint(src, radius=16).build(), 0).astype(int)
     assert plain[0, 0, 3] == 0 and plain[60, 150, 3] == 255           # 角は丸く抜ける
@@ -244,7 +244,7 @@ def test_plate_rounds_corners_and_keeps_ground_unlit():
     # 地が薄い灰でも地は光らない（白でなくても地の色の画素には当てない）
     gsrc = _logo_white("gray.png", bg=(236, 236, 236))
     h = G.glint(gsrc)
-    h.sweep(t=0.0, dur=1.0, strength=1.0)
+    h.sweep(at=0.0, dur=1.0, strength=1.0)
     oh = h.build()
     p2 = fk.draw_frame(G.glint(gsrc).build(), 0).astype(int)
     for i in range(0, 30, 3):
@@ -277,8 +277,8 @@ def test_enter_and_exit():
     _dry()
     src = _logo_alpha()
     g = G.glint(src, size=(300, 100))
-    g.enter(t=0.2, dur=0.6, scale=0.8)
-    g.exit(t=1.4, dur=0.4)
+    g.enter(at=0.2, dur=0.6, scale=0.8)
+    g.exit(at=1.4, dur=0.4)
     o = g.build()
     n = _count_frames(o)
     assert n == 55                                     # 1.8 秒 → 54 コマ目が終わりの絵
@@ -297,7 +297,7 @@ def test_enter_and_exit():
 def test_static_frames_reuse_previous_frame():
     _dry()
     g = G.glint(_logo_alpha())
-    g.sweep(t=0.5, dur=0.3)
+    g.sweep(at=0.5, dur=0.3)
     r = G._Renderer(np.asarray(Image.open("logo.png").convert("RGBA")), g._spec())
     f1 = r.frame(0.1)
     assert r.frame(0.2) is f1
@@ -307,9 +307,9 @@ def test_static_frames_reuse_previous_frame():
 # --- 鍵・決定性 ---------------------------------------------------------------------------
 
 def _scene(g):
-    g.enter(t=0.0, dur=0.3)
-    g.sweep(t=0.4, dur=0.6)
-    g.sweep(t=0.4, dur=0.6, angle=-15, strength=0.2)
+    g.enter(at=0.0, dur=0.3)
+    g.sweep(at=0.4, dur=0.6)
+    g.sweep(at=0.4, dur=0.6, angle=-15, strength=0.2)
     return g
 
 
@@ -331,17 +331,17 @@ def test_determinism_same_pixels_and_same_key():
     assert _scene(G.glint(src, size=(320, 120), radius=3)).build().source == o1.source
     assert _scene(G.glint(src, size=(320, 120), matte="alpha")).build().source == o1.source
     b = G.glint(src, size=(320, 120))
-    b.sweep(t=0.4, dur=0.6, angle=-15, strength=0.2)
-    b.sweep(t=0.4, dur=0.6)
-    b.enter(t=0.0, dur=0.3)
+    b.sweep(at=0.4, dur=0.6, angle=-15, strength=0.2)
+    b.sweep(at=0.4, dur=0.6)
+    b.enter(at=0.0, dur=0.3)
     assert b.build().source == o1.source
     # 効く値は入る
     assert _scene(G.glint(src, size=(320, 122))).build().source != o1.source
     c = _scene(G.glint(src, size=(320, 120)))
     c.exit(1.2)
     assert c.build().source != o1.source
-    d = G.glint(src, size=(320, 120)).enter(t=0.0, dur=0.3).sweep(t=0.4, dur=0.6, strength=0.5)
-    d.sweep(t=0.4, dur=0.6, angle=-15, strength=0.2)
+    d = G.glint(src, size=(320, 120)).enter(at=0.0, dur=0.3).sweep(at=0.4, dur=0.6, strength=0.5)
+    d.sweep(at=0.4, dur=0.6, angle=-15, strength=0.2)
     assert d.build().source != o1.source
     w = _logo_white()
     assert G.glint(w, radius=3).build().source != G.glint(w, radius=12).build().source
@@ -368,7 +368,7 @@ def test_range_errors():
         G.glint("empty.png")
     g = G.glint(src)
     for kw, msg in (({"angle": 70}, "angle"), ({"width": 0}, "width"), ({"strength": 1.5}, "strength"),
-                    ({"dur": 0}, "dur"), ({"t": -1}, "t"), ({"color": "nocolor"}, "色"),
+                    ({"dur": 0}, "dur"), ({"at": -1}, "at"), ({"color": "nocolor"}, "色"),
                     ({"easing": "bouncy"}, "easing")):
         with pytest.raises(ValueError, match=msg):
             g.sweep(**kw)
@@ -376,9 +376,9 @@ def test_range_errors():
         g.enter(scale=0.3)
     with pytest.raises(ValueError, match="scale"):
         g.exit(2.0, scale=1.2)
-    g.enter(t=0.0, dur=1.0)
+    g.enter(at=0.0, dur=1.0)
     with pytest.raises(ValueError, match="1回だけ"):
-        g.enter(t=0.5)
+        g.enter(at=0.5)
     with pytest.raises(ValueError, match="enter が終わる"):
         g.exit(0.5)
     g.exit(2.0)
@@ -386,7 +386,7 @@ def test_range_errors():
         g.exit(3.0)
     h = G.glint(src).exit(0.5)
     with pytest.raises(ValueError, match="exit"):
-        h.enter(t=0.2, dur=0.5)
+        h.enter(at=0.2, dur=0.5)
     with pytest.raises(ValueError, match="duration"):
         G.glint(src).build(duration=0)
 
@@ -413,8 +413,8 @@ def test_real_render_frames_match_draw_frame():
     p = sv.Project()
     p.configure(width=320, height=180, fps=30)
     g = G.glint(_logo_alpha(), size=(240, 80))
-    g.enter(t=0.0, dur=0.1)
-    g.sweep(t=0.1, dur=0.2)
+    g.enter(at=0.0, dur=0.1)
+    g.sweep(at=0.1, dur=0.2)
     obj = g.build(duration=0.4)                # Project が dry_run でないので実際に作る
     assert os.path.getsize(obj.source) > 0
     raw = subprocess.run(
@@ -434,27 +434,27 @@ def test_real_render_frames_match_draw_frame():
 def test_golden_alpha_mid(request):
     _dry()
     g = G.glint(_logo_alpha(), size=(320, 120))
-    g.sweep(t=0.0, dur=0.6)
+    g.sweep(at=0.0, dur=0.6)
     assert_golden(request, "glint", "alpha_mid", fk.draw_frame(g.build(), 9), ver=G._GLINT_VER)
 
 
 def test_golden_plate_mid(request):
     _dry()
     g = G.glint(_logo_white(), size=(320, 140))
-    g.sweep(t=0.0, dur=0.6, angle=-20)
+    g.sweep(at=0.0, dur=0.6, angle=-20)
     assert_golden(request, "glint", "plate_mid", fk.draw_frame(g.build(), 11), ver=G._GLINT_VER)
 
 
 def test_golden_key_mid(request):
     _dry()
     g = G.glint(_logo_white(), size=(320, 140), matte="key")
-    g.sweep(t=0.0, dur=0.6, width=0.4, color="#ffe0a0")
+    g.sweep(at=0.0, dur=0.6, width=0.4, color="#ffe0a0")
     assert_golden(request, "glint", "key_mid", fk.draw_frame(g.build(), 8), ver=G._GLINT_VER)
 
 
 def test_golden_enter_mid(request):
     _dry()
     g = G.glint(_logo_alpha(), size=(320, 120))
-    g.enter(t=0.0, dur=0.6, scale=0.8)
-    g.sweep(t=0.1, dur=0.6)
+    g.enter(at=0.0, dur=0.6, scale=0.8)
+    g.sweep(at=0.1, dur=0.6)
     assert_golden(request, "glint", "enter_mid", fk.draw_frame(g.build(), 9), ver=G._GLINT_VER)

@@ -337,7 +337,7 @@ def test_drop_time_and_fade():
 
 def test_flow_tree_counts_amounts_and_sizes():
     _proj(1280, 720)
-    g = flow_tree([1, 6, 1200], t=0.5, hop=0.3, amount=400000)
+    g = flow_tree([1, 6, 1200], at=0.5, hop=0.3, amount=400000)
     assert [len(x) for x in g.levels] == [1, 6, 1200]
     leaves = g.levels[-1]
     assert sum(g.amount[n] for n in leaves) == pytest.approx(400000, rel=1e-12)
@@ -359,8 +359,8 @@ def test_flow_tree_counts_amounts_and_sizes():
 def test_flow_tree_many_children_use_thin_fan():
     """子が 64 を超える親からの辺は細く薄い扇（3px の辺が根の周りで白く潰れない）"""
     _proj()
-    assert set(flow_tree([1, 300], t=None)._edge_kind) == {"fan"}
-    assert set(flow_tree([1, 50], t=None)._edge_kind) == {"edge"}
+    assert set(flow_tree([1, 300], at=None)._edge_kind) == {"fan"}
+    assert set(flow_tree([1, 50], at=None)._edge_kind) == {"edge"}
     # flow_graph は自分で辺の幅を決めるので、子が多くても扇にしない
     g = flow_graph(["r"] + [f"c{i}" for i in range(100)],
                    [("r", f"c{i}") for i in range(100)], layout="radial")
@@ -369,7 +369,7 @@ def test_flow_tree_many_children_use_thin_fan():
 
 def test_flow_tree_without_cluster_and_no_broadcast():
     _proj()
-    g = flow_tree([1, 3, 9], t=None, layout="layered")
+    g = flow_tree([1, 3, 9], at=None, layout="layered")
     assert g._packets == [] and len(g.levels[-1]) == 9
     assert not any(g._cluster)
     with pytest.raises(ValueError, match="根は1つ"):
@@ -546,7 +546,7 @@ def test_fan_edges_follow_curve(monkeypatch):
     弱めない（_CURVE_SPREAD を大きくする）"""
     monkeypatch.setattr(fx_flow, "_CURVE_SPREAD", 10.0)
     _proj(800, 800)
-    g = flow_tree([1, 80], t=0.2, hop=1.0, curve=0.4, size=(800, 800))
+    g = flow_tree([1, 80], at=0.2, hop=1.0, curve=0.4, size=(800, 800))
     assert set(g._edge_kind) == {"fan"}
     r = _Renderer(g._snapshot())
     edges = r._edge_base_u8()
@@ -574,7 +574,7 @@ def test_curved_fan_cut_matches_drawn_fan(monkeypatch):
     """cut した扇の辺も、cut しない扇と同じ曲線（混ざっても直線と曲線が並ばない）"""
     monkeypatch.setattr(fx_flow, "_CURVE_SPREAD", 10.0)      # 曲線のまま比べる
     _proj(800, 800)
-    g = flow_tree([1, 80], t=None, curve=0.4, size=(800, 800))
+    g = flow_tree([1, 80], at=None, curve=0.4, size=(800, 800))
     g.cut(0.0, ("L0_0", "L1_5"), dur=0.0)
     r = _Renderer(g._snapshot())
     base = r._edge_base_u8()
@@ -597,7 +597,7 @@ def test_global_curve_weakens_at_crowded_nodes():
     """図全体の curve は、辺の集まるノードで弱める（子 40 の根に curve=0.3 で渦に見えた）。
     辺の端の傾き atan(2·curve) は、隣の辺との角の間の半分まで。辺ごとの 'curve' はそのまま"""
     _proj(800, 800)
-    g = flow_tree([1, 40], t=None, curve=0.3, size=(800, 800))
+    g = flow_tree([1, 40], at=None, curve=0.3, size=(800, 800))
     gap = 2 * math.pi / 40
     cap = math.tan(fx_flow._CURVE_SPREAD * gap) / 2.0
     assert all(0 < c <= cap + 1e-9 for c in g._edge_curve)
@@ -610,7 +610,7 @@ def test_global_curve_weakens_at_crowded_nodes():
             d = (math.atan2(y - cy, x - cx) - chord + math.pi) % (2 * math.pi) - math.pi
             assert abs(d) <= gap / 2 + 1e-6
     # 周りに均等に散った辺の少ないノードは弱めない
-    g3 = flow_tree([1, 3], t=None, curve=0.3, size=(800, 800))
+    g3 = flow_tree([1, 3], at=None, curve=0.3, size=(800, 800))
     assert g3._edge_curve == pytest.approx([0.3] * 3)
     # 上限は本数ではなく隣の辺との角の間で決まる: 片側へ開く layered の扇は少なくても弱まる
     # （README・docstring の「2 本で約 0.28、3 本で約 0.16、4 本で約 0.11」）
@@ -1153,7 +1153,7 @@ def _golden_health():
 
 def _golden_tree():
     _proj(480, 270)
-    g = flow_tree([1, 8, 600], t=0.1, hop=0.3, amount=1000, padding=16, seed=3)
+    g = flow_tree([1, 8, 600], at=0.1, hop=0.3, amount=1000, padding=16, seed=3)
     return g.build(), 0.62
 
 
@@ -1169,7 +1169,7 @@ def _golden_curve():
 
 def _golden_tree_curve():
     _proj(480, 270)
-    g = flow_tree([1, 12, 40], t=0.1, hop=0.3, curve=0.3, padding=16)
+    g = flow_tree([1, 12, 40], at=0.1, hop=0.3, curve=0.3, padding=16)
     return g.build(), 0.55
 
 

@@ -8,7 +8,7 @@
       seed で決定的。
   (b) DSL（effects/terminal.py・checkpoint.py・cache.py）: 鍵、構築時・計画時のエラー、
       anchor='topleft' の overlay の式（dry_run）。
-  (c) 実レンダ: delay / duration の前後で A / B を保持、anchor='topleft' で A の位置が
+  (c) 実レンダ: at / dur の前後で A / B を保持、anchor='topleft' で A の位置が
       静止画と同じ、dry_run のコマンドが実レンダの前後で同じ、最後のコマの B が静止画の B と
       画素一致（ずれが偶数のとき）。
   (d) describe の既定値・choices が実装と同じ。
@@ -414,6 +414,7 @@ def test_factory_normalizes_params_so_equal_outputs_share_a_key(tmp_path):
                        dissolve=(0.1, 0.0))
     assert cache_mod._op_fingerprint_str(e1) == cache_mod._op_fingerprint_str(e2)
     assert e1.params["offset"] == (300.0, 0.0)
+    # 時間指定を省くと Effect.params に時間のキー（delay / duration）が入らない
     assert "delay" not in e1.params and "duration" not in e1.params
 
 
@@ -432,8 +433,8 @@ def test_factory_normalizes_params_so_equal_outputs_share_a_key(tmp_path):
     (dict(particle_size=0), "particle_size"),
     (dict(arc=float("inf")), "arc"),
     (dict(seed=1.5), "seed"),
-    (dict(delay=-1), "delay"),
-    (dict(duration=0), "duration"),
+    pytest.param(dict(at=-1), "fly_to: at ", id="kwargs14-delay"),
+    pytest.param(dict(dur=0), "fly_to: dur ", id="kwargs15-duration"),
 ])
 def test_factory_rejects_bad_params(tmp_path, kwargs, match):
     target = sv.Object(_shape(tmp_path, "b.png", (20, 20), "rect", (0, 0, 255, 255)))
@@ -530,7 +531,7 @@ def test_dry_run_steps_and_tpad_for_delay_and_duration(tmp_path):
     b = _shape(tmp_path, "b.png", (20, 20), "rect", (0, 0, 255, 255))
     res = _dry_run(tmp_path, f"o = Object({a!r})\n"
                              f"o.time(2) <= resize(sx=2, sy=2)\n"
-                             f"o <= fly_to(Object({b!r}), delay=0.5, duration=1.0)\n")
+                             f"o <= fly_to(Object({b!r}), at=0.5, dur=1.0)\n")
     flights = {k: v for k, v in res["cache"].items() if "/flight/" in k.replace("\\", "/")}
     (path, cmd), = flights.items()
     assert cmd[cmd.index("-vf") + 1] == (
@@ -624,7 +625,7 @@ def _render_pngs(tmp_path, body, name, dry_run=False):
 
 
 def test_render_holds_a_before_and_b_after_motion_with_topleft_anchor(tmp_path):
-    """delay の間は A、duration の後は offset の位置の B が窓の終わりまで残る。
+    """at の間は A、dur の後は offset の位置の B が窓の終わりまで残る。
     anchor='topleft' でも A は静止画と同じ画素に映る（キャンバスの左端が画面の外に
     出ても 1px もずれない）。dry_run は実レンダの前後で同じ"""
     _need_ffmpeg()
@@ -642,18 +643,18 @@ def test_render_holds_a_before_and_b_after_motion_with_topleft_anchor(tmp_path):
     still_b = _render_pngs(tmp_path, f"o = Object({b!r})\no.time(1.2)\n" + mv_b + tail,
                            "still_b")
     body = (f"o = Object({a!r})\n"
-            f"o.time(1.2) <= fly_to(Object({b!r}), offset=(40, 0), delay=0.3, "
-            f"duration=0.5, max_pixels=200, seed=1)\n" + mv + tail)
+            f"o.time(1.2) <= fly_to(Object({b!r}), offset=(40, 0), at=0.3, "
+            f"dur=0.5, max_pixels=200, seed=1)\n" + mv + tail)
     cold = _render_pngs(tmp_path, body, "fly", dry_run=True)
     frames = _render_pngs(tmp_path, body, "fly")
     warm = _render_pngs(tmp_path, body, "fly", dry_run=True)
     assert cold == warm
     assert len(frames) == len(still_a) == 45
-    # delay の間（0〜9 枚目）は静止画の A と画素一致
+    # at の間（0〜9 枚目）は静止画の A と画素一致
     for i in range(0, 10):
         assert _same_picture(frames[i], still_a[i]), i
     assert not _same_picture(frames[16], still_a[16])           # 動いている
-    # duration の後（0.8 秒 = 24 枚目〜窓の最後の 36 枚目）は静止画の B と画素一致
+    # dur の後（0.8 秒 = 24 枚目〜窓の最後の 36 枚目）は静止画の B と画素一致
     for i in range(24, 37):
         assert _same_picture(frames[i], still_b[i]), i
     # 窓の外（37 枚目〜）は背景だけ（pad の点を除いて透明）
@@ -681,7 +682,7 @@ def test_render_b_lands_where_a_still_b_would_when_the_offsets_are_even(tmp_path
         assert mf._b_offset(40, 23, dx) % 2 == 0 and mf._b_offset(16, 31, dy) % 2 == 0
         fly.append(f"o{k} = Object({a!r}) @ 0\n"
                    f"o{k}.time(1.0) <= fly_to(Object({b!r}), offset=({dx}, {dy}), "
-                   f"duration=0.5, max_pixels=300, seed=1)\n"
+                   f"dur=0.5, max_pixels=300, seed=1)\n"
                    f"o{k} <= move(x={x / w!r}, y={y / h!r}, anchor='center')\n")
         still.append(f"s{k} = Object({b!r}) @ 0\ns{k}.time(1.0)\n"
                      f"s{k} <= move(x={(x + dx) / w!r}, y={(y + dy) / h!r}, anchor='center')\n")
@@ -700,7 +701,7 @@ def test_render_b_lands_where_a_still_b_would_when_the_offsets_are_even(tmp_path
     got = render("".join(fly), "fly")
     want = render("".join(still), "still")
     assert len(got) == len(want) == 30
-    for i in (16, 22, 29):                       # duration（0.5 秒）の後は B を保持
+    for i in (16, 22, 29):                       # dur（0.5 秒）の後は B を保持
         assert np.array_equal(got[i][:, :, 3], want[i][:, :, 3]), i
 
 
@@ -723,8 +724,9 @@ def test_manifest_lists_fly_to_with_real_defaults_and_choices():
     assert params["stagger_by"]["choices"] == list(_FLY_STAGGER_BY)
     assert params["color_path"]["choices"] == list(_FLY_COLOR_PATHS)
     assert params["target"]["type"] == "object" and params["target"]["required"]
-    for key in ("delay", "duration"):
+    for key in ("at", "dur"):
         assert key in params
+    assert "delay" not in params and "duration" not in params
     from scriptvedit import morph
     assert set(mf.FLY_PARAM_DEFAULTS) == set(morph.FLY_PARAM_KEYS)
 

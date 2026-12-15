@@ -2833,10 +2833,10 @@ def check_speed_length_reflected():
 
 
 def check_freeze_frame_length_reflected():
-    """freeze_frame: length() に +duration が反映される"""
+    """freeze_frame: length() に +dur（静止の長さ）が反映される"""
     p = _mk_project()
     obj = Object(asset("video/clip_with_audio.mp4"))
-    obj <= freeze_frame(at=1.0, duration=2.0)
+    obj <= freeze_frame(at=1.0, dur=2.0)
     ln = obj.length()
     expected = 5.545 + 2.0
     if abs(ln - expected) < 0.01:
@@ -2847,7 +2847,7 @@ def check_freeze_frame_length_reflected():
 def check_freeze_frame_bad_at():
     """freeze_frame: at が負 → ValueError"""
     try:
-        freeze_frame(at=-1.0, duration=1.0)
+        freeze_frame(at=-1.0, dur=1.0)
         return False, "例外が発生しませんでした"
     except ValueError as e:
         msg = str(e)
@@ -3438,7 +3438,7 @@ def check_freeze_frame_at_beyond_clip():
     _mk_project()
     obj = Object(asset("video/clip_with_audio.mp4"))
     # trim(2) 後の実効尺は2s。at=5 はそれ以上なので空セグメントになる
-    obj <= trim(2) & freeze_frame(at=5.0, duration=1.0)
+    obj <= trim(2) & freeze_frame(at=5.0, dur=1.0)
     try:
         _build_video_pre_filters(obj)
         return False, "例外が発生しませんでした"
@@ -3449,18 +3449,18 @@ def check_freeze_frame_at_beyond_clip():
 
 
 def check_freeze_frame_at_beyond_length_no_overcount():
-    """S3: at>=実尺 のとき length() は +duration を計上しない"""
+    """S3: at>=実尺 のとき length() は +dur（静止の長さ）を計上しない"""
     _mk_project()
     obj = Object(asset("video/clip_with_audio.mp4"))
     # trim(2) で実尺2s、freeze at=5(>=2) → 静止区間は成立しないので尺は2sのまま
     # ※この素材は名前に反して音声streamを持つ。issue #13 P2-11 で length() が
     #   「有効streamの最大」になったため、映像側の計算を検証するには音声を除外する
     obj <= adelete()
-    obj <= trim(2) & freeze_frame(at=5.0, duration=1.0)
+    obj <= trim(2) & freeze_frame(at=5.0, dur=1.0)
     ln = obj.length()
     if abs(ln - 2.0) < 0.01:
-        return True, f"length={ln:.4f}（+duration計上なし）"
-    return False, f"length={ln}（期待2.0、+durationが誤って計上された）"
+        return True, f"length={ln:.4f}（+dur計上なし）"
+    return False, f"length={ln}（期待2.0、+durが誤って計上された）"
 
 
 def check_speed_auto_atrim_after_atempo():

@@ -16,7 +16,7 @@
     obj.figure.pos["s1"]                             # ノードの位置（キャンバスの px）
 
 **模式図であって、実際の経路ではない。** 「模式図」の注記は呼び出し側が付ける。
-時刻 t はすべて build() で作る動画の先頭を 0 とした秒。
+時刻 at はすべて build() で作る動画の先頭を 0 とした秒。
 
 絵の作り
 --------
@@ -205,11 +205,6 @@ def _smooth(p):
 
 def _is_name(v):
     return (isinstance(v, str) and v != "") or (isinstance(v, int) and not isinstance(v, bool))
-
-
-def _check_time(fn, name, t):
-    _require_number(fn, name, t, 0, None)
-    return float(t)
 
 
 # --- 入力の正規化（ノード・辺）---
@@ -614,11 +609,11 @@ def _bfs(n, adj, roots):
 class FlowGraph:
     """flow_graph() / flow_tree() が返す図。出来事を足してから build() で Object にする。
 
-    出来事（時刻 t はこの図の動画の先頭を 0 とした秒）:
-      send(t, path, ...)       パケットを経路に沿って流す → 各パケットが止まる秒のリスト
-      broadcast(t, root, ...)  root から全体へ一斉に配る → {名前: 届く秒}
-      state(t, node, ...)      ノードの色・灰色（dim）・印（× / ✓）を変える
-      cut(t, (a, b), ...)      辺を破線にして薄れさせる
+    出来事（時刻 at はこの図の動画の先頭を 0 とした秒）:
+      send(at, path, ...)       パケットを経路に沿って流す → 各パケットが止まる秒のリスト
+      broadcast(at, root, ...)  root から全体へ一斉に配る → {名前: 届く秒}
+      state(at, node, ...)      ノードの色・灰色（dim）・印（× / ✓）を変える
+      cut(at, (a, b), ...)      辺を破線にして薄れさせる
       build(duration=None)     動画 Object にする（obj.figure.pos / obj.figure.arrival つき）
     読める属性: names（ノード名の並び）、pos（{名前: (x, y)} キャンバスの px）、size、
       levels（flow_tree の段ごとの名前）、amount（flow_tree(amount=) のときの {名前: 量}）。
@@ -1527,7 +1522,7 @@ class FlowGraph:
 
     # --- 出来事 ---
 
-    def send(self, t, path, *, n=1, every=0.12, speed=700, color="fg", size=7, trail=0.25,
+    def send(self, at, path, *, n=1, every=0.12, speed=700, color="fg", size=7, trail=0.25,
              fate="pass", label=None):
         """パケットを経路に沿って流す。各パケットが止まる秒（pass は着く秒）のリストを返す。
 
@@ -1547,7 +1542,7 @@ class FlowGraph:
         途中の box の中ではパケットを描かない（手前で薄れて消え、出る辺の端から現れる）。
         """
         fn = "send"
-        t = _check_time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         if not isinstance(path, (list, tuple)) or len(path) < 2:
             raise ValueError(f"{fn}: path は2つ以上のノードの名前の列で指定してください: {path!r}")
         idx = [self._node_index(fn, p) for p in path]
@@ -1594,7 +1589,7 @@ class FlowGraph:
         stop_next = dict(self._stop_next)
         out = []
         for k in range(n):
-            t0 = t + k * float(every)
+            t0 = at + k * float(every)
             if kind == 0:
                 s_end = total
             elif kind == 1:
@@ -1645,7 +1640,7 @@ class FlowGraph:
         fate_key = ("pass" if kind == 0 else
                     ["stop", path[arg]] if kind == 1 else ["drop", arg])
         # 鍵: 効かない値は入れない（n=1 の every）。数値の 7 と 7.0 は framekit.norm がそろえる
-        self._log.append(["send", t, list(path), n, every if n > 1 else None, speed, list(rgba),
+        self._log.append(["send", at, list(path), n, every if n > 1 else None, speed, list(rgba),
                           size, trail, fate_key, label])
         return out
 
@@ -1668,7 +1663,7 @@ class FlowGraph:
                     heapq.heappush(heap, (nd, v))
         return dist, pred
 
-    def broadcast(self, t, root, *, hop=0.35, color="accent", packets=True, ripple=True):
+    def broadcast(self, at, root, *, hop=0.35, color="accent", packets=True, ripple=True):
         """root から全体へ一斉に配る。{名前: 届く秒} を返す。
 
         辺の delay（無ければ hop 秒）を辺の長さとして Dijkstra で届く秒を決める
@@ -1677,15 +1672,15 @@ class FlowGraph:
         届いた辺ごとにパケットが「出た秒 → 届く秒」で走る。cut は経路を変えない（見た目だけ）。
         """
         fn = "broadcast"
-        t = _check_time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         src = self._node_index(fn, root)
         _require_number(fn, "hop", hop, 0, 3600)
         rgba = fk.color(fn, color, self._pal)
         for flag, name in ((packets, "packets"), (ripple, "ripple")):
             if not isinstance(flag, bool):
                 raise TypeError(f"{fn}: {name} は True / False で指定してください: {flag!r}")
-        return self._broadcast(fn, t, src, float(hop), rgba, packets, ripple,
-                               log=["broadcast", t, root, hop, list(rgba), packets, ripple])
+        return self._broadcast(fn, at, src, float(hop), rgba, packets, ripple,
+                               log=["broadcast", at, root, hop, list(rgba), packets, ripple])
 
     def _broadcast(self, fn, t, src, hop, rgba, packets, ripple, log):
         dist, pred = self._dijkstra(src, t, hop)
@@ -1740,8 +1735,8 @@ class FlowGraph:
         self._log.append(log)
         return {self.names[u]: dist[u] for u in order}
 
-    def state(self, t, node, *, color=None, dim=None, mark=None, dur=0.25):
-        """ノードの見た目を t から dur 秒かけて変える。
+    def state(self, at, node, *, color=None, dim=None, mark=None, dur=0.25):
+        """ノードの見た目を at から dur 秒かけて変える。
 
         color: 塗りの色（'fg' / 'accent' などパレットの名前か色の表記。α は使わない）。
         dim: 0〜1。灰色（パレットの dim）へ寄せる割合（0.6 で6割。0 で元へ戻す）。
@@ -1749,7 +1744,7 @@ class FlowGraph:
         box の印は右上の角に付く。文字（label）もノードと同じ色・灰色になる。
         """
         fn = "state"
-        t = _check_time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         i = self._node_index(fn, node)
         if color is None and dim is None and mark is None:
             raise ValueError(f"{fn}: color / dim / mark のどれかを指定してください")
@@ -1760,13 +1755,13 @@ class FlowGraph:
         if mark is not None:
             _require_choice(fn, "mark", mark, _MARKS)
         _require_number(fn, "dur", dur, 0, 3600)
-        self._node_events.append((t, len(self._node_events), i, rgb, dim, mark, float(dur)))
-        self._log.append(["state", t, node, None if rgb is None else list(rgb), dim, mark, dur])
+        self._node_events.append((at, len(self._node_events), i, rgb, dim, mark, float(dur)))
+        self._log.append(["state", at, node, None if rgb is None else list(rgb), dim, mark, dur])
 
-    def cut(self, t, edge, *, dur=0.3):
-        """辺 (a, b)（向きは問わない）を t から dur 秒かけて dim の破線にして薄れさせる"""
+    def cut(self, at, edge, *, dur=0.3):
+        """辺 (a, b)（向きは問わない）を at から dur 秒かけて dim の破線にして薄れさせる。"""
         fn = "cut"
-        t = _check_time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         if not isinstance(edge, (list, tuple)) or len(edge) != 2:
             raise ValueError(f"{fn}: 辺は (a, b) で指定してください: {edge!r}")
         a = self._node_index(fn, edge[0])
@@ -1777,8 +1772,8 @@ class FlowGraph:
         ei = self._pair[(a, b)][0]
         if ei in self._cuts:
             raise ValueError(f"{fn}: 辺 ({edge[0]!r}, {edge[1]!r}) は既に cut しています")
-        self._cuts[ei] = (t, float(dur))
-        self._log.append(["cut", t, [edge[0], edge[1]], dur])
+        self._cuts[ei] = (at, float(dur))
+        self._log.append(["cut", at, [edge[0], edge[1]], dur])
 
     # --- 組み立て ---
 
@@ -2035,18 +2030,9 @@ class FlowGraph:
         fps_frac = _fps_fraction(fps)
         n_frames = fk.n_frames_for(duration, fps_frac)
         scene = self._snapshot(self._place_packet_labels(duration, fps_frac))
-        holder = {}
-
-        def draw(i):
-            r = holder.get("r")
-            if r is None:
-                r = holder["r"] = _Renderer(scene)
-            img = r.frame(float(Fraction(i) / fps_frac))
-            if i == n_frames - 1:
-                # 生成は 0 → 最後の順に描くので、最後のコマで作業領域（1080p で約 100MB）を
-                # 手放す（Object は p.objects に残り続ける）。また呼ばれたら作り直す
-                holder.pop("r", None)
-            return img
+        # 生成は 0 → 最後の順に描くので、最後のコマで作業領域（1080p で約 100MB）を
+        # 手放す（Object は p.objects に残り続ける）。また呼ばれたら作り直す
+        draw = fk.renderer_draw(lambda: _Renderer(scene), n_frames, fps_frac)
 
         sprites = [self._sprites[k] for k in sorted(self._sprites)]
         text = (fk.text_meta(sprites, width=self._W, height=self._H) if sprites else None)
@@ -3063,12 +3049,12 @@ def flow_graph(nodes, edges=(), *, layout="given", direction="down", size=None, 
                      weight=weight, label_size=label_size, label_pos=label_pos, seed=seed)
 
 
-def flow_tree(levels, *, t=0, hop=0.4, layout="radial", amount=None, **kw):
-    """段ごとの数（[1, 50, 3000] など）から木を作り、t 秒に根から一斉に配る。
+def flow_tree(levels, *, at=0, hop=0.4, layout="radial", amount=None, **kw):
+    """段ごとの数（[1, 50, 3000] など）から木を作り、at 秒に根から一斉に配る。
 
     levels: 各段のノードの数。次の段のノードは前の段へ均等に割り振る（i 番目の親は
       i × 前の段の数 ÷ この段の数 の切り捨て）。名前は 'L段_番号'（'L0_0'・'L2_2999'）。
-    t: 根から broadcast する秒（None なら配らない。自分で g.broadcast を呼ぶ）。
+    at: 根から broadcast する秒（None なら配らない。自分で g.broadcast を呼ぶ）。
     hop: 1段あたりの秒。layout: radial（既定）/ layered / rings。
     amount: 根の量（送金額など）。分かれるたびに等分し、パケットの直径を √(量) に
       比例させる（面積が量に比例し、合計は保たれる）。g.amount に {名前: 量}。
@@ -3086,8 +3072,7 @@ def flow_tree(levels, *, t=0, hop=0.4, layout="radial", amount=None, **kw):
     if total > _MAX_NODES:
         raise ValueError(f"{fn}: ノードが {total} 個になります（上限 {_MAX_NODES}）")
     _require_choice(fn, "layout", layout, ("radial", "layered", "rings"))
-    if t is not None:
-        t = _check_time(fn, "t", t)
+    at = fk.sec(fn, "at", at, none=True)
     _require_number(fn, "hop", hop, 0, 3600)
     if amount is not None:
         _require_number(fn, "amount", amount, 0, None)
@@ -3133,9 +3118,9 @@ def flow_tree(levels, *, t=0, hop=0.4, layout="radial", amount=None, **kw):
             "cluster_level": cluster_level, "amounts": amounts,
             "amount": None if amount is None else _n(amount)}
     g = FlowGraph(nodes, edges, layout=layout, _tree=tree, _fn=fn, **kw)
-    if t is not None:
+    if at is not None:
         rgba = g._pal["accent"]
         for r in level_idx[0]:
-            g._broadcast("flow_tree", t, r, float(hop), rgba, True, True,
-                         log=["tree_broadcast", t, g.names[r], hop])
+            g._broadcast("flow_tree", at, r, float(hop), rgba, True, True,
+                         log=["tree_broadcast", at, g.names[r], hop])
     return g

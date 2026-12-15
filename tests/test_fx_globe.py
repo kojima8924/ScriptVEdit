@@ -233,7 +233,7 @@ def test_arc_hidden_part_is_not_drawn_and_outside_limb_is_drawn():
     _dry()
     src, dst = (40.0, 50.0), (-40.0, 165.0)    # 表の右上から、右の縁を越えて裏の下へ
     g = G.globe(size=400, view=(0, 0), graticule=False)
-    g.arc(src, dst, t=0.0, dur=0.5, height=0.3, head=False, trail=0)
+    g.arc(src, dst, at=0.0, dur=0.5, height=0.3, head=False, trail=0)
     obj = g.build(duration=0.6)
     img = fk.draw_frame(obj, 17)               # 弧は描き終わっている
     red = _red(img)
@@ -273,7 +273,7 @@ def test_arc_hidden_part_is_not_drawn_and_outside_limb_is_drawn():
 def test_plate_arc_splits_at_dateline():
     _dry()
     g = G.globe(projection="plate", size=720, view=(0, 0), graticule=False)
-    g.arc(TOKYO, SF, t=0.0, dur=0.5, head=False, trail=0)
+    g.arc(TOKYO, SF, at=0.0, dur=0.5, head=False, trail=0)
     obj = g.build(duration=0.6)
     img = fk.draw_frame(obj, 17)
     red = _red(img)
@@ -295,7 +295,7 @@ def test_plate_arc_splits_at_dateline():
 def test_plate_arc_lift_stays_inside_canvas():
     _dry()
     g = G.globe(projection="plate", size=720, graticule=False)
-    g.arc(LONDON, TOKYO, t=0.0, dur=0.5, height=0.6, head=False)   # 極の近くを通る
+    g.arc(LONDON, TOKYO, at=0.0, dur=0.5, height=0.6, head=False)   # 極の近くを通る
     obj = g.build(duration=0.6)
     img = fk.draw_frame(obj, 17)
     red = _red(img)
@@ -307,7 +307,7 @@ def test_plate_steep_arc_bulges_inward_and_never_wraps():
     _dry()
     # 右端の近く（東経 175 度 = x 710）を南へ。反りは左（内側）へ。左端には何も描かない
     g = G.globe(projection="plate", size=720, view=(0, 0), graticule=False)
-    g.arc((40, 175), (-40, 175), t=0.0, dur=0.5, height=0.3, head=False, trail=0)
+    g.arc((40, 175), (-40, 175), at=0.0, dur=0.5, height=0.3, head=False, trail=0)
     obj = g.build(duration=0.6)
     red = _red(fk.draw_frame(obj, 17))
     cols = np.flatnonzero(red.any(axis=0))
@@ -319,13 +319,13 @@ def test_plate_steep_arc_bulges_inward_and_never_wraps():
     assert nx_ < -0.99 and amp > 0.25 * 160              # 弦 160px の 0.3 倍近く反る
     # 左端の近く（西経 170〜175 度）を南へ。反りは右（内側）へ。右端には何も描かない
     g = G.globe(projection="plate", size=720, view=(0, 0), graticule=False)
-    g.arc((60, -170), (-30, -175), t=0.0, dur=0.5, height=0.3, head=False, trail=0)
+    g.arc((60, -170), (-30, -175), at=0.0, dur=0.5, height=0.3, head=False, trail=0)
     red = _red(fk.draw_frame(g.build(duration=0.6), 17))
     cols = np.flatnonzero(red.any(axis=0))
     assert len(cols) and cols.max() < 120 and cols.max() > 40
     # 弧の後で地図が回り、弧が左端へ寄って止まる: 止まった向きでも反りが端をまたがない
     g = G.globe(projection="plate", size=720, view=(0, 0), graticule=False)
-    g.arc((40, 100), (-40, 100), t=0.0, dur=0.3, height=0.3, head=False, trail=0)
+    g.arc((40, 100), (-40, 100), at=0.0, dur=0.3, height=0.3, head=False, trail=0)
     g.turn(0.4, (0, -90), dur=0.5)             # 東経 100 度が x = 20 へ
     obj = g.build(duration=1.0)
     red = _red(fk.draw_frame(obj, 29))
@@ -336,7 +336,7 @@ def test_plate_steep_arc_bulges_inward_and_never_wraps():
     assert np.array_equal(fk.draw_frame(obj2, 29), fk.draw_frame(obj, 29))
     # 日付変更線を本当に渡る弧は、これまでどおり端で分かれる（反りで消されない）
     g = G.globe(projection="plate", size=720, view=(0, 0), graticule=False)
-    g.arc(TOKYO, SF, t=0.0, dur=0.5, height=0.3, head=False, trail=0)
+    g.arc(TOKYO, SF, at=0.0, dur=0.5, height=0.3, head=False, trail=0)
     cols = _red(fk.draw_frame(g.build(duration=0.6), 17)).any(axis=0)
     assert cols[700:].any() and cols[:20].any()
 
@@ -363,7 +363,7 @@ def test_fade_line_long_segments_keep_memory_small():
     # plate で極の上を通る弧（経度が 180 度飛ぶ所が画面上で長い線分になる）も重くならない
     _dry()
     g = G.globe(projection="plate", size=1920, graticule=False)
-    g.arc((45, 0), (45, 180), t=0.0, dur=0.5)
+    g.arc((45, 0), (45, 180), at=0.0, dur=0.5)
     obj = g.build(duration=0.6)
     fk.draw_frame(obj, 0)
     tracemalloc.start()
@@ -517,8 +517,8 @@ def test_appear_wave_order_and_staged_counts():
     origin = (0.0, 0.0)
     coords = [(0, 80), (0, 10), (0, 40), (10, 0), (0, 160)]
     g = G.globe(seed=3)
-    g.points(coords, t=1.0, appear=("wave", origin, 40))
-    g.points(coords, t=2.0, appear=("staged", [(0.5, 1), (0.8, 5)]))
+    g.points(coords, at=1.0, appear=("wave", origin, 40))
+    g.points(coords, at=2.0, appear=("staged", [(0.5, 1), (0.8, 5)]))
     spec = g._spec()
     wave, staged = (e["_appear"] for e in spec["events"])
     dist = [math.degrees(G._angle(G._unit(*origin), G._unit(*c))) for c in coords]
@@ -528,7 +528,7 @@ def test_appear_wave_order_and_staged_counts():
     assert all(2.8 <= s <= 2.8 + G._STAGED_SPREAD for s in staged[1:])
     # seed が同じなら同じ時刻、違えばばらつきが変わる
     g2 = G.globe(seed=3)
-    g2.points(coords, t=2.0, appear=("staged", [(0.5, 1), (0.8, 5)]))
+    g2.points(coords, at=2.0, appear=("staged", [(0.5, 1), (0.8, 5)]))
     assert g2._spec()["events"][0]["_appear"] == staged
     # 画素でも: staged の最初の段だけが点いているコマ
     _dry()
@@ -548,9 +548,9 @@ def test_appear_wave_order_and_staged_counts():
 # --- 決定性・鍵 ------------------------------------------------------------------------
 
 def _scene(g):
-    g.points([TOKYO, LONDON, SF], t=0.0)
-    g.arc(LONDON, TOKYO, t=0.1, dur=0.5)
-    g.ripple(TOKYO, t=0.4)
+    g.points([TOKYO, LONDON, SF], at=0.0)
+    g.arc(LONDON, TOKYO, at=0.1, dur=0.5)
+    g.ripple(TOKYO, at=0.4)
     return g
 
 
@@ -564,9 +564,9 @@ def test_determinism_same_pixels_and_same_key():
         assert np.array_equal(fk.draw_frame(o1, i), fk.draw_frame(o2, i))
     # 絵に効かない値（name）は鍵に入らず、効く値は入る
     g3 = G.globe(size=240, land=land, view=(40, 80))
-    g3.points([TOKYO, LONDON, SF], t=0.0, name="x")
-    g3.arc(LONDON, TOKYO, t=0.1, dur=0.5)
-    g3.ripple(TOKYO, t=0.4)
+    g3.points([TOKYO, LONDON, SF], at=0.0, name="x")
+    g3.arc(LONDON, TOKYO, at=0.1, dur=0.5)
+    g3.ripple(TOKYO, at=0.4)
     assert g3.build().source == o1.source
     o4 = _scene(G.globe(size=240, land=land, view=(40, 81))).build()
     assert o4.source != o1.source
@@ -604,9 +604,9 @@ def test_range_errors():
     with pytest.raises(ValueError, match="緯度"):
         g.points([(91, 0)])
     with pytest.raises(ValueError, match="緯度"):
-        g.arc((0, 0), (-90.5, 0), t=0)
+        g.arc((0, 0), (-90.5, 0), at=0)
     with pytest.raises(ValueError, match="真裏"):
-        g.arc((10, 20), (-10, -160), t=0)
+        g.arc((10, 20), (-10, -160), at=0)
     with pytest.raises(ValueError, match="radius"):
         g.points([TOKYO], radius=1.5)
     with pytest.raises(ValueError, match="件数"):
@@ -621,7 +621,7 @@ def test_range_errors():
         g.label(TOKYO, "東京", side="up")
     with pytest.raises(ValueError, match="1行"):
         g.label(TOKYO, "東\n京")
-    with pytest.raises(ValueError, match="t1"):
+    with pytest.raises(ValueError, match="until"):
         g.spin(2, 1, 1)
     g.turn(1.0, TOKYO, dur=1.0)
     with pytest.raises(ValueError, match="重なって"):
@@ -636,12 +636,12 @@ def test_canvas_limit_warns_instead_of_silently_clipping():
     """余白がキャンバスの上限（4096px）で頭打ちになると、弧と大気が切れることを警告する"""
     _dry()
     g = G.globe(size=4096, atmosphere=1.0)
-    g.arc((0, -60), (0, 80), t=0, height=1.0, width=24)
+    g.arc((0, -60), (0, 80), at=0, height=1.0, width=24)
     with pytest.warns(UserWarning, match="4096px"):
         obj = g.build(duration=0.3)
     assert obj.figure.size == (4096, 4096)
     g = G.globe(size=2000, atmosphere=0.3)       # 余白が収まるときは警告しない
-    g.arc((0, -60), (0, 80), t=0, height=0.3)
+    g.arc((0, -60), (0, 80), at=0, height=0.3)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         obj = g.build(duration=0.3)
@@ -665,8 +665,8 @@ def test_label_overlap_warns_and_hides_on_back():
         pytest.skip("日本語フォントが無い環境")
     _dry()
     g = G.globe(size=600, view=(35, 139))
-    g.label(TOKYO, "東京 13:09", t=0.0)
-    g.label((35.0, 139.5), "横浜", t=0.0)
+    g.label(TOKYO, "東京 13:09", at=0.0)
+    g.label((35.0, 139.5), "横浜", at=0.0)
     with pytest.warns(UserWarning, match="重なって"):
         obj = g.build(duration=0.5)
     assert obj._text_image is not None and obj._text_image["border"] >= 2
@@ -674,7 +674,7 @@ def test_label_overlap_warns_and_hides_on_back():
     assert (img[..., 3] > 200).sum() > 100
     # 裏へ回ると消える
     g2 = G.globe(size=600, view=(35, 139), graticule=False)
-    g2.label(TOKYO, "東京", t=0.0)
+    g2.label(TOKYO, "東京", at=0.0)
     g2.turn(0.2, (-35, -41), dur=0.5)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")        # 縁へ寄る途中のはみ出しの警告は見ない
@@ -686,7 +686,7 @@ def test_label_overlap_warns_and_hides_on_back():
     # 既定のフォントの太さで変わる（游ゴシックの Regular はメイリオの 1/8）ので、数の下限では
     # なく回さない図と比べる
     g3 = G.globe(size=600, view=(35, 139), graticule=False)
-    g3.label(TOKYO, "東京", t=0.0)
+    g3.label(TOKYO, "東京", at=0.0)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         obj3 = g3.build(duration=1.0)
@@ -722,7 +722,7 @@ def test_label_near_limb_widens_canvas_instead_of_clipping():
         pytest.skip("日本語フォントが無い環境")
     _dry()
     g = G.globe(size=400, view=(0, 0), graticule=False)
-    g.label((0, 80), "東の端の札", t=0.0)       # 右の縁の近く。右へ出す札は箱からはみ出す
+    g.label((0, 80), "東の端の札", at=0.0)       # 右の縁の近く。右へ出す札は箱からはみ出す
     with warnings.catch_warnings():
         warnings.simplefilter("error")         # はみ出しの警告は出ない（余白で受ける）
         obj = g.build(duration=0.4)
@@ -746,8 +746,8 @@ def test_real_render_frames_match_draw_frame(tmp_path):
     p = sv.Project()
     p.configure(width=320, height=180, fps=30)
     g = G.globe(size=160, land=[_box(100, 150, 20, 50)], view=(30, 125))
-    g.points([TOKYO], t=0.0)
-    g.arc((20, 100), TOKYO, t=0.0, dur=0.3)
+    g.points([TOKYO], at=0.0)
+    g.arc((20, 100), TOKYO, at=0.0, dur=0.3)
     obj = g.build(duration=0.4)                # Project が dry_run でないので実際に作る
     assert os.path.getsize(obj.source) > 0
     raw = subprocess.run(
@@ -779,8 +779,8 @@ _GOLD_LAND = [
 def test_golden_land_points(request):
     _dry()
     g = G.globe(size=320, land=_GOLD_LAND, view=(25, 70), step=2.0, atmosphere=0.2)
-    g.points([(35.7, 139.7), (51.5, -0.1), (1.35, 103.8), (19.1, 72.9)], t=0.0, color="fg")
-    g.points([(48.9, 2.4), (39.9, 116.4)], t=0.0, color="muted", radius=3)
+    g.points([(35.7, 139.7), (51.5, -0.1), (1.35, 103.8), (19.1, 72.9)], at=0.0, color="fg")
+    g.points([(48.9, 2.4), (39.9, 116.4)], at=0.0, color="muted", radius=3)
     assert_golden(request, "globe", "land_points", fk.draw_frame(g.build(duration=0.4), 11),
                   ver=G._GLOBE_VER)
 
@@ -788,10 +788,10 @@ def test_golden_land_points(request):
 def test_golden_arcs_ripple_back(request):
     _dry()
     g = G.globe(size=320, view=(30, 100), land=False, back=True)
-    g.points([TOKYO, LONDON, SYDNEY], t=0.0)
-    g.arc(LONDON, TOKYO, t=0.0, dur=0.6)
-    g.arc(TOKYO, SYDNEY, t=0.1, dur=0.8, trail=0.6)
-    g.ripple(TOKYO, t=0.3, dur=0.8)
+    g.points([TOKYO, LONDON, SYDNEY], at=0.0)
+    g.arc(LONDON, TOKYO, at=0.0, dur=0.6)
+    g.arc(TOKYO, SYDNEY, at=0.1, dur=0.8, trail=0.6)
+    g.ripple(TOKYO, at=0.3, dur=0.8)
     assert_golden(request, "globe", "arcs_ripple", fk.draw_frame(g.build(), 18),
                   ver=G._GLOBE_VER)
 
@@ -800,8 +800,8 @@ def test_golden_small_globe(request):
     """小さい地球（240px）: step=None で点が粗くなり、陸が面につぶれない"""
     _dry()
     g = G.globe(size=240, land=_GOLD_LAND, view=(25, 70))
-    g.points([(35.7, 139.7), (19.1, 72.9), (1.35, 103.8)], t=0.0, radius=3)
-    g.arc((19.1, 72.9), (35.7, 139.7), t=0.0, dur=0.5, width=2)
+    g.points([(35.7, 139.7), (19.1, 72.9), (1.35, 103.8)], at=0.0, radius=3)
+    g.arc((19.1, 72.9), (35.7, 139.7), at=0.0, dur=0.5, width=2)
     assert_golden(request, "globe", "small_globe", fk.draw_frame(g.build(duration=0.6), 17),
                   ver=G._GLOBE_VER)
 
@@ -811,7 +811,7 @@ def test_golden_plate_night(request):
     g = G.globe(projection="plate", size=(320, 160), land=_GOLD_LAND, view=(0, 20), dot=2.0)
     g.night(datetime(2024, 7, 19, 4, 9, tzinfo=timezone.utc))
     g.points([TOKYO, SF])
-    g.arc(TOKYO, SF, t=0.0, dur=0.6)
+    g.arc(TOKYO, SF, at=0.0, dur=0.6)
     assert_golden(request, "globe", "plate_night", fk.draw_frame(g.build(), 14),
                   ver=G._GLOBE_VER)
 
@@ -821,9 +821,9 @@ def test_golden_earth_default(request):
     _dry()
     g = G.globe(size=320, view=(35, 10))
     g.points([LONDON, (48.9, 2.4), (52.5, 13.4), (41.9, 12.5), (30.0, 31.2), (55.8, 37.6),
-              (40.7, -74.0), (6.5, 3.4)], t=0.0)
-    g.arc(LONDON, (40.7, -74.0), t=0.0, dur=0.5)
-    g.arc(LONDON, (30.0, 31.2), t=0.1, dur=0.5)
+              (40.7, -74.0), (6.5, 3.4)], at=0.0)
+    g.arc(LONDON, (40.7, -74.0), at=0.0, dur=0.5)
+    g.arc(LONDON, (30.0, 31.2), at=0.1, dur=0.5)
     assert_golden(request, "globe", "earth_default", fk.draw_frame(g.build(), 20),
                   ver=G._GLOBE_VER)
 
@@ -833,8 +833,8 @@ def test_golden_plate_auto(request):
     _dry()
     g = G.globe(projection="plate", size=(320, 160))
     g.points([TOKYO, SF, LONDON, SYDNEY])
-    g.arc(SF, TOKYO, t=0.0, dur=0.6)
-    g.arc(TOKYO, SYDNEY, t=0.1, dur=0.6)
+    g.arc(SF, TOKYO, at=0.0, dur=0.6)
+    g.arc(TOKYO, SYDNEY, at=0.1, dur=0.6)
     assert_golden(request, "globe", "plate_auto", fk.draw_frame(g.build(), 20),
                   ver=G._GLOBE_VER)
 
@@ -918,7 +918,7 @@ def test_points_knock_out_land_dots_and_glow():
     assert img[int(y), int(x), 3] == 255                  # 芯は不透明
     # 点く前は堀も無い（陸の点がそのまま）
     g2 = G.globe(projection="plate", size=720, land=land, view=(0, 0))
-    g2.points([(0.0, 0.0)], t=0.4, color="accent", radius=5, dur=0.1)
+    g2.points([(0.0, 0.0)], at=0.4, color="accent", radius=5, dur=0.1)
     img2 = fk.draw_frame(g2.build(duration=0.5), 3)
     gray2 = (img2[..., 3] > 20) & (img2[..., 1] > 100)
     assert gray2[(d < 5 + G._POINT_MOAT * 2.2)].any()
@@ -1079,7 +1079,7 @@ def test_plate_auto_center_keeps_arcs_whole():
     _dry()
     g = G.globe(projection="plate", size=720)            # 既定は view="auto"
     g.points([TOKYO, SF])
-    g.arc(SF, TOKYO, t=0.0, dur=0.5, head=False, trail=0)
+    g.arc(SF, TOKYO, at=0.0, dur=0.5, head=False, trail=0)
     obj = g.build(duration=0.6)
     lat, lon = obj.figure.view
     assert lat == 0.0 and lon % G._AUTO_STEP == 0
@@ -1092,7 +1092,7 @@ def test_plate_auto_center_keeps_arcs_whole():
     # 選んだ経度を手で書いたのと同じ鍵・同じ絵（同一出力なら同一鍵）
     g2 = G.globe(projection="plate", size=720, view=(0, lon))
     g2.points([TOKYO, SF])
-    g2.arc(SF, TOKYO, t=0.0, dur=0.5, head=False, trail=0)
+    g2.arc(SF, TOKYO, at=0.0, dur=0.5, head=False, trail=0)
     obj2 = g2.build(duration=0.6)
     assert obj2.source == obj.source
     assert np.array_equal(fk.draw_frame(obj2, 17), fk.draw_frame(obj, 17))
@@ -1107,17 +1107,17 @@ def test_plate_auto_center_keeps_arcs_whole():
     assert abs(G._wrap_lon(179.0 - c3)) <= 180 - G._AUTO_CLEAR
     # 大西洋を渡る弧だけなら 0 のまま（端は太平洋）
     g4 = G.globe(projection="plate", size=720)
-    g4.arc(LONDON, (40.7, -74.0), t=0.0)
+    g4.arc(LONDON, (40.7, -74.0), at=0.0)
     assert g4.build().figure.view == (0.0, 0.0)
     # 弧がいくつあっても、またがずに置ける端があればまたがない
     g5 = G.globe(projection="plate", size=720)
     for k in range(-150, 180, 60):
-        g5.arc((0.0, float(k)), (0.0, float(k) + 50), t=0.0)
+        g5.arc((0.0, float(k)), (0.0, float(k) + 50), at=0.0)
     c5 = g5.build().figure.view[1]
     assert not any(_crosses(e, c5) for e in g5._events)
     # 選ぶのは最初の向きだけ。出来事を足して build し直すと選び直す
     assert g._view_memo[0] == 2
-    g.arc(LONDON, (40.7, -74.0), t=0.0)
+    g.arc(LONDON, (40.7, -74.0), at=0.0)
     g.build()
     assert g._view_memo[0] == 3
     with pytest.raises(ValueError, match="plate だけ"):
@@ -1130,7 +1130,7 @@ def test_plate_auto_avoids_cutting_continents():
     """端の経線は大陸を切らない（SF → 東京の弧なら、端は大西洋。ヨーロッパやアフリカを切らない）"""
     _dry()
     g = G.globe(projection="plate", size=720)
-    g.arc(SF, TOKYO, t=0.0)
+    g.arc(SF, TOKYO, at=0.0)
     lon = g.build().figure.view[1]
     prof = G._land_profile(g._land)
     k = int(round((G._wrap_lon(lon + 180.0) + 180.0) / G._AUTO_STEP)) % len(prof)
@@ -1138,7 +1138,7 @@ def test_plate_auto_avoids_cutting_continents():
     assert -60 < G._wrap_lon(lon + 180.0) < 0              # 端は大西洋
     # 陸なしでは陸を見ない（経度は違ってよいが、弧はまたがない）
     g2 = G.globe(projection="plate", size=720, land=False)
-    g2.arc(SF, TOKYO, t=0.0)
+    g2.arc(SF, TOKYO, at=0.0)
     lon2 = g2.build().figure.view[1]
     assert not _crosses(g2._events[0], lon2)
 

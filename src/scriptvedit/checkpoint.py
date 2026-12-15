@@ -135,9 +135,10 @@ def _terminal_frame_plan(op, dur, fps):
     PIL で作るのは n_active 枚だけで、複製は ffmpeg の tpad が行う
     （静止している間のコマを粒子計算・距離場計算で焼かない）。
 
-    op.params の delay（動き出すまでの秒）/ duration（動く秒数。None は残り全部）で
-    決まる。どちらも無ければ (0, ceil(fps*尺), 1) ＝ 従来の形。
-    尺に収まらない指定は ValueError（dry_run でも実レンダでも同じ所で止める）。
+    op.params の delay（動き出すまでの秒。書く名前は at）/ duration（動く秒数。None は
+    残り全部。書く名前は dur）で決まる。どちらも無ければ (0, ceil(fps*尺), 1) ＝ 従来の形。
+    尺に収まらない指定は ValueError（dry_run でも実レンダでも同じ所で止める。文言は
+    書く名前の at / dur で出す）。
 
     delay / duration を指定した計画では、生成するコマを必ず2枚以上にする
     （最初のコマ＝進行度 0、最後のコマ＝進行度 1）。1枚だと唯一のコマが進行度 0
@@ -156,11 +157,11 @@ def _terminal_frame_plan(op, dur, fps):
     name = getattr(op, "name", "終端フレーム生成Effect")
     if delay >= dur:
         raise ValueError(
-            f"{name}: delay={delay} が Object の尺 {dur} 秒以上です"
-            f"（動く時間が残りません。time() を伸ばすか delay を縮めてください）")
+            f"{name}: at={delay} が Object の尺 {dur} 秒以上です"
+            f"（動く時間が残りません。time() を伸ばすか at を縮めてください）")
     if active is not None and delay + active > dur + 1e-9:
         raise ValueError(
-            f"{name}: delay + duration = {delay + active} 秒が Object の尺 "
+            f"{name}: at + dur = {delay + active} 秒が Object の尺 "
             f"{dur} 秒を超えています（time() を伸ばすか値を縮めてください）")
     n_total = n_base + 1
     # 動く区間に2枚残す（n_total は必ず2以上）

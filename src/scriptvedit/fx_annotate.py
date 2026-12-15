@@ -6,10 +6,10 @@
 frames() と同じ qtrle・alpha つきの .mov）。
 
     a = annotate("shots/page.png", size=(1600, 900), crop=(0, 120, 1920, 1200))
-    a.underline((212, 388, 1180, 426), t=1.2)       # 引用の一文に 1.2 秒で下線（左から引く）
-    a.box((640, 520, 812, 560), t=2.0)              # 2.0 秒で別の語を赤で囲む
-    a.dim((600, 500, 1300, 580), t=2.0)             # 同じ時刻にまわりを暗くする
-    a.zoom((500, 380, 1400, 886), t=3.0, dur=1.2)   # 3.0 秒から寄る（印もいっしょに動く）
+    a.underline((212, 388, 1180, 426), at=1.2)      # 引用の一文に 1.2 秒で下線（左から引く）
+    a.box((640, 520, 812, 560), at=2.0)             # 2.0 秒で別の語を赤で囲む
+    a.dim((600, 500, 1300, 580), at=2.0)            # 同じ時刻にまわりを暗くする
+    a.zoom((500, 380, 1400, 886), at=3.0, dur=1.2)  # 3.0 秒から寄る（印もいっしょに動く）
     a.build().time(6) <= move(x=0.5, y=0.5, anchor="center")
 
 矩形はどれも **元の画像の画素座標** (x0, y0, x1, y1)（左上と右下。画像を開いて読んだ値を
@@ -24,7 +24,7 @@ frames() と同じ qtrle・alpha つきの .mov）。
 - 囲み（box）: 矩形の外側に pad px あけた角丸の枠。dur 秒で現れる（不透明度）。
 - 下線（underline）: 矩形の下端から gap px 下に、左から右へ dur 秒で引く線（丸い端）。
 - 暗く（dim）: 画像の見えている範囲のうち、矩形（pad px 広げる）の外を黒で暗くする。
-  dim を重ねると穴が次の矩形へ dur 秒で移る。dim(None, t=) で明るさを戻す。
+  dim を重ねると穴が次の矩形へ dur 秒で移る。dim(None, at=) で明るさを戻す。
   印は暗くする層の上に描く（印は暗くならない）。
 - 寄り（zoom）: いまの切り出しから rect へ dur 秒で切り出しを動かす（寄る・引く・横へ動く）。
   印と暗くする穴は画像の座標についていく。矩形が見えている範囲の外へ出た印は描かない
@@ -75,17 +75,6 @@ _RECT_TOL = 0.5                    # 画像の外へはみ出してよい量（p
 
 def _num(fn, name, value, lo=None, hi=None):
     return float(_require_number(fn, name, value, lo, hi))
-
-
-def _time(fn, name, value):
-    return _num(fn, name, value, 0, 36000)
-
-
-def _dur(fn, name, value):
-    v = _num(fn, name, value, 0, 600)
-    if v <= 0:
-        raise ValueError(f"{fn}: {name} は 0 より大きくしてください: {value!r}")
-    return v
 
 
 def _rect(fn, name, value, img_size):
@@ -220,7 +209,7 @@ def _mark_end(ev):
 class Annotate:
     """annotate() が返す組み立て役。印と寄りを積んで build() で動画 Object にする。
 
-    時刻 t はすべて build() で作る動画の先頭を 0 とした秒。メソッドは自分を返す。
+    時刻 at はすべて build() で作る動画の先頭を 0 とした秒。メソッドは自分を返す。
     """
 
     def __init__(self, path, img_size, size, margin, crop, frame, frame_width, palette):
@@ -242,16 +231,16 @@ class Annotate:
 
     # -- 印 --
 
-    def _until(self, fn, t, until):
+    def _until(self, fn, at, until):
         if until is None:
             return None
-        until = _time(fn, "until", until)
-        if until <= t:
-            raise ValueError(f"{fn}: until（{until:g}）は t（{t:g}）より後にしてください")
+        until = fk.sec(fn, "until", until)
+        if until <= at:
+            raise ValueError(f"{fn}: until（{until:g}）は at（{at:g}）より後にしてください")
         return until
 
-    def box(self, rect, t=0, *, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None):
-        """rect を外側から囲む枠を、t 秒から dur 秒で現す。
+    def box(self, rect, at=0, *, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None):
+        """rect を外側から囲む枠を、at 秒から dur 秒で現す。
 
         rect: 囲む矩形（元の画像の px の (x0, y0, x1, y1)）。
         color: 枠の色（図の色の名前 accent / fg / muted …・'#e0241b'・(r, g, b[, a])）。
@@ -261,16 +250,16 @@ class Annotate:
         """
         fn = "annotate.box"
         r = _rect(fn, "rect", rect, self._img)
-        t = _time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         self._marks.append({
-            "kind": "box", "rect": list(r), "t": t, "color": list(fk.color(fn, color, self._palette)),
+            "kind": "box", "rect": list(r), "t": at, "color": list(fk.color(fn, color, self._palette)),
             "width": _num(fn, "width", width, 0.5, 64), "pad": _num(fn, "pad", pad, 0, 200),
-            "radius": _num(fn, "radius", radius, 0, 200), "dur": _dur(fn, "dur", dur),
-            "until": self._until(fn, t, until)})
+            "radius": _num(fn, "radius", radius, 0, 200), "dur": fk.dur(fn, "dur", dur),
+            "until": self._until(fn, at, until)})
         return self
 
-    def underline(self, rect, t=0, *, color="accent", width=5, gap=6, dur=0.4, until=None):
-        """rect の下に、t 秒から dur 秒で左から右へ線を引く。
+    def underline(self, rect, at=0, *, color="accent", width=5, gap=6, dur=0.4, until=None):
+        """rect の下に、at 秒から dur 秒で左から右へ線を引く。
 
         rect: 下線を引く矩形（元の画像の px の (x0, y0, x1, y1)。文字の行の上下を含める）。
         color: 線の色。width: 線の太さ px（端は丸い）。gap: 矩形の下端と線のあき px。
@@ -278,16 +267,16 @@ class Annotate:
         """
         fn = "annotate.underline"
         r = _rect(fn, "rect", rect, self._img)
-        t = _time(fn, "t", t)
+        at = fk.sec(fn, "at", at)
         self._marks.append({
-            "kind": "underline", "rect": list(r), "t": t,
+            "kind": "underline", "rect": list(r), "t": at,
             "color": list(fk.color(fn, color, self._palette)),
             "width": _num(fn, "width", width, 0.5, 64), "gap": _num(fn, "gap", gap, 0, 200),
-            "dur": _dur(fn, "dur", dur), "until": self._until(fn, t, until)})
+            "dur": fk.dur(fn, "dur", dur), "until": self._until(fn, at, until)})
         return self
 
-    def dim(self, rect, t=0, *, amount=_DIM_AMOUNT, pad=8, dur=0.3):
-        """rect の外を t 秒から dur 秒で暗くする（スポットライト）。None で明るさを戻す。
+    def dim(self, rect, at=0, *, amount=_DIM_AMOUNT, pad=8, dur=0.3):
+        """rect の外を at 秒から dur 秒で暗くする（スポットライト）。None で明るさを戻す。
 
         rect: 明るいまま残す矩形（元の画像の px の (x0, y0, x1, y1)）か None。
           すでに暗くしているときは、穴が次の矩形へ dur 秒で移る。
@@ -296,23 +285,23 @@ class Annotate:
         """
         fn = "annotate.dim"
         r = None if rect is None else _rect(fn, "rect", rect, self._img)
-        t = _time(fn, "t", t)
-        dur = _dur(fn, "dur", dur)
+        at = fk.sec(fn, "at", at)
+        dur = fk.dur(fn, "dur", dur)
         amount = _num(fn, "amount", amount, 0, 1)
         if amount <= 0:
             raise ValueError(f"{fn}: amount は 0 より大きくしてください（戻すときは dim(None)）")
         for d in self._dims:
-            if t < d["t"] + d["dur"] and d["t"] < t + dur:
+            if at < d["t"] + d["dur"] and d["t"] < at + dur:
                 raise ValueError(
-                    f"{fn}: {t:g}〜{t + dur:g} 秒が、先に積んだ dim（{d['t']:g}〜"
+                    f"{fn}: {at:g}〜{at + dur:g} 秒が、先に積んだ dim（{d['t']:g}〜"
                     f"{d['t'] + d['dur']:g} 秒）と重なっています。dim は1つずつ順に積んでください")
-        self._dims.append({"rect": None if r is None else list(r), "t": t, "dur": dur,
+        self._dims.append({"rect": None if r is None else list(r), "t": at, "dur": dur,
                            "amount": amount if r is not None else None,
                            "pad": _num(fn, "pad", pad, 0, 200) if r is not None else None})
         return self
 
-    def zoom(self, rect, t=0, *, dur=1.0, easing="ease_in_out_cubic"):
-        """t 秒から dur 秒で、切り出しを rect へ動かす（寄る・引く・横へ動く）。
+    def zoom(self, rect, at=0, *, dur=1.0, easing="ease_in_out_cubic"):
+        """at 秒から dur 秒で、切り出しを rect へ動かす（寄る・引く・横へ動く）。
 
         rect: 次に見せる範囲（元の画像の px の (x0, y0, x1, y1)。縦横比を保って枠に収める）。
         easing: 動きの速さの変化（イージングの名前・関数・Expr。None は等速）。
@@ -320,15 +309,15 @@ class Annotate:
         """
         fn = "annotate.zoom"
         r = _rect(fn, "rect", rect, self._img)
-        t = _time(fn, "t", t)
-        dur = _dur(fn, "dur", dur)
+        at = fk.sec(fn, "at", at)
+        dur = fk.dur(fn, "dur", dur)
         f, key = fk.easing(fn, easing)
         for z in self._zooms:
-            if t < z["t"] + z["dur"] and z["t"] < t + dur:
+            if at < z["t"] + z["dur"] and z["t"] < at + dur:
                 raise ValueError(
-                    f"{fn}: {t:g}〜{t + dur:g} 秒が、先に積んだ zoom（{z['t']:g}〜"
+                    f"{fn}: {at:g}〜{at + dur:g} 秒が、先に積んだ zoom（{z['t']:g}〜"
                     f"{z['t'] + z['dur']:g} 秒）と重なっています。zoom は1つずつ順に積んでください")
-        self._zooms.append({"rect": list(r), "t": t, "dur": dur, "easing": key, "_f": f})
+        self._zooms.append({"rect": list(r), "t": at, "dur": dur, "easing": key, "_f": f})
         return self
 
     # -- 組み立て --
@@ -381,22 +370,12 @@ class Annotate:
             end = Fraction(repr(self._end_time(spec))) * fps_frac
             n_frames = math.ceil(end) + 1 if end > 0 else 1
         else:
-            n_frames = fk.n_frames_for(_dur(fn, "duration", duration), fps_frac)
+            n_frames = fk.n_frames_for(fk.dur(fn, "duration", duration), fps_frac)
         W, H = spec["size"]
         m = spec["margin"]
         CW, CH = W + 2 * m, H + 2 * m
-        renderer = None
-
-        def draw(i):
-            nonlocal renderer
-            if renderer is None:
-                renderer = _Renderer(self._path, spec, (CW, CH))
-            try:
-                return renderer.frame(float(Fraction(i) / fps_frac))
-            finally:
-                # 最後のコマの後は画像と全面配列を手放す。再描画時には作り直す。
-                if i == n_frames - 1:
-                    renderer = None
+        # 最後のコマの後は画像と全面配列を手放す（再描画時には作り直す）
+        draw = fk.renderer_draw(lambda: _Renderer(self._path, spec, (CW, CH)), n_frames, fps_frac)
 
         def area(t):
             _k, ox, oy, dw, dh = _fit(spec, _crop_at(spec, float(t)))
@@ -591,12 +570,12 @@ def annotate(image, *, size=None, crop=None, margin=_MARGIN, frame=None, frame_w
     colors: 色の名前の差し替え（framekit の図の色 fg / accent / muted / line / dim / panel）。
       印の色の既定は accent（赤 #e0241b）。
 
-    印と寄り（時刻 t は動画の先頭からの秒。矩形は元の画像の px の (x0, y0, x1, y1)。
+    印と寄り（時刻 at は動画の先頭からの秒。矩形は元の画像の px の (x0, y0, x1, y1)。
     メソッドは自分を返すので続けて書ける）:
-      a.box(rect, t=0, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)
-      a.underline(rect, t=0, color="accent", width=5, gap=6, dur=0.4, until=None)
-      a.dim(rect, t=0, amount=0.6, pad=8, dur=0.3)     rect=None で明るさを戻す
-      a.zoom(rect, t=0, dur=1.0, easing="ease_in_out_cubic")
+      a.box(rect, at=0, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)
+      a.underline(rect, at=0, color="accent", width=5, gap=6, dur=0.4, until=None)
+      a.dim(rect, at=0, amount=0.6, pad=8, dur=0.3)     rect=None で明るさを戻す
+      a.zoom(rect, at=0, dur=1.0, easing="ease_in_out_cubic")
       obj = a.build(duration=None)   → obj.figure.area(t)・obj.figure.rect(r, t)
 
     鍵（framekit.build）: 画像の内容指紋（パスは入らない）・枠の寸法・余白・切り出し・

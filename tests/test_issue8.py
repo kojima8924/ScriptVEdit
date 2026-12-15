@@ -103,7 +103,7 @@ def test_ignored_quality_hint_does_not_split_cache_keys(tmp_path):
 def test_manifest_describes_fast_hint_semantics():
     """AIがopごとの対応有無と~の非削除意味論をdescribeだけで判断できる"""
     manifest = sv.describe()
-    assert manifest["manifest_version"] == "1.1"
+    assert manifest["manifest_version"] == "2.0"
     for section in ("effects", "transforms", "audio_effects", "plugins"):
         assert all(isinstance(entry["respects_fast_hint"], bool)
                    for entry in manifest[section])

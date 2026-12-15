@@ -21,3 +21,7 @@ scriptvedit は後方互換を守らない（古い API を残すための受け
 
 | 変える前 | 変えた後 | 利用側の直し方 | 段 |
 |---|---|---|---|
+| annotate・glint・globe・flow（flow_graph・flow_tree）・slots の時刻 `t` | `at` | keyword の `t=` を `at=` へ（位置で渡す所はそのまま） | refactor M2 |
+| `globe.spin(t0, t1, …)` | `spin(at, until, …)` | 名前で渡す所だけ `t0=` → `at=`・`t1=` → `until=` | refactor M2 |
+| 終端 Effect（morph_to・explode_to・assemble_from・fly_to）の `delay`・`duration`、`freeze_frame(at, duration)` | `at`・`dur` | 名前の置き換え（`delay=` → `at=`・`duration=` → `dur=`） | refactor M2 |
+| chart の `series(tag=)`（今の値の札） | `series(readout=)`（鍵の中のキーは `tag` のまま） | 名前の置き換え | refactor M2 |

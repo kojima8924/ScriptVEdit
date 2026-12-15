@@ -31,15 +31,16 @@ def reverse():
     return Effect("reverse")
 
 
-def freeze_frame(at, duration):
-    """フリーズフレームEffect: 時刻 at のフレームで duration 秒だけ静止させる。
+def freeze_frame(at, dur):
+    """フリーズフレームEffect: 時刻 at のフレームで dur 秒だけ静止させる。
 
-    静止のあとは続きを再生する（トータル尺は +duration。length() に反映される）。
+    静止のあとは続きを再生する（トータル尺は +dur。length() に反映される）。
 
     trim 3分割 + loop + concat のチェーン内サブグラフで実装。
     音声は変化しません（音声も止めたい場合は別途編集）。
     live Effect（チェックポイントベイク対象外）。
     """
     _require_number("freeze_frame", "at", at, 0.0, None)
-    _require_number("freeze_frame", "duration", duration, 0.01, None)
-    return Effect("freeze_frame", at=float(at), duration=float(duration))
+    _require_number("freeze_frame", "dur", dur, 0.01, None)
+    # Effect.params のキーは duration のまま（鍵とフィルタの組み立て・尺の計算が読む）
+    return Effect("freeze_frame", at=float(at), duration=float(dur))
