@@ -42,6 +42,15 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 - 板の寸法は固定: 止まる値の字の数字を 8 に置き換えた板の最大の幅 w で、各コマは `fk.plate(fn, 字, fill=color, width=w)`（字は中央。T20）。端では内側へ寄せる。
 - `figure.cursor(t)` → (x, y) px、`figure.cursor_value(t)` → 値。尺の既定は最後の動きの終わり + 1 秒。cursor だけで build できる。
 - 長い章は「動き1回 = 図1本」にし、`time(d)` で最後のコマを残す（語りを直しても作り直さない。1本を10分出すと約 15GB を ffmpeg へ流す）。
+- **M1 の実装で決めた細部**:
+  - 先頭の stop に dur（3つ目）を書くと ValueError（現れるだけなので、長さは `fade=`）。at は狭義の昇順（同じ at も ValueError）。動きの重なりは「前の動きの終わり（先頭は at + fade）より前に次の at」。
+  - fade は ease_out_cubic で濃くなる（mark の fade と同じ）。現れる前のコマには丸も板も描かない。`figure.cursor(t)` は現れる前は最初の値の位置を返す。
+  - 板の幅は「止まる値の字」と「動く間に build が描くコマ（i / fps 秒）の字」の数字を 8 に置き換えた板、とその字そのものの板の最大（月の名前の「12月」のように止まる値より桁の多い字が途中に出る書式・8 より広い数字のフォント・'{v}' のように桁の定まらない書式でも、描く途中で板に収まらないことは無い）。手間は描くコマの数に比例し、物差しの px に依らない（初めは動きの x を 0.25px ごとに当たっていたが、端から端を 60 回動かすと 0.8 秒かかったので改めた）。
+  - 板の縦: 目盛りの字の行（`ay + _TICK_LEN + _TICK_TEXT_GAP` から目盛りの字の高さ）の中心に板の中心。目盛りが無いときは字の行の上端に板の上端。横は丸の x を中心に、`padding` の内へ寄せる。板の左端は整数の画素（止まった板の字をにじませない）。
+  - 署名と描く位置は丸の x を 4 桁へ丸めた値（`_CURSOR_X_DIGITS`）・不透明度・板の字。止まった後は前のコマを返す。
+  - label の書式は改行を受けない（板は1行で寸法を固定するため）。`label=False` は TypeError。
+  - 申告（`p.audit()`）には最初の値の板（字の大きさ tick_size・下地あり）を足す（cursor の無い図の申告は前と同じ）。part は付けない（T4・T10）。
+  - 日時の軸の `label=True` は目盛りに当てた書式（`_Axis.tick_fmt`）。`cursor_value(t)` は日時の軸で datetime。
 
 **framed_text(content, \*, lines="box", line_width=3, line_color=None, gap=(48, 20), draw=0.35, fade=0.2, \*\*fmt)**
 - content と fmt は text_image と同じ（`fk.label`）。line_color の None は字の色（fmt の color）。line_width は 1〜64 の整数。
@@ -97,7 +106,7 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 
 ## 8. 段階（全体の P3。どれも独立）
 前提: refactor M2（`fk.sec`・`fk.dur`・`fk.renderer_draw`・`fk.plate`・`fk.cut_path`・図の `at`・`series(readout=)`）、base M2（`fk.build(parts=)`。T21）。
-- **M1 中**: `Timeline.cursor`
+- **M1 中**: `Timeline.cursor`（実装済み。金型 `tests/golden/timeline/cursor*.png`。字は数字だけなので同梱の自作フォント `svtm_block.ttf` で描き、環境に依らず見張る）
 - **M2 小**: `framed_text`
 - **M3 中**: chart の対数の軸と書式、`figure.head(t)`（T29）
 - **M4 中**: `Slots.rotate`。**見本の後に採否**（T17）。先に、使う暗号の手順を既存の部品で README に書く

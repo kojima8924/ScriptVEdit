@@ -17,6 +17,9 @@ src/scriptvedit/fx_timeline.py。確かめること:
   (h) 金型4枚（tests/golden/timeline/。版 _TIMELINE_VER と突き合わせる）: 時刻の帯と括弧・
       期間の横棒（伸びている途中）・省いた年表と板つきの札・滑り込む札
   (i) 実レンダ（ffmpeg を通した出力の画素と、尺より長い表示で最後のコマが残ること）
+  (j) 年の物差し（cursor）: 年に合わせて丸が動き、戻ると板の字も減る・丸の x と figure.cursor(t)・
+      省いた区間の隙間（入った側の端の値）・板の寸法が全コマ同じ・鍵は使ったときだけ・順に描いたコマと
+      単独のコマ・高さのエラー・重さ・エラー・金型2枚（cursor・cursor_break）
 
 numpy・opencv-python・Pillow が無い環境では skip する（理由に語を入れる）。
 文字を使う項目は、既定のフォントが無ければ skip する（理由に「フォント」を入れる）。
@@ -25,6 +28,7 @@ import shutil
 import subprocess
 import time
 import warnings
+from fractions import Fraction
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -660,3 +664,296 @@ def test_real_render_band_and_hold(tmp_path):
     assert r > 170 and g < 90 and b < 90                    # 伸びたあとは赤（accent）
     held = _decode(out, 2.4, 320, 180)                      # 尺（1.8 秒）より後
     assert int(held[90, 250][0]) > 170
+
+
+# --- (j) 物差し（cursor）--------------------------------------------------------------
+
+def _ruler(**kw):
+    """area_smallfigs.md §2 の年の物差し（1920x110）"""
+    base = dict(ticks=10, size=(1920, 110), padding=6, tick_size=26)
+    base.update(kw)
+    return timeline(1940, 2030, **base)
+
+
+def _dot_x(img, ay):
+    """軸より上の丸の部分（accent の画素）の x の重心"""
+    band = img[ay - fx_timeline._DOT_R:ay - 2]
+    ys, xs = np.nonzero(_near(band, ACCENT, tol=60, amin=60))
+    assert len(xs), "丸が見つからない"
+    w = band[ys, xs, 3].astype(float)
+    return float((xs * w).sum() / w.sum()) + 0.5         # 画素 i の中心は i + 0.5
+
+
+def test_cursor_example_moves_with_the_year_and_comes_back():
+    """§2 の例: 1956 に現れ、1986 へ進んで、1969 へ戻る（印も板の数字も戻る）"""
+    _need_font()
+    _proj(1920, 1080)
+    tl = _ruler().cursor([(0, 1956), (4.0, 1986), (9.0, 1969)], fade=0)
+    obj = tl.build(duration=12)
+    fig = obj.figure
+    ay = fig.axis_y
+    assert fig.cursor(0.0) == pytest.approx((tl.x(1956), ay))
+    assert fig.cursor(3.9)[0] == pytest.approx(tl.x(1956))
+    assert fig.cursor(5.0)[0] == pytest.approx(tl.x(1986))
+    assert fig.cursor(8.9)[0] == pytest.approx(tl.x(1986))
+    assert fig.cursor(10.0)[0] == pytest.approx(tl.x(1969))
+    assert fig.cursor_value(4.5) == pytest.approx(1971.0)      # ease_in_out の中点
+    assert fig.cursor_value(11.0) == 1969
+    # 描いた丸の x が figure.cursor(t) と一致する（止まる所・動く途中・戻る途中）
+    for t in (0.0, 4.4, 5.0, 9.3, 9.7, 11.0):
+        img = _frame_at(obj, t)
+        assert _dot_x(img, ay) == pytest.approx(fig.cursor(t)[0], abs=0.3), t
+    # 戻る動きで板の字が減っていき、最後は止まる値の字
+    r = _Renderer(tl._resolve())
+    texts = [r._cursor_state(t)[2] for t in [9.0 + k / 30 for k in range(31)]]
+    nums = [int(s) for s in texts]
+    assert nums[0] == 1986 and nums[-1] == 1969
+    assert all(b <= a for a, b in zip(nums, nums[1:])) and len(set(nums)) > 10
+    # 進む動きでは増える
+    up = [int(r._cursor_state(4.0 + k / 30)[2]) for k in range(31)]
+    assert all(b >= a for a, b in zip(up, up[1:])) and up[-1] == 1986
+
+
+def test_cursor_plate_keeps_its_size_and_sits_on_the_tick_row():
+    _need_font()
+    _proj(1920, 1080)
+    tl = _ruler().cursor([(0, 1945), (0.5, 2025), (2.0, 1941, 0.5)], fade=0.2)
+    scene = tl._resolve()
+    r = _Renderer(scene)
+    for i in range(0, 90, 2):
+        r.frame(i / 30)
+    pl = scene["cursor"]["plate"]
+    sizes = {(sp.w, sp.h) for sp in r._plates.values()}
+    assert sizes == {(pl["w"], pl["h"])}
+    assert len(r._plates) > 10
+    # 板の縦の中心は目盛りの字の行の中心（tick_size 26 は字の行と同じ高さ）
+    (_x, sp, (_tx, ty)) = scene["ticks"][0]
+    assert pl["y"] == ty and pl["h"] == sp.h
+    # 端では内側へ寄せる（1941 の板はキャンバスの左の余白から出ない）
+    img = r.frame(3.0)
+    rows = img[pl["y"]:pl["y"] + pl["h"]]
+    cols = np.nonzero(_near(rows, ACCENT, tol=60).any(axis=0))[0]
+    assert cols.min() >= 6 and cols.max() - cols.min() + 1 <= pl["w"]
+
+
+def test_cursor_fade_and_before_it_appears():
+    _need_font()
+    _proj(1920, 1080)
+    tl = _ruler().cursor([(1.0, 1956)], fade=0.5)
+    obj = tl.build()
+    assert obj.figure.duration == pytest.approx(2.5)              # 現れ終わる 1.5 秒 + 1 秒
+    ay = obj.figure.axis_y
+    before = _frame_at(obj, 0.5)
+    assert not _near(before, ACCENT, tol=60, amin=60).any()
+    mid = _frame_at(obj, 1.2)
+    done = _frame_at(obj, 2.0)
+    x = int(round(tl.x(1956)))
+    assert 0 < int(mid[ay - 5, x, 3]) < int(done[ay - 5, x, 3])
+
+
+def test_cursor_crosses_a_break_with_the_entered_side_value():
+    """省いた区間の隙間では、入った側の端の値（進むなら a、戻るなら b）"""
+    _need_font()
+    _proj(1920, 1080)
+    tl = timeline(1900, 2030, ticks=[1900, 1940, 2000, 2030], breaks=[(1950, 2000)],
+                  size=(1920, 110), padding=6, tick_size=26)
+    tl.cursor([(0, 1920), (1.0, 2020), (3.0, 1930)])
+    scene = tl._resolve()
+    c = scene["cursor"]
+    gx = tl._axis.break_xs()[0]
+    fwd = [t / 300 for t in range(300, 600)]
+    gap_fwd = [fx_timeline._cursor_value(c, t) for t in fwd
+               if abs(fx_timeline._cursor_at(c, t)[0] - gx) < fx_timeline._BREAK_GAP / 2 - 1]
+    assert gap_fwd and set(gap_fwd) == {1950.0}
+    back = [t / 300 for t in range(900, 1200)]
+    gap_back = [fx_timeline._cursor_value(c, t) for t in back
+                if abs(fx_timeline._cursor_at(c, t)[0] - gx) < fx_timeline._BREAK_GAP / 2 - 1]
+    assert gap_back and set(gap_back) == {2000.0}
+    r = _Renderer(scene)
+    texts = {r._cursor_state(t)[2] for t in fwd + back}
+    assert not any(1950 < int(s) < 2000 for s in texts)          # 省いた区間の値は出ない
+    obj = tl.build()
+    assert obj.figure.cursor_value(2.0) == 2020
+
+
+def test_cursor_on_a_time_axis_uses_the_tick_format():
+    _need_font()
+    _proj(1920, 1080)
+    tl = timeline(datetime(1940, 1, 1), datetime(2030, 1, 1), ticks=("year", 10),
+                  size=(1920, 110), padding=6, tick_size=26)
+    tl.cursor([(0, "1956-01-01"), (0.5, date_str := "1986-07-01")])
+    obj = tl.build()
+    assert obj.figure.cursor_value(2.0) == datetime.fromisoformat(date_str)
+    r = _Renderer(tl._resolve())
+    assert r._cursor_state(0.0)[1] == 0.0                     # fade 0.3 秒の頭はまだ透明
+    assert r._cursor_state(0.4)[2] == "1956年"
+    assert r._cursor_state(2.0)[2] == "1986年"
+    tl2 = timeline(1940, 2030, ticks=10, size=(1920, 110), padding=6, tick_size=26)
+    tl2.cursor([(0, 1956)], label="{v:.0f}年")
+    assert _Renderer(tl2._resolve())._cursor_state(1.0)[2] == "1956年"
+
+
+def test_cursor_without_label_draws_only_the_dot():
+    _need_font()
+    _proj(1920, 1080)
+    tl = _ruler().cursor([(0, 1956)], label=None, fade=0)
+    scene = tl._resolve()
+    assert scene["cursor"]["plate"] is None
+    img = _Renderer(scene).frame(0.5)
+    ay = scene["axis_y"]
+    assert not _near(img[ay + 20:], ACCENT, tol=60).any()
+    assert _dot_x(img, ay) == pytest.approx(tl.x(1956), abs=0.3)
+
+
+def test_cursor_key_is_added_only_when_used():
+    _need_font()
+
+    def src(cur=None, **kw):
+        _proj(1920, 1080)
+        tl = _ruler(**kw)
+        tl.mark(1960, at=0.2)
+        if cur is not None:
+            tl.cursor(*cur[0], **cur[1])
+        return tl.build(duration=12).source, tl
+
+    base, tl = src()
+    assert "cursor" not in tl._params(12.0)
+    a, tl_a = src(([[(0, 1956), (4.0, 1986), (9.0, 1969)]], {}))
+    assert "cursor" in tl_a._params(12.0) and a != base
+    assert src(([[(0, 1956), (4.0, 1986), (9.0, 1969)]], {"label": "{v:.0f}"}))[0] == a
+    assert src(([[(0, 1956), (4.0, 1986), (9.0, 1969, 1.0)]], {}))[0] == a
+    assert src(([[(0, 1956), (4.0, 1987), (9.0, 1969)]], {}))[0] != a
+    assert src(([[(0, 1956), (4.0, 1986), (9.0, 1969)]], {"label": None}))[0] != a
+    assert src(([[(0, 1956), (4.0, 1986), (9.0, 1969)]], {"color": "fg"}))[0] != a
+
+
+def test_cursor_sequential_and_fresh_frames_match():
+    _need_font()
+    _proj(1920, 1080)
+    tl = _ruler(breaks=[(1990, 2010)], ticks=[1940, 1960, 1980, 2010, 2030], size=(1920, 300))
+    tl.mark(1960, "札", side="above", at=0.2)
+    tl.cursor([(0.1, 1956), (0.6, 2020, 1.2), (2.0, 1945)], fade=0.2)
+    scene = tl._resolve()
+    seq = _Renderer(scene)
+    ts = [i / 30 for i in range(0, 110, 3)]
+    outs = [seq.frame(t) for t in ts]
+    for t, img in zip(ts, outs):
+        assert np.array_equal(img, _Renderer(scene).frame(t)), t
+    assert seq.frame(3.6) is seq.frame(3.7)          # 止まった後は前のコマを返す
+
+
+def test_cursor_too_tall_says_the_needed_height():
+    _need_font()
+    _proj(1920, 1080)
+    tl = timeline(1940, 2030, ticks=10, size=(1920, 60), padding=6, tick_size=26)
+    tl.cursor([(0, 1956)])
+    with pytest.raises(ValueError, match=r"要る高さ \d+px"):
+        tl.build()
+
+
+def test_cursor_frame_cost_is_small():
+    """1920x110 の動いているコマ（板の字が毎コマ替わる）の描画（平均）"""
+    _need_font()
+    _proj(1920, 1080)
+    tl = _ruler().cursor([(0, 1940), (0.0 + 0.1, 2030, 3.0)], fade=0)
+    r = _Renderer(tl._resolve())
+    r.frame(0.0)
+    t0 = time.perf_counter()
+    n = 0
+    for i in range(3, 93):
+        r.frame(i / 30)
+        n += 1
+    mean_ms = (time.perf_counter() - t0) * 1000.0 / n
+    assert mean_ms < 40.0, mean_ms
+
+
+def test_cursor_plate_fits_every_drawn_frame_with_a_free_format():
+    """桁の定まらない書式（'{v}'）でも、build が描く全部のコマの字が板に収まる（描く途中で止まらない）"""
+    _need_font()
+    _proj(1920, 1080)
+    tl = timeline(0, 1000, ticks=100, size=(1920, 200), tick_size=26)
+    tl.cursor([(0, 0), (0.5, 1000, 1.0), (2.0, 3, 0.5)], fade=0, label="{v}")
+    scene = tl._resolve(Fraction(30))
+    w = scene["cursor"]["plate"]["w"]
+    r = _Renderer(scene)
+    for i in range(0, 80):
+        r.frame(float(Fraction(i) / 30))
+    # 描いた板はどれも同じ幅（_Renderer は幅を w に固定して作る）
+    assert {sp.w for sp in r._plates.values()} == {w}
+    assert len(r._plates) > 10
+
+
+def test_cursor_plate_width_cost_does_not_grow_with_pixels():
+    """板の幅を決める手間は描くコマの数に比例する（物差しの px の端から端を 60 回動かしても軽い）"""
+    _need_font()
+    _proj(1920, 1080)
+    tl = timeline(1900, 2020, size=(1920, 200))
+    tl.cursor([(0, 1900)] + [(1 + k * 1.1, 2020 if k % 2 == 0 else 1900) for k in range(60)])
+    t0 = time.perf_counter()
+    tl._resolve()
+    assert time.perf_counter() - t0 < 0.5
+
+@pytest.mark.parametrize("make,match", [
+    (lambda tl: tl.cursor([]), "空"),
+    (lambda tl: tl.cursor("1956"), "リスト"),
+    (lambda tl: tl.cursor([(0, 1956), (0, 1960)]), "昇順"),
+    (lambda tl: tl.cursor([(1, 1956), (0.5, 1960)]), "昇順"),
+    (lambda tl: tl.cursor([(0, 1956), (0.2, 1960)], fade=0.3), "現れ終わる"),
+    (lambda tl: tl.cursor([(0, 1956), (1, 1960), (1.5, 1970)], fade=0), "前の動き"),
+    (lambda tl: tl.cursor([(0, 1956), (1, 1960, 2), (2.5, 1970)], fade=0), "前の動き"),
+    (lambda tl: tl.cursor([(0, 1930)]), "範囲"),
+    (lambda tl: tl.cursor([(0, 1956), (1, 1995)]), "省いた区間"),
+    (lambda tl: tl.cursor([(0, 1956, 1.0)]), "先頭"),
+    (lambda tl: tl.cursor([(0, 1956, 1.0, 2)]), r"\(at, 値\)"),
+    (lambda tl: tl.cursor([(-1, 1956)]), "at"),
+    (lambda tl: tl.cursor([(0, 1956), (1, 1960, 0)]), "dur"),
+    (lambda tl: tl.cursor([(0, 1956)], fade=-1), "fade"),
+    (lambda tl: tl.cursor([(0, 1956)], label="{year}"), "書式"),
+    (lambda tl: tl.cursor([(0, 1956)], label="{v}\n年"), "改行"),
+    (lambda tl: tl.cursor([(0, 1956)], color="accnt"), "accent"),
+    (lambda tl: tl.cursor([(0, 1956)]).cursor([(0, 1960)]), "1回だけ"),
+])
+def test_cursor_errors(make, match):
+    _proj()
+    tl = timeline(1940, 2030, ticks=[], breaks=[(1990, 2000)], size=(1920, 110), padding=6)
+    with pytest.raises((ValueError, TypeError), match=match):
+        make(tl)
+
+
+def test_cursor_label_type_error():
+    _proj()
+    tl = timeline(1940, 2030, ticks=[], size=(1920, 110), padding=6)
+    with pytest.raises(TypeError, match="label"):
+        tl.cursor([(0, 1956)], label=False)
+
+
+# 物差しの金型は字が数字だけなので、同梱の自作フォント（tests/golden/textmove/svtm_block.ttf）で
+# 描く。既定の日本語フォント（環境ごとに違う）だと、金型を作った環境のほかでは skip になる。
+_BLOCK = str(Path(__file__).parent / "golden" / "textmove" / "svtm_block.ttf")
+
+
+def _golden_cursor():
+    _proj(480, 110)
+    tl = timeline(1940, 2030, ticks=20, size=(480, 110), padding=6, tick_size=16, font=_BLOCK)
+    tl.cursor([(0, 1956), (0.2, 2016, 0.4), (0.7, 1969, 0.6)], fade=0)
+    return tl.build(), 1.0                       # 戻る途中（1990 年代）
+
+
+def _golden_cursor_break():
+    _proj(480, 110)
+    tl = timeline(1900, 2030, ticks=[1900, 1940, 2000, 2030], breaks=[(1950, 2000)],
+                  size=(480, 110), padding=6, tick_size=16, font=_BLOCK)
+    tl.mark(1930, at=0.0, color="muted")
+    tl.cursor([(0, 1920), (0.1, 2020, 1.5)], fade=0, color="fg")
+    obj = tl.build()
+    gx = tl._axis.break_xs()[0]
+    k = min(range(3, 48), key=lambda k: abs(obj.figure.cursor(k / 30)[0] - gx))
+    return obj, k / 30                           # 隙間の中（入った側の端の値 1950）
+
+
+@pytest.mark.parametrize("name,make", [("cursor", _golden_cursor),
+                                       ("cursor_break", _golden_cursor_break)])
+def test_golden_cursor(request, name, make):
+    obj, t = make()
+    ffp = fk.font_ref("test", _BLOCK).ffp
+    assert_golden(request, "timeline", name, _frame_at(obj, t), ver=_TIMELINE_VER, font_ffp=ffp)

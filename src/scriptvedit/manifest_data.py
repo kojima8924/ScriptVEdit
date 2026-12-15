@@ -1318,6 +1318,14 @@ _MANIFEST_NOTES = {
         "同じ段に細い棒（thickness=0.35）を重ねて区間の中の区間を示せる",
         "tl.bracket(a, b, label=None, *, at=0, dur=0.6, enter='grow'|'fade'|'cut', side='below', "
         "color='fg', text_color='fg'): 2点の間の括弧と注記（└──┘。'above' なら ┌──┐）",
+        "tl.cursor(stops, *, dur=1.0, fade=0.3, label=True, color='accent'): 年の物差しの印（1つの図に1回）。"
+        "stops は [(at, 値), …]（(at, 値, dur) で動きごとの長さ）。先頭は at に現れ（fade 秒。0 で即）、"
+        "2つ目以降は at から dur 秒かけて前の値から ease_in_out_cubic で動く（戻ってもよい）。丸は軸の上、"
+        "板（fk.plate。fill=color、字は tick_size）は目盛りの字の行に重ねる。板の字は毎コマ「丸の x の値」"
+        "（label=True は数値の軸で '{v:.0f}'、日時の軸で目盛りの書式。書式の文字列も可。None で板なし。"
+        "省いた区間の隙間では入った側の端の値）。板の幅は出る字の数字を 8 にした板の最大で固定。"
+        "obj.figure.cursor(t) → (x, y) px、obj.figure.cursor_value(t) → 値。"
+        "高さ 110px（tick_size 26）に入る。長い章は動き1回 = 図1本にして time(d) で最後のコマを残す",
         "札は全部の要素込みで build のときに置く（後から出る札で前の札が動かない）。重なる・柱が"
         "ほかの札を貫く所は外側の段へずらし、互いの柱に掛かる2枚は柱の側へ寄せる。"
         "同じ値の札のように避けられないときは警告する。段の字の重なり・はみ出しは ValueError",
@@ -1840,7 +1848,9 @@ _MANIFEST_EXAMPLES = {
                  "tl.bracket(19, 22.5, '約3時間半', at=2.5)                  # 軸の下に括弧が伸びる\n"
                  "tl.build().time() <= move(x=0.5, y=0.5, anchor='center')\n"
                  "d = timeline('2026-10-23', '2026-10-28', ticks='day', tick_place='between', grid=True)\n"
-                 "d.span('2026-10-23 19:30', '2026-10-25 09:25', 'ドコモ', row=0, note='25日 9:25', at=1)"),
+                 "d.span('2026-10-23 19:30', '2026-10-25 09:25', 'ドコモ', row=0, note='25日 9:25', at=1)\n"
+                 "r = timeline(1940, 2030, ticks=10, size=(1920, 110), padding=6, tick_size=26)  # 年の物差し\n"
+                 "r.cursor([(0, 1956), (4.0, 1986), (9.0, 1969)], fade=0).build(duration=12)"),
     "chart": ("c = chart(y_format='{v}万')                       # 1日の値動き（x は 'HH:MM'）\n"
               "c.series(rows, kind='step', at=0.5, dur=6, readout='{v:.1f}万円', glow=True)\n"
               "c.rule(61, '公開価格 61万円')                      # 水平の基準線（破線）\n"

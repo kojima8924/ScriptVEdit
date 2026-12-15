@@ -1821,7 +1821,7 @@ fig3.figure.arrival["L2_0"]      # 葉に届く秒（字幕・効果音の時刻
 
 ### 年表・時刻の帯・期間の横棒（timeline）
 
-数値か日時の軸に、印（点＋札）・期間（横棒）・括弧（2点の間の注記）を並べ、それぞれに現れる秒（`at=`）と現れ方（`enter=`）を持たせて透過動画 Object にする（framekit.build。`frames()` と同じ qtrle の .mov）。要素は3つだけで、数字が回る見出しなどは `odometer` を重ねて作る。
+数値か日時の軸に、印（点＋札）・期間（横棒）・括弧（2点の間の注記）を並べ、それぞれに現れる秒（`at=`）と現れ方（`enter=`）を持たせて透過動画 Object にする（framekit.build。`frames()` と同じ qtrle の .mov）。要素は3つだけで、数字が回る見出しなどは `odometer` を重ねて作る。年が進んで戻る物差しは `cursor`（軸の上を動く丸と値の板）。
 
 ```python
 from datetime import datetime
@@ -1865,6 +1865,11 @@ for k, (year, title, note) in enumerate([(2005, "事件A", "説明"), (2012, "�
                                          (2026, "PHP2Shell", "2026年10月")]):
     h.mark(year, title, note=note, side="below", card=True, enter="slide", at=0.5 + 0.8 * k,
            color="accent" if k == 2 else "line")
+
+# 5. 年の物差し（高さ 110px）。1956 に現れ、1986 へ進み、1969 へ戻る（丸も板の数字も戻る）
+r = timeline(1940, 2030, ticks=10, size=(1920, 110), padding=6, tick_size=26)
+ruler = r.cursor([(0, 1956), (4.0, 1986), (9.0, 1969)], fade=0).build(duration=12)
+ruler.time() <= move(x=0.5, y=0.92, anchor="center")
 ```
 
 - `timeline(start, end, *, ticks=None, tick_format=None, tick_place='tick'|'between', breaks=(), arrow=False, grid=False, size=None, padding=40, axis_y=None, bar=40, label_size=44, tick_size=32, font=None, weight=None, colors=None)`。軸の値は数値か日時（`datetime`・`date`・ISO の文字列 `'2026-10-23 19:30'`。タイムゾーンの有無は start に揃える）
@@ -1873,10 +1878,11 @@ for k, (year, title, note) in enumerate([(2005, "事件A", "説明"), (2012, "�
   - `mark(v, label=None, *, note=None, at=0, dur=0.5, enter='fade'|'rise'|'slide'|'cut', side='above'|'below', color='fg', text_color='fg', dot='fill'|'ring'|'none', card=False)`: 点と、柱でつないだ札。note は muted の小さい字（軸から見て label の外側。板つきの札では下）
   - `span(a, b, label=None, *, note=None, at=0, dur=0.8, enter='grow'|'fade'|'cut', row=None, side='above', color='line', text_color='fg', thickness=1.0)`: 期間の横棒。`row=None` は軸の上の帯（太さ 14px。札は帯の中央の上か下に、伸び終わりに出る）、`row=0, 1, …` は軸の下の段（太さ `bar`。label は棒の左端の上、note は棒の右に伸び終わりに出る）
   - `bracket(a, b, label=None, *, at=0, dur=0.6, enter='grow'|'fade'|'cut', side='below', color='fg', text_color='fg')`: 2点の間の括弧と注記
+  - `cursor(stops, *, dur=1.0, fade=0.3, label=True, color='accent')`: 年の物差しの印（1つの図に1回だけ）。`stops` は `[(at, 値), …]`（`(at, 値, dur)` で動きごとの長さ）。先頭は `at` に現れ（`fade` 秒で濃くなる。0 で即）、2つ目以降は `at` から `dur` 秒かけて前の値から ease_in_out_cubic で動く（戻ってもよい。着地で合わせるなら `at` に「着地 − dur」を書く）。丸は軸の上、値の板（`fill=color`、字は `tick_size`）は目盛りの字の行に縦の中心を合わせて重ね、端では内側へ寄せる。板の字は毎コマ「丸の x の値」に書式を当てる（`label=True` は数値の軸で `'{v:.0f}'`、日時の軸で目盛りの書式。書式の文字列も可、`None` で板なし。省いた区間の隙間では入った側の端の値）。板の幅は出る字の数字を 8 に置き換えた板の最大で固定。at が昇順でない・動きが重なる（現れ終わる前も）・値が軸の外か省いた区間の中・2回目の呼び出しは ValueError。長い章は「動き1回 = 図1本」にして `time(d)` で最後のコマを残す（1本を長く出すと、その間の全コマを ffmpeg へ流す）
 - 配置: 縦は上から「軸の上の札 → 軸 → 目盛りの字 → 段の横棒 → 軸の下の札」で、全体をキャンバスの縦の中央に置く（`axis_y` で固定もできる）。札は全部の要素込みで build のときに決め、後から出る札で前の札は動かない。札どうしが重なる・柱がほかの札を貫く所は外側の段へずらし、札の箱がほかの印の柱に掛かるならその印より外に置く（後から呼んだ印でも、先の札の下へ入る）。互いの柱に掛かる2枚は柱の側へ寄せる。同じ値の札のように避けられないときは警告する。目盛りの字を横切る柱は字の所で切れる。段の字どうしの重なり・字とほかの棒の重なり・note のはみ出し・縦に収まらない図は ValueError
-- 戻り値の `obj.figure`: `x(v)`（軸の値 → キャンバスの px。build の前でも `tl.x(v)` で引ける）・`axis_y`・`rows`（段ごとの棒の上端・下端）・`items`（呼んだ順の `{kind, at, end, box}`）・`ticks`・`size`・`duration`。`build(duration=None)` の既定は最後の要素が現れ終わる秒 + 1 秒
+- 戻り値の `obj.figure`: `x(v)`（軸の値 → キャンバスの px。build の前でも `tl.x(v)` で引ける）・`axis_y`・`rows`（段ごとの棒の上端・下端）・`items`（呼んだ順の `{kind, at, end, box}`）・`ticks`・`size`・`duration`。cursor があれば `cursor(t)`（t 秒の丸の `(x, y)` px）と `cursor_value(t)`（t 秒の値。日時の軸は datetime）。`build(duration=None)` の既定は最後の要素が現れ終わる秒（cursor は最後の動きの終わり）+ 1 秒
 - 文字は黒の縁取り 3px つきで `p.audit()` へ申告する（既定の 44px / 32px で warning は出ない）
-- 鍵: 軸・目盛り・要素の列・寸法・使う色・字の絵の署名と版 `_TIMELINE_VER`。配置の結果は鍵に入らない。効かない値（字の無い印の side、段の無いときの grid）は入れない
+- 鍵: 軸・目盛り・要素の列・寸法・使う色・字の絵の署名と版 `_TIMELINE_VER`。配置の結果は鍵に入らない。効かない値（字の無い印の side、段の無いときの grid）は入れない。cursor は使ったときだけ入る（stops・fade・解いた書式・色と板のフォント。`label=True` と同じ書式を明示しても同じ鍵）
 - 重さ（1920x1080）: 動いているコマは全面の写しと変換で 1 コマ平均 約 20〜30ms（最大 約 50ms）、動いていないコマは前のコマを返す（0.01ms 未満）。時刻の帯（印 3 つと括弧）の 6 秒の図の生成は ffmpeg 込みで約 2 秒
 
 ### データのグラフ（chart）

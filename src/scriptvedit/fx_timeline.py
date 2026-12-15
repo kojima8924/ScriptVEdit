@@ -21,9 +21,14 @@
   span(a, b, label=None, ...)   期間の横棒。row=None は軸の上の帯、row=0, 1, … は軸の下の段。
                                 enter は grow（左から伸びる）/ fade / cut
   bracket(a, b, label=None, ...) 2点の間の括弧と注記。enter は grow / fade / cut
+  cursor(stops, ...)            年の物差しの印（軸の上を動いて戻れる1つの丸と、目盛りの字の
+                                行に重ねた値の板）。1つの図に1回だけ
   build(duration=None)          動画 Object（obj.figure.x(v)・axis_y・rows・items が付く）
   x(v)                          軸の値 → キャンバスの x（px）。build の前から引ける
 数字が回る見出しは odometer を重ねる（obj.figure.x と axis_y で位置を取る）。
+
+    r = timeline(1940, 2030, ticks=10, size=(1920, 110), padding=6, tick_size=26)
+    r.cursor([(0, 1956), (4.0, 1986), (9.0, 1969)], fade=0).build(duration=12)   # 年の物差し
 
 配置の決まり（後から出る要素で前の要素が動かない。全部の要素込みで build のときに決める）
 ------------------------------------------------------------------------------
@@ -44,7 +49,8 @@
 - 線は framekit の polyline / rect / circle（被覆率の面積でアンチエイリアス）。文字は
   framekit.label（text_image と同じ描き方。黒の縁取り 3px）。
 - 動かない層（軸・目盛り・格子・矢じり）と目盛りの字の層は1回だけ描く。毎コマは
-  「動かない層の写し → 帯と棒 → 省く印 → 柱と括弧 → 点 → 目盛りの字 → 札」の順に重ねる。
+  「動かない層の写し → 帯と棒 → 省く印 → 柱と括弧 → 点 → 目盛りの字 → 札 → 物差しの丸と板」
+  の順に重ねる。
 - 要素の進み具合が前のコマと同じ（現れ終わった後・現れる前）コマは、前のコマをそのまま返す。
 
 重さ（実測。Windows・Python 3.10・numpy 2.0・1920x1080・1 コマの描画）
@@ -52,6 +58,7 @@
 - 動いているコマ: 全面の写しと to_rgba8 で平均 約 20〜30ms・最大 約 50ms（4つの見本の場面）。
 - 動いていないコマ: 0.01ms 未満（前のコマを返す）。時刻の帯（印 3 つと括弧）の 6 秒の図の
   生成は ffmpeg（qtrle）込みで約 2 秒。
+- 年の物差し（1920x110）の動いているコマ: 平均 約 8ms（板の字が替わるコマは板を1枚作る）。
 
 numpy・opencv-python・Pillow を使う（optional 依存。framekit.need で遅延 import）。
 構築（timeline() の呼び出し）にも要る（目盛りの字の寸法を Pillow で測る）。
@@ -59,6 +66,7 @@ numpy・opencv-python・Pillow を使う（optional 依存。framekit.need で�
 
 import datetime as _dt
 import math
+from fractions import Fraction
 import warnings
 
 import scriptvedit.framekit as fk
@@ -143,6 +151,11 @@ _RISE = 24               # enter='rise' の札が立ち上がる距離
 
 # 進み具合の比べ方（このけたで同じなら同じ絵）
 _SIG_DIGITS = 5
+
+# cursor の板の幅を決めるとき、字の数字を 8 に置き換える
+_TO_EIGHT = str.maketrans("0123456789", "8888888888")
+# cursor の印の x を比べるけた（署名と描く位置。このけたへ丸めた x に描く）
+_CURSOR_X_DIGITS = 4
 
 
 # --- 小さな道具 ---
@@ -243,6 +256,8 @@ class _Axis:
                     raise ValueError(f"{fn}: breaks の区間が重なっています: {breaks!r}")
         self.x0 = self.x1 = None
         self._k = None
+        # 目盛りに当てた書式（ticks() が決める。cursor の label=True が日時の軸で使う）
+        self.tick_fmt = None
 
     def num(self, name, v):
         """軸の値 → 数（日時の軸は start からの秒）。種類違い・範囲外は ValueError"""
@@ -303,6 +318,34 @@ class _Axis:
             prev = b
         return pos + (f - prev) * self._k
 
+    def value_at(self, x, enter=0):
+        """x → 数（x() の逆。軸の範囲へ切り詰める）。
+
+        省いた区間の隙間の中は、enter が正（左から入った）なら区間の左端 a、負（右から
+        入った）なら右端 b、0 なら隙間の中で線形（x() のそのままの逆）。
+        """
+        pos = self.x0
+        prev = self.lo
+        f = None
+        for a, b in self.breaks:
+            xa = pos + (a - prev) * self._k
+            if x <= xa:
+                f = prev + (x - pos) / self._k
+                break
+            if x < xa + _BREAK_GAP:
+                if enter > 0:
+                    f = a
+                elif enter < 0:
+                    f = b
+                else:
+                    f = a + (b - a) * (x - xa) / _BREAK_GAP
+                break
+            pos = xa + _BREAK_GAP
+            prev = b
+        if f is None:
+            f = prev + (x - pos) / self._k
+        return min(max(f, self.lo), self.hi)
+
     def break_xs(self):
         """省いた区間の隙間の中心の x"""
         out = []
@@ -323,6 +366,7 @@ class _Axis:
         if tick_format is not None and not isinstance(tick_format, str):
             raise TypeError(f"{fn}: tick_format は書式の文字列で指定してください: {tick_format!r}")
         if isinstance(ticks, (list, tuple)) and not self._is_unit_spec(ticks):
+            self.tick_fmt = tick_format or self._default_format(None)
             out = []
             if len(ticks) > _MAX_TICKS:
                 raise ValueError(f"{fn}: 目盛りが {len(ticks)} 個あります（上限 {_MAX_TICKS}）")
@@ -354,7 +398,7 @@ class _Axis:
                 raise ValueError(
                     f"{fn}: 目盛りが {k1 - k0 + 1} 個になります（上限 {_MAX_TICKS}。ticks を広げる）")
             vals = [round(k * step, 10) for k in range(k0, k1 + 1)]
-            fmt = tick_format or "{v}"
+            fmt = self.tick_fmt = tick_format or "{v}"
             return [(v, self._fmt(v, fmt, fmt)) for v in vals if not self.in_break(v)]
         # 日時の軸
         if ticks is None:
@@ -365,7 +409,7 @@ class _Axis:
         if len(dts) > _MAX_TICKS:
             raise ValueError(
                 f"{fn}: 目盛りが {len(dts)} 個になります（上限 {_MAX_TICKS}。ticks の単位を大きく）")
-        fmt = tick_format or self._default_format(unit, dts)
+        fmt = self.tick_fmt = tick_format or self._default_format(unit, dts)
         out = []
         for d in dts:
             f = (d - self.t0).total_seconds()
@@ -515,7 +559,9 @@ class Timeline:
            side='above', color='line', text_color='fg', thickness=1.0)
       bracket(a, b, label=None, *, at=0, dur=0.6, enter='grow', side='below',
               color='fg', text_color='fg')
-      build(duration=None)   動画 Object（obj.figure: x・axis_y・rows・items・ticks・size・duration）
+      cursor(stops, *, dur=1.0, fade=0.3, label=True, color='accent')   年の物差しの印（1回だけ）
+      build(duration=None)   動画 Object（obj.figure: x・axis_y・rows・items・ticks・size・duration。
+                             cursor があれば cursor(t)・cursor_value(t) も）
       x(v)                   軸の値 → キャンバスの x（px）
     どれも self を返す（続けて書ける）。
     """
@@ -569,6 +615,7 @@ class Timeline:
             right = max(right, _ARROW_EXT + 2)
         self._axis.set_px(self._pad + math.ceil(left), self._W - self._pad - math.ceil(right))
         self._items = []
+        self._cursor = None
 
     # --- 文字 ---
 
@@ -681,11 +728,152 @@ class Timeline:
             "side": _require_choice(fn, "side", side, _SIDES),
             "color": self._color(fn, color), "text_color": self._color(fn, text_color)})
 
+    def cursor(self, stops, *, dur=1.0, fade=0.3, label=True, color="accent"):
+        """年の物差しの印（軸の上を動く1つの丸と、目盛りの字の行に重ねた値の板）。
+
+        stops: [(at, 値), …]。(at, 値, dur) で動きごとの長さ。先頭は at に現れ（fade 秒で
+          濃くなる。0 で即）、2つ目以降は at から dur 秒かけて前の値から ease_in_out_cubic で
+          動く（戻ってもよい。印も板の数字も戻る）。着地で合わせるなら at に「着地 − dur」を書く。
+        dur: 動きの既定の長さ（秒）。fade: 現れる長さ（秒。0 で at に一度に出る）。
+        label: 板の字。True は数値の軸なら '{v:.0f}'、日時の軸なら目盛りの書式。書式の文字列
+          （str.format。名前は tick_format と同じ）。None は板なし。板は動いている間も
+          「印の x の値」を毎コマ書く（省いた区間の隙間では、入った側の端の値）。
+        color: 丸と板の色（板の字の色は板の明るさで決まる。fk.plate）。
+        1つの図に1回だけ。self を返す。
+        """
+        fn = "timeline.cursor"
+        if self._cursor is not None:
+            raise ValueError(f"{fn}: cursor は1つの図に1回だけ呼べます（2本目の物差しは別の図に）")
+        ax = self._axis
+        dflt = fk.dur(fn, "dur", dur)
+        fade = fk.dur(fn, "fade", fade, zero=True)
+        if isinstance(stops, (str, bytes, dict)) or not isinstance(stops, (list, tuple)):
+            raise TypeError(f"{fn}: stops は [(at, 値), …] のリストで指定してください: {stops!r}")
+        if not stops:
+            raise ValueError(f"{fn}: stops が空です（[(at, 値), …] を1つ以上）")
+        if len(stops) > _MAX_ITEMS:
+            raise ValueError(f"{fn}: stops が多すぎます（上限 {_MAX_ITEMS}）")
+        out = []
+        for k, st in enumerate(stops):
+            if not isinstance(st, (list, tuple)) or len(st) not in (2, 3):
+                raise ValueError(
+                    f"{fn}: stops[{k}] は (at, 値) か (at, 値, dur) で指定してください: {st!r}")
+            at = fk.sec(fn, f"stops[{k}] の at", st[0])
+            f = ax.num(f"stops[{k}] の値", st[1])
+            if ax.in_break(f):
+                raise ValueError(f"{fn}: stops[{k}] の値が省いた区間（breaks）の中です: {st[1]!r}")
+            if len(st) == 3:
+                if k == 0:
+                    raise ValueError(
+                        f"{fn}: 先頭の stops[0] は現れるだけで動かないので dur を書けません"
+                        f"（現れる長さは fade=）: {st!r}")
+                d = fk.dur(fn, f"stops[{k}] の dur", st[2])
+            else:
+                d = None if k == 0 else dflt
+            if out:
+                p_at, _pf, p_d = out[-1]
+                if not at > p_at:
+                    raise ValueError(
+                        f"{fn}: stops の at は昇順にしてください（stops[{k}] の at {at:g} 秒 ≤ "
+                        f"前の {p_at:g} 秒）")
+                p_end = p_at + (fade if p_d is None else p_d)
+                if at < p_end - 1e-9:
+                    what = "現れ終わる" if p_d is None else "前の動きが終わる"
+                    raise ValueError(
+                        f"{fn}: stops[{k}] の動き（{at:g} 秒から）が、{what}秒（{p_end:g} 秒）より"
+                        f"前に始まります（at を遅らせるか dur・fade を短くする）")
+            out.append((at, f, d))
+        if label is True:
+            fmt = "{v:.0f}" if ax.kind == "num" else ax.tick_fmt
+            if fmt is None:
+                fmt = ax._default_format(None)
+        elif label is None:
+            fmt = None
+        elif isinstance(label, str):
+            if not label.strip():
+                raise ValueError(f"{fn}: label は空でない書式の文字列で指定してください: {label!r}")
+            if "\n" in label or "\r" in label:
+                raise ValueError(f"{fn}: label の書式に改行は使えません（板は1行）: {label!r}")
+            fmt = label
+        else:
+            raise TypeError(f"{fn}: label は True・書式の文字列・None で指定してください: {label!r}")
+        self._cursor = {"stops": out, "fade": fade, "fmt": fmt,
+                        "color": self._color(fn, color)}
+        if fmt is not None:
+            for _at, f, _d in out:
+                self._cursor_text(f)            # 書式が値に当たるかを先に確かめる
+        return self
+
+    def _cursor_text(self, f):
+        """物差しの板の字（値 f に label の書式を当てる）"""
+        fmt = self._cursor["fmt"]
+        fields = self._axis._fields(f)
+        try:
+            return fmt.format(**fields)
+        except (KeyError, IndexError, ValueError, TypeError) as e:
+            names = ", ".join(sorted(fields))
+            raise ValueError(
+                f"timeline.cursor: label の書式 {fmt!r} を値に当てられません（{e}。"
+                f"使える名前: {names}）") from None
+
+    def _cursor_plate(self, s, width=None):
+        c = self._cursor
+        return fk.plate(self._fn, s, fill=c["color"], width=width, size=self._tick_size,
+                        font=self._font, weight=self._weight)
+
+    def _cursor_scene(self, tick_h, fps_frac):
+        """物差しの場面（_Renderer と figure.cursor が読む）。板の寸法と縦の位置もここで決める。
+
+        縦の座標は軸を 0 とした相対（_resolve が軸の高さを足す）。tick_h は目盛りの字の高さ（無ければ 0）。
+        fps_frac: 描くコマの fps（Fraction）。板の幅を、動く間に実際に描くコマの字で決める。
+        """
+        c = self._cursor
+        ax = self._axis
+        stops = [(at, f, ax.x(f), d) for at, f, d in c["stops"]]
+        e = {"stops": stops, "fade": c["fade"], "color": c["color"], "y": 0.0,
+             "plate": None, "value_at": ax.value_at}
+        if c["fmt"] is None:
+            return e
+        # 板の幅は「出る字の数字を 8 に置き換えた板」と「出る字そのものの板」の最大。
+        # 出る字は、止まる値の字と、動きごとに build が描くコマ（i / fps 秒。renderer_draw と
+        # 同じ秒）の字。手間はコマの数に比例し、物差しの px にも書式にも依らない。描くコマの字を
+        # 全部測るので、8 より広い数字のフォントや桁の定まらない書式（'{v}'）でも描く途中で
+        # 板に収まらないことは無い（収まらない字はキャンバスの幅の検査で構築の段に止まる）
+        texts = {self._cursor_text(f) for _at, f, _x, _d in stops}
+        for k in range(1, len(stops)):
+            at, _f, xb, d = stops[k]
+            if stops[k - 1][2] == xb:
+                continue
+            i0 = int(math.floor(Fraction(at) * fps_frac))
+            i1 = int(math.ceil(Fraction(at + d) * fps_frac))
+            for i in range(max(i0, 0), i1 + 1):
+                t = float(Fraction(i) / fps_frac)
+                x, f, _a, sgn = _cursor_at(e, t)
+                texts.add(self._cursor_text(f if f is not None else ax.value_at(x, sgn)))
+        eights = {s.translate(_TO_EIGHT) for s in texts}
+        sps = [self._cursor_plate(s) for s in sorted(eights | texts)]
+        w = max(sp.w for sp in sps)
+        h = max(sp.h for sp in sps)
+        if w > self._W - 2 * self._pad:
+            raise ValueError(
+                f"{self._fn}: cursor の板の幅 {w}px がキャンバスに収まりません"
+                f"（size を広げるか tick_size を下げる・label を短くする）")
+        # 目盛りの字の行に縦の中心を合わせる（目盛りが無ければ、字の行の上端に板の上端）
+        row_h = tick_h if tick_h else h
+        y = int(round(_TICK_LEN + _TICK_TEXT_GAP + row_h / 2.0 - h / 2.0))
+        e["plate"] = {"w": w, "h": h, "y": y, "x_lo": self._pad, "x_hi": self._W - self._pad - w,
+                      "text": self._cursor_text, "make": self._cursor_plate}
+        return e
+
     # --- 配置 ---
 
     def _end_time(self):
-        return max([it["at"] + (0.0 if it["enter"] == "cut" else it["dur"])
-                    for it in self._items] or [0.0])
+        ends = [it["at"] + (0.0 if it["enter"] == "cut" else it["dur"]) for it in self._items]
+        if self._cursor is not None:
+            at0 = self._cursor["stops"][0][0]
+            ends.append(at0 + self._cursor["fade"])
+            ends += [at + d for at, _f, d in self._cursor["stops"][1:]]
+        return max(ends or [0.0])
 
     def _label_stack(self, it, card):
         """札の中の字の Sprite の並び（軸に近い側から。板つきは上から）"""
@@ -921,9 +1109,14 @@ class Timeline:
                     return d0
         raise AssertionError("札の置き場所が見つからない")   # 一番外の候補は必ず空いている
 
-    def _resolve(self):
-        """配置して、キャンバスの座標の場面（_Renderer に渡すもの）を作る"""
+    def _resolve(self, fps_frac=None):
+        """配置して、キャンバスの座標の場面（_Renderer に渡すもの）を作る。
+
+        fps_frac: 描くコマの fps（Fraction。cursor の板の幅に使う）。None は今の Project の fps。
+        """
         fn = self._fn
+        if fps_frac is None:
+            fps_frac = _fps_fraction(_resolve_fps(fn, None))
         lanes, tick_bottom, geo, placed = self._layout()
         top_ext = max([_DOT_R, _TICK_LEN, _BREAK_RISE if self._axis.breaks else 0]
                       + [p[3] for p in placed["above"]]) + 2
@@ -933,6 +1126,12 @@ class Timeline:
             if it["kind"] == "span" and it["row"] is None:
                 top_ext = max(top_ext, g["bar"][1] + 2)
                 bot_ext = max(bot_ext, g["bar"][1] + 2)
+        cur = None
+        if self._cursor is not None:
+            tick_h = max([sp.h for sp in self._tick_sprites] or [0])
+            cur = self._cursor_scene(tick_h, fps_frac)
+            if cur["plate"] is not None:
+                bot_ext = max(bot_ext, cur["plate"]["y"] + cur["plate"]["h"] + 2)
         avail = self._H - 2 * self._pad
         if top_ext + bot_ext > avail:
             raise ValueError(
@@ -1058,11 +1257,17 @@ class Timeline:
             for f, _s in self._ticks:
                 grid.append((ax.x(f), segs))
         rows = [(ay + y0, ay + y1) for y0, y1 in lanes]
-        return {
+        scene = {
             "fn": fn, "size": (W, H), "axis_y": ay, "pal": dict(self._pal),
             "x0": ax.x0, "x1": ax.x1, "arrow": self._arrow, "breaks": ax.break_xs(),
             "ticks": ticks, "grid": grid, "items": scene_items, "rows": rows,
         }
+        if cur is not None:
+            cur["y"] = float(ay)
+            if cur["plate"] is not None:
+                cur["plate"]["y"] += ay
+            scene["cursor"] = cur
+        return scene
 
     @staticmethod
     def _stack_pos(sps, box, card, sgn):
@@ -1113,7 +1318,7 @@ class Timeline:
             used.append("dim")
         if any(it["kind"] == "mark" and it["card"] for it in self._items):
             used.append("panel")
-        return {
+        out = {
             "axis": {"kind": ax.kind, "start": ax.key(ax.lo), "end": ax.key(ax.hi),
                      "ticks": [[ax.key(f), s] for f, s in self._ticks],
                      "tick_place": self._tick_place if self._ticks else None,
@@ -1129,15 +1334,26 @@ class Timeline:
             "items": items,
             "duration": fk.norm(duration),
         }
+        c = self._cursor
+        if c is not None:
+            # 物差しは使ったときだけ鍵に入れる（使わない図の鍵は cursor を入れる前と同じ）。
+            # 板の寸法・位置は鍵に入れない（決め方を変えたら _TIMELINE_VER を上げる）
+            out["cursor"] = {
+                "stops": [[at, ax.key(f)] + ([] if d is None else [d])
+                          for at, f, d in c["stops"]],
+                "fade": c["fade"], "label": c["fmt"], "color": list(c["color"])}
+        return out
 
     def build(self, duration=None):
         """動画 Object にする（frames() と同じ qtrle・alpha つきの .mov）。
 
-        duration: 秒。None は最後の要素が現れ終わる秒 + 1.0 秒。要素が現れ終わる秒より
-        短いと ValueError。
+        duration: 秒。None は最後の要素が現れ終わる秒（cursor は最後の動きの終わり）+ 1.0 秒。
+        要素が現れ終わる秒より短いと ValueError。
         戻り値の obj.figure: x（軸の値 → px の関数）・axis_y・rows（段ごとの棒の (上端, 下端)）・
         items（呼んだ順の {kind, at, end, box}。box は札の外接矩形か None）・ticks
-        （[(x, 字)]）・size・duration。
+        （[(x, 字)]）・size・duration。cursor があれば cursor(t)（t 秒の印の (x, y) px。
+        現れる前は最初の値の位置）と cursor_value(t)（t 秒の値。日時の軸は datetime。動く間は
+        印の x の値、省いた区間の隙間では入った側の端の値）。
         build の後に足した要素は、この Object には入らない。
         """
         fn = "timeline.build"
@@ -1153,15 +1369,24 @@ class Timeline:
                 raise ValueError(
                     f"{fn}: 要素が現れ終わる秒（{end:g} 秒）が duration（{duration:g} 秒）より"
                     f"後です（duration を延ばすか at を早める）")
-        scene = self._resolve()
         fps = _resolve_fps(fn, None)
         fps_frac = _fps_fraction(fps)
+        scene = self._resolve(fps_frac)
         n_frames = fk.n_frames_for(duration, fps_frac)
         # 最後のコマの後は作業領域（1080p で約 35MB の層）を手放す（また呼ばれたら作り直す）
         draw = fk.renderer_draw(lambda: _Renderer(scene), n_frames, fps_frac)
 
         sprites = [self._sprites[k] for k in sorted(self._sprites, key=repr)]
-        text = fk.text_meta(sprites, width=self._W, height=self._H) if sprites else None
+        fonts = list(sprites)
+        declared = list(sprites)
+        cur = scene.get("cursor")
+        if cur is not None and cur["plate"] is not None:
+            # 板の字はコマごとに作るので、フォント（内容指紋・軸の値）だけを鍵に入れる
+            # （字は params の stops・label で決まる）。申告は止まる最初の値の板
+            fonts.append(fk.font_ref(fn, self._font, weight=self._weight))
+            declared.append(self._cursor_plate(self._cursor_text(cur["stops"][0][1]),
+                                               width=cur["plate"]["w"]))
+        text = fk.text_meta(declared, width=self._W, height=self._H) if declared else None
         ax = axis = self._axis
 
         def x_of(v):
@@ -1176,9 +1401,54 @@ class Timeline:
             "ticks": [(ax.x(f), s) for f, s in self._ticks],
             "size": (self._W, self._H), "duration": duration,
         }
+        if cur is not None:
+            def cursor_xy(t):
+                _require_number("figure.cursor", "t", t)
+                return (_cursor_at(cur, float(t))[0], cur["y"])
+
+            def cursor_value(t):
+                _require_number("figure.cursor_value", "t", t)
+                f = _cursor_value(cur, float(t))
+                return f if axis.kind == "num" else axis.at_time(f)
+            info["cursor"] = cursor_xy
+            info["cursor_value"] = cursor_value
         return fk.build(fn, kind="timeline", ver=_TIMELINE_VER, params=self._params(duration),
                         draw=draw, n_frames=n_frames, size=(self._W, self._H), fps=fps,
-                        fonts=sprites, text=text, info=info)
+                        fonts=fonts, text=text, info=info)
+
+
+# --- 物差し（cursor）の時刻 ---
+
+def _cursor_at(c, t):
+    """t 秒の物差しの印: (x, 値, 不透明度, 向き)。
+
+    値は止まっている間は止まる値そのもの、動いている間は None（呼ぶ側が x から引く）。
+    向きは動いている間の x の向き（+1 / -1。止まっている間は 0）。現れる前は最初の値の
+    位置で不透明度 0。
+    """
+    stops = c["stops"]
+    at0, f, x, _d = stops[0]
+    if t < at0 - 1e-9:
+        a = 0.0
+    elif c["fade"] <= 0:
+        a = 1.0
+    else:
+        a = _ease_out((t - at0) / c["fade"])
+    for at, fv, xk, d in stops[1:]:
+        if t <= at:
+            break
+        u = (t - at) / d
+        if u >= 1.0 or xk == x:
+            x, f = xk, fv           # 着いた（同じ x への動きは値だけ替わる）
+            continue
+        return x + (xk - x) * fk.ease_io(u), None, a, (1 if xk > x else -1)
+    return x, f, a, 0
+
+
+def _cursor_value(c, t):
+    """t 秒の物差しの値（軸の数。動いている間は印の x の値、隙間では入った側の端）"""
+    x, f, _a, sgn = _cursor_at(c, t)
+    return f if f is not None else c["value_at"](x, sgn)
 
 
 # --- 描画 ---
@@ -1192,6 +1462,7 @@ class _Renderer:
         self._tick_layer = None
         self._last_sig = None
         self._last_img = None
+        self._plates = {}             # cursor の板の字 → Sprite
 
     # --- 動かない層 ---
 
@@ -1251,11 +1522,27 @@ class _Renderer:
             return 1.0 if t >= e["at"] - 1e-9 else 0.0
         return fk.clamp01((t - e["at"]) / e["dur"])
 
+    def _cursor_state(self, t):
+        """物差しの印の状態（署名に入れ、描くときもこの値だけを使う）。cursor が無ければ None"""
+        c = self.s.get("cursor")
+        if c is None:
+            return None
+        x, f, a, sgn = _cursor_at(c, t)
+        a = round(a, _SIG_DIGITS)
+        if a <= 0:
+            return (None, 0.0, None)
+        text = None
+        if c["plate"] is not None:
+            text = c["plate"]["text"](f if f is not None else c["value_at"](x, sgn))
+        return (round(x, _CURSOR_X_DIGITS), a, text)
+
     def frame(self, t):
-        sig = tuple(round(self._progress(e, t), _SIG_DIGITS) for e in self.s["items"])
+        ps = tuple(round(self._progress(e, t), _SIG_DIGITS) for e in self.s["items"])
+        cur = self._cursor_state(t)
+        sig = ps if cur is None else (ps, cur)
         if sig == self._last_sig:
             return self._last_img
-        img = fk.to_rgba8(self._draw(sig))
+        img = fk.to_rgba8(self._draw(ps, cur))
         img.flags.writeable = False
         self._last_sig, self._last_img = sig, img
         return img
@@ -1267,7 +1554,7 @@ class _Renderer:
         r, g, b, al = rgba
         return (r, g, b, al * fk.clamp01(a))
 
-    def _draw(self, ps):
+    def _draw(self, ps, cur=None):
         s = self.s
         pal = s["pal"]
         dst = self._static_layer().copy()
@@ -1352,7 +1639,23 @@ class _Renderer:
                 a = (_ease_out(_seg(p, 0.6, 1.0)) if e["enter"] == "grow" else _ease_out(p))
                 for sp, x, y in e["labels"]:
                     fk.blit(dst, sp, x, y, alpha=a)
+        # 7. 物差しの印（丸 → 目盛りの字の行に重ねた板）
+        if cur is not None and cur[1] > 0:
+            self._cursor(dst, cur)
         return dst
+
+    def _cursor(self, dst, cur):
+        c = self.s["cursor"]
+        x, a, text = cur
+        fk.circle(dst, (x, c["y"]), _DOT_R, self._alpha(c["color"], a))
+        pl = c["plate"]
+        if pl is None:
+            return
+        sp = self._plates.get(text)
+        if sp is None:
+            sp = self._plates[text] = pl["make"](text, width=pl["w"])
+        px = int(round(min(max(x - pl["w"] / 2.0, pl["x_lo"]), pl["x_hi"])))
+        fk.blit(dst, sp, px, pl["y"], alpha=a)
 
     def _mark_label(self, dst, e, p, pal):
         if not e["labels"]:
@@ -1475,7 +1778,7 @@ def timeline(start, end, *, ticks=None, tick_format=None, tick_place="tick", bre
     label_size / tick_size: 札の字・目盛りと note の字の大きさ px。
     font / weight: フォント。colors: 図の色の差し替え {名前: 色}
       （fg / accent / muted / line / dim / panel）。
-    戻り値は Timeline（mark / span / bracket を足してから build()）。
+    戻り値は Timeline（mark / span / bracket・年の物差しの cursor を足してから build()）。
     """
     return Timeline(start, end, ticks=ticks, tick_format=tick_format, tick_place=tick_place,
                     breaks=breaks, arrow=arrow, grid=grid, size=size, padding=padding,
