@@ -1058,7 +1058,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 | text_transition / odometer | `fx_textmove.py` | `_TEXTMOVE_VER` | `tests/golden/textmove/`（字は同梱の自作フォント `svtm_block.ttf`。作り直しは同じ所の `make_font.py`、fonttools が要る） |
 | flow_graph / flow_tree | `fx_flow.py` | `_FLOW_VER` | `tests/golden/flow/` |
 | globe | `fx_globe.py` | `_GLOBE_VER` | `tests/golden/globe/` |
-| annotate（画像の矩形に囲み・下線・暗くする・寄り） | `fx_annotate.py` | `_ANNOTATE_VER` | `tests/golden/annotate/` |
+| annotate（画像の矩形に囲み・下線・暗くする・寄り・札） | `fx_annotate.py` | `_ANNOTATE_VER` | `tests/golden/annotate/` |
 | glint（ロゴなどの画像に光の帯が一度走る） | `fx_glint.py` | `_GLINT_VER` | `tests/golden/glint/` |
 | timeline | `fx_timeline.py` | `_TIMELINE_VER` | `tests/golden/timeline/` |
 | chart（データのグラフ: 線・階段・面・ローソク足・棒） | `fx_chart.py` | `_CHART_VER` | `tests/golden/chart/` |
@@ -1133,7 +1133,30 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 `annotate`（`fx_annotate.py`。スクリーンショットの引用の演出）の規則:
 
 - **矩形はどれも元の画像の px の `(x0, y0, x1, y1)`**（ken_burns の `(x, y, w, h)` と形が違う。
-  取り違えは右下が左上より左上になるので ValueError で案内する）。線の太さ・あき・角は画面の px。
+  取り違えは右下が左上より左上になるので ValueError で案内する）か、`annotate(rects=)` の名前
+  （`Annotate._resolve_rect` が解く。知らない名前は近い名前つきの ValueError。`figure.rect` も名前を
+  受け、`figure.rects` が名前 → 矩形）。線の太さ・あき・角は画面の px。
+- **dur=0 はカット**（box・underline・dim・zoom・label。`fk.dur(zero=True)`）: `_started` /
+  `_progress` が dur=0 だけ「t ≥ at」で分ける（dur > 0 は今までどおり「t > at」と (t − at) / dur）。
+  at のコマから終わった状態。dim / zoom の区間の重なり（`_overlaps`）は dur=0 を点として見る
+  （同じ秒の点どうし・区間の始まりの点も重なり）。
+- zoom の `land` は `validate._require_span(fn, at, land, dur, 1.0)` で始まりへ解く（at と land の両方を
+  書いて dur が既定の 1.0 なら dur を書いていない扱い）。鍵には解いた at が入る。
+- underline は矩形の並びを1行ずつの印へ展開する（行 i は dur × 幅 i ÷ 幅の合計、前の行の終わりに始まる。
+  1行だけの並びは展開しない）。描画は1行の下線のまま。
+- **札（label）**: `fk.plate` の Sprite は label() を呼んだときに作り、spec の札に `_sp` で持って
+  `fk.build(fonts=)` へ渡す（Sprite.sig と字のフォントが鍵に入る）。鍵の `labels` は札があるときだけ
+  入れ、字と書式は入れずに `sig` と置き方（矩形・時刻・side・align・inside・look・gap・size）を入れる
+  （札の無い図の鍵は札を入れる前と同じ）。置く側は build の `_place_labels` が `_label_side` で1回だけ
+  決め（指定の側 → 同じ側の内外の逆 → 反対の側の外。出ている間のうち、出始めのコマ・寄りの区間の
+  コマ・寄り終えた直後のコマで確かめる）、どれも収まらなければ警告してキャンバスの内へ寄せる。
+  札どうしの重なりも警告。置き方の計算（`_label_pos` ほか）は標準ライブラリだけで、描画・側の決定・
+  part の申告が共用する。切り出しが止まっているコマは整数の位置（`floor(x + 0.5)`）、寄りの間は端数。
+  stripe は板の外へ round(0.35×size) px の黄と黒の縞（`fk.rect` の塗り → `fk.hatch`）の上に板を
+  置いた絵を描画役が1回作る。札は印の上に描き、署名に位置と不透明度を入れる。
+  申告は `fk.text_meta`（札の Sprite）と札ごとの part（`label1`…。at は現れ終わる秒、出ている間に
+  切り出しが動かない札だけ rect にキャンバスの px の箱。一度も描かれない札は
+  申告しない（出始めが図の尺以降なら警告）。鍵の字は描かれなくても入る）。決め方・描き方を変えたら `_ANNOTATE_VER`。
 - Effect にせず framekit の上のファクトリにした: ffmpeg の drawbox は縁がにじまず角丸も時刻で
   伸びる線も描けず、crop は整数の画素でしか動かない（寄りがふらつく）。印を寄りに追従させるには
   画像の座標で描く必要がある。既存の `ken_burns`（動画全体の整数の切り出し）・`spotlight`
@@ -1149,7 +1172,8 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 - 矩形が見えている範囲に掛からない印は描かない（寄った先の外の印が余白に浮かない）。掛かる印は
   見えている範囲を margin だけ広げた所で切る。
 - 鍵: 画像の内容指紋（`files=`）・枠・余白・切り出し・frame（描くときだけ太さも）・印（積んだ順）・
-  dim と zoom（時刻順に並べ替える。積む順は鍵に入らない）。描き方を変えたら `_ANNOTATE_VER` を上げる。
+  dim と zoom（時刻順に並べ替える。積む順は鍵に入らない）・札（あるときだけ。積んだ順）。名前は
+  解いた数値、land は解いた at、underline の並びは展開した印で入る。描き方を変えたら `_ANNOTATE_VER` を上げる。
 
 `glint`（`fx_glint.py`。企業ロゴなどのライトスイープ）の規則:
 
@@ -1427,8 +1451,8 @@ segments → parallel の一方向で、逆向きにしない）。
   （T4）: 表 `obj._parts` に引数名そのままの dict で控える（rect は数の tuple、at・until は float、info は
   JSON に通した写し）。型の検証は `objects._part_row`（§3 のエラーは ValueError、型違いは TypeError）。
   自作の図からは `fk.build(parts=[obj.part() のキーワード引数の dict, …])` が Object を作った後に
-  `obj.part(**d)` を順に呼ぶだけ（params・鍵に入れない）。annotate・chart などの図の build() は parts を
-  受けないので、戻り値の Object に `obj.part()` を呼ぶ。
+  `obj.part(**d)` を順に呼ぶだけ（params・鍵に入れない）。chart などの図の build() は parts を
+  受けないので、戻り値の Object に `obj.part()` を呼ぶ（annotate は札を `label1`… の part として申告する）。
 - viz（`p.inspect()`）にはまだ名札を出さない（review の W で時刻表と一緒に `nametags.object_rows` をつなぐ）。
 
 ### カメラ（scene の world・zoom・screen。`camera.py`・`timeline.py`・`filters/video.py`）
@@ -1715,7 +1739,7 @@ drawtext / subtitles のパス・文字列エスケープ（filtergraph イン�
     `duration`＝Object・図の全体の尺。`t` は「t 秒の値を返す関数」の引数だけ
     （`figure.rect(r, t)`）。
   - 寄り・流しの着地（動きの終わりの秒）は `land=`（寄りの口で共通の名前。新しく作るカメラ・
-    地図の `zoom` も同じ）。`annotate.zoom` と `chart.zoom` は `at` だけを受け、`land` を持たない。
+    地図の `zoom` も同じ）。`chart.zoom` は `at` だけを受け、`land` を持たない（`annotate.zoom` は `land` を受ける）。
     `at` と `land` は片方でよい:
     `at` だけ → [at, at+dur]、`land` だけ → [land−dur, land]、両方 → dur = land − at
     （`dur` を既定以外で書いて食い違えば ValueError。land − dur が負でも ValueError）。

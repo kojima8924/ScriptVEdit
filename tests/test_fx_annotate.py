@@ -16,7 +16,11 @@
     効かない値（frame の無い frame_width・dim / zoom を積む順）は鍵に入らない
   - 範囲外・形の違い（(x, y, w, h) との取り違え）・重なりの ValueError
   - 実レンダ（ffmpeg）の生成物のコマが draw_frame と画素で一致する
-  - 金型 4 枚（tests/golden/annotate/。描き方を変えたら _ANNOTATE_VER を上げる）
+  - 金型 6 枚（tests/golden/annotate/。描き方を変えたら _ANNOTATE_VER を上げる。札の 2 枚は
+    同梱の自作フォント svtm_block.ttf で描く）
+  - doc M1: dur=0 のカット（5つのメソッド）・zoom(land=)・名前つきの矩形（rects=・figure.rect・
+    figure.rects）・underline の矩形の並び・札（label: キャンバスに収まる・寄りの間の相対位置・
+    字と part の申告・順に描いたコマと単独で描いたコマの一致・鍵・置けないときの警告）
 
 見本の画像はテストの中で Pillow の図形だけで描く「文章ページ風」の絵（フォントに依らない）。
 """
@@ -349,7 +353,7 @@ def test_range_errors():
     with pytest.raises(ValueError, match="until"):
         a.box((0, 0, 10, 10), at=1.0, until=0.5)
     with pytest.raises(ValueError, match="dur"):
-        a.underline((0, 0, 10, 10), dur=0)
+        a.underline((0, 0, 10, 10), dur=-1)            # dur=0 はカット（負は誤り）
     with pytest.raises(ValueError, match="amount"):
         a.dim((0, 0, 10, 10), amount=0)
     with pytest.raises(ValueError, match="easing"):
@@ -369,6 +373,352 @@ def test_does_not_depend_on_framekit_internals():
         src = f.read()
     assert not re.findall(r"\bfk\._\w+", src)
     assert not re.findall(r"framekit\._\w+", src)
+
+
+# --- doc M1: dur=0・land・名前つきの矩形・underline の並び・札 ------------------------------
+
+_FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden", "textmove",
+                     "svtm_block.ttf")
+_Q = (32, 170, 520, 214)                       # 引用の2行
+_R = {"quote": _Q, "code": (48, 418, 220, 440), "head": (32, 60, 300, 84)}
+
+
+def _same_frames(o1, o2, idx):
+    return all(np.array_equal(fk.draw_frame(o1, i), fk.draw_frame(o2, i)) for i in idx)
+
+
+_CUT_CALLS = {
+    "box": lambda a, at: a.box((100, 100, 300, 150), at=at, dur=0),
+    "underline": lambda a, at: a.underline((32, 110, 400, 124), at=at, dur=0),
+    "dim": lambda a, at: a.dim((32, 110, 400, 124), at=at, dur=0),
+    "zoom": lambda a, at: a.zoom((32, 100, 352, 340), at=at, dur=0),
+    "label": lambda a, at: a.label((32, 110, 400, 124), "Cut", at=at, dur=0, font=_FONT, size=20),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_CUT_CALLS))
+def test_dur_zero_is_a_cut_at_the_frame_of_at(name):
+    """dur=0: at のコマ（0.5 秒 = 15 コマ目）から終わった状態、1つ前のコマは前の状態"""
+    _dry(fps=30)
+    src = _page()
+    a = A.annotate(src, size=(320, 240), margin=12)
+    _CUT_CALLS[name](a, 0.5)
+    o = a.build(duration=1.0)
+    done = A.annotate(src, size=(320, 240), margin=12)
+    _CUT_CALLS[name](done, 0.0)                     # 最初から終わった状態
+    od = done.build(duration=1.0)
+    before = A.annotate(src, size=(320, 240), margin=12)
+    if name == "zoom":                              # 寄る前は同じ取り込みの最初の切り出し
+        before.zoom((32, 100, 352, 340), at=5.0, dur=0)
+    ob = before.build(duration=1.0)
+    assert _same_frames(o, od, (15, 16, 29))
+    assert _same_frames(o, ob, (0, 14))
+    assert not np.array_equal(fk.draw_frame(o, 14), fk.draw_frame(o, 15))
+
+
+def test_zoom_land_is_resolved_to_start():
+    _dry(fps=30)
+    src = _page()
+    c = (32, 100, 352, 340)
+
+    def make(**kw):
+        a = A.annotate(src, size=(320, 240))
+        a.zoom(c, **kw)
+        return a.build(duration=4.0)
+    o_land = make(land=3, dur=1)
+    o_at = make(at=2, dur=1)
+    assert o_land.source == o_at.source
+    assert make(at=2, land=3).source == o_at.source          # 両方なら dur = land − at
+    assert make(at=2.0, land=3.0, dur=1.0).source == o_at.source
+    # land と at の書き方で画素まで同じ。land（3 秒 = 90 コマ目）以降は同じ絵で、直前は違う
+    assert _same_frames(o_land, o_at, (60, 75, 89, 90, 119))
+    f90 = fk.draw_frame(o_land, 90)
+    assert all(np.array_equal(fk.draw_frame(o_land, i), f90) for i in (91, 105, 119))
+    assert not np.array_equal(fk.draw_frame(o_land, 89), f90)
+    a = A.annotate(src, size=(320, 240))
+    with pytest.raises(ValueError, match="land"):
+        a.zoom(c, land=0.5, dur=1)                           # 始まりが 0 秒より前
+    with pytest.raises(ValueError, match="食い違"):
+        a.zoom(c, at=2, land=3, dur=2)
+    with pytest.raises(ValueError, match="land"):
+        a.zoom(c, at=3, land=2)
+
+
+def test_named_rects_resolve_to_numbers():
+    _dry()
+    src = _page()
+    a = A.annotate(src, size=(320, 240), rects=_R)
+    a.box("quote", at=0.2).underline("head", at=0.1).dim("quote", at=0.2).zoom("code", at=0.5)
+    o = a.build()
+    b = A.annotate(src, size=(320, 240))
+    b.box(_Q, at=0.2).underline(_R["head"], at=0.1).dim(_Q, at=0.2).zoom(_R["code"], at=0.5)
+    assert b.build().source == o.source                      # 名前は解いた数値で鍵に入る
+    assert o.figure.rects == {k: tuple(float(v) for v in r) for k, r in _R.items()}
+    for t in (0, 0.7, 2.0):
+        assert o.figure.rect("quote", t) == o.figure.rect(_Q, t)
+    c = A.annotate(src, size=(320, 240), rects=_R, crop="quote")
+    assert c.build().figure.area(0) == A.annotate(src, size=(320, 240), crop=_Q).build().figure.area(0)
+    with pytest.raises(ValueError, match="もしかして: quote"):
+        a.box("qoute")
+    with pytest.raises(ValueError, match="rects"):
+        A.annotate(src, size=(320, 240)).box("quote")
+    with pytest.raises(ValueError, match="もしかして"):
+        o.figure.rect("haed", 0)
+    with pytest.raises(TypeError, match="rects"):
+        A.annotate(src, size=(320, 240), rects=[_Q])
+    with pytest.raises(ValueError, match="外"):
+        A.annotate(src, size=(320, 240), rects={"big": (0, 0, 700, 10)})
+
+
+def test_underline_sequence_expands_to_lines():
+    """矩形の並びは1行ずつの下線: 行 i は dur × 幅 i ÷ 幅の合計で、前の行の終わりに始まる"""
+    _dry()
+    src = _page()
+    r1, r2 = (100, 110, 200, 124), (100, 140, 400, 154)      # 幅 100 と 300
+    a = A.annotate(src, size=(320, 240), rects={"l2": r2})
+    a.underline([r1, "l2"], at=0.2, dur=0.4, until=2.0)
+    b = A.annotate(src, size=(320, 240))
+    b.underline(r1, at=0.2, dur=0.1, until=2.0)
+    b.underline(r2, at=0.2 + 0.1, dur=0.4 * 300 / 400, until=2.0)
+    assert [m["t"] for m in a._marks] == [0.2, 0.2 + 0.1]
+    assert a.build().source == b.build().source
+    # 1つだけの並びは1本の下線と同じ
+    c = A.annotate(src, size=(320, 240))
+    c.underline([r1], at=0.2, dur=0.4)
+    d = A.annotate(src, size=(320, 240))
+    d.underline(r1, at=0.2, dur=0.4)
+    assert c.build().source == d.build().source
+    with pytest.raises(ValueError, match="until"):            # 2行目の at（0.3）より前の until
+        A.annotate(src, size=(320, 240)).underline([r1, r2], at=0.2, dur=0.4, until=0.25)
+
+
+def _label_fig(src, **kw):
+    a = A.annotate(src, size=(320, 240), margin=12, rects=_R)
+    a.label("quote", "Quote", at=0.2, font=_FONT, size=20, **kw)
+    a.label(None, "Source", look="stripe", inside=True, align="end", side="bottom",
+            at=0.0, font=_FONT, size=16)
+    a.zoom("quote", land=1.5, dur=0.8)
+    return a
+
+
+def test_label_stays_inside_canvas_and_follows_zoom():
+    _dry(fps=30)
+    a = _label_fig(_page())
+    o = a.build(duration=2.0)
+    sp = a._spec()
+    A.Annotate._place_labels(a, sp, A._fps_fraction(30), 60)
+    CW, CH = o.figure.size
+    offs = []
+    for i in range(60):
+        t = i / 30
+        for lab in sp["labels"]:
+            if A._mark_state(lab, t)[0] <= 0:
+                continue
+            x, y, seen = A._label_pos(sp, lab, t)
+            assert seen
+            assert 0 <= x and 0 <= y and x + lab["w"] <= CW and y + lab["h"] <= CH, (i, lab["text"])
+            moving = A._crop_moving(sp, t)
+            if not moving:
+                assert x == int(x) and y == int(y)             # 止まっているコマは整数の位置
+            if lab["text"] == "Quote":
+                r = o.figure.rect("quote", t)
+                if moving:
+                    offs.append((x - r[0], y - r[1]))
+    assert len(offs) > 10
+    assert max(abs(dx - offs[0][0]) for dx, _ in offs) < 1e-6
+    assert max(abs(dy - offs[0][1]) for _, dy in offs) < 1e-6
+    # 札の板の画素が、置いた箱の中にある（寄り終えた 1.6 秒のコマ）
+    lab = sp["labels"][0]
+    x, y, _seen = A._label_pos(sp, lab, 48 / 30)
+    img = fk.draw_frame(o, 48).astype(int)
+    plain = A.annotate(_page(), size=(320, 240), margin=12, rects=_R)
+    plain.label(None, "Source", look="stripe", inside=True, align="end", side="bottom",
+                at=0.0, font=_FONT, size=16)
+    plain.zoom("quote", land=1.5, dur=0.8)
+    diff = np.any(img != fk.draw_frame(plain.build(duration=2.0), 48), axis=2)
+    ys, xs = np.nonzero(diff)
+    assert xs.min() >= x - 1 and xs.max() <= x + lab["w"] + 1
+    assert ys.min() >= y - 1 and ys.max() <= y + lab["h"] + 1
+
+
+def test_label_is_not_drawn_while_its_rect_is_out_of_view():
+    _dry(fps=30)
+    src = _page()
+    a = A.annotate(src, size=(320, 240), margin=24)
+    a.label((48, 418, 220, 440), "Code", at=0.0, dur=0, font=_FONT, size=16)
+    a.zoom((32, 40, 352, 280), at=0.2, dur=0.2)              # 上の方へ寄る（コードの行は外）
+    o = a.build(duration=0.6)
+    b = A.annotate(src, size=(320, 240), margin=24)
+    b.zoom((32, 40, 352, 280), at=0.2, dur=0.2)
+    ob = b.build(duration=0.6)
+    assert not np.array_equal(fk.draw_frame(o, 3), fk.draw_frame(ob, 3))   # 寄る前は出ている
+    assert np.array_equal(fk.draw_frame(o, 17), fk.draw_frame(ob, 17))     # 外へ出たら描かない
+
+
+def test_label_reports_text_and_parts():
+    _dry(fps=30)
+    a = A.annotate(_page(), size=(320, 240), margin=12, rects=_R)
+    a.label("head", "Still", at=0.2, dur=0.3, until=1.5, font=_FONT, size=20)
+    a.zoom("quote", at=2.0, dur=0.5)                         # 札が消えた後に寄る
+    a.label("quote", "Moving", at=1.0, font=_FONT, size=20)  # 出ている間に寄る
+    o = a.build()
+    assert o._text_image is not None
+    assert "Still" in o._text_image["content"] and "Moving" in o._text_image["content"]
+    assert o._text_image["background"] is True and o._text_image["size"] == 20
+    parts = {p["name"]: p for p in o._parts}
+    assert set(parts) == {"label1", "label2"}
+    p1, p2 = parts["label1"], parts["label2"]
+    assert p1["text"] == "Still" and p1["at"] == pytest.approx(0.5) and p1["until"] == 1.5
+    assert p1["size"] == 20 and p1["spoken"] is False
+    sp = a._spec()
+    A.Annotate._place_labels(a, sp, A._fps_fraction(30), 76)
+    x, y, _seen = A._label_pos(sp, sp["labels"][0], 0.5)
+    assert p1["rect"] == (x, y, x + sp["labels"][0]["w"], y + sp["labels"][0]["h"])
+    assert p2["rect"] is None and p2["at"] == pytest.approx(1.25) and p2["until"] is None
+    # 札が無い図は申告しない（今までと同じ）
+    b = A.annotate(_page(), size=(320, 240))
+    b.box((32, 110, 400, 124))
+    ob = b.build()
+    assert ob._text_image is None and ob._parts == []
+
+
+def test_label_never_drawn_is_not_reported():
+    """描かれない札（矩形が見えている範囲の外・出始めが図の尺以降）は part・字を申告しない"""
+    _dry(fps=30)
+    src = _page()
+    a = A.annotate(src, size=(320, 240), margin=24)
+    a.zoom((32, 40, 352, 280), at=0.0, dur=0)                # 上の方へ寄る（コードの行は外）
+    a.label((48, 418, 220, 440), "Code", at=0.2, dur=0, font=_FONT, size=16)
+    o = a.build(duration=0.6)
+    assert o._parts == [] and o._text_image is None
+    b = A.annotate(src, size=(320, 240), margin=24, rects=_R)
+    b.label("head", "Late", at=5.0, font=_FONT, size=16)
+    b.label("quote", "Here", at=0.0, font=_FONT, size=16)
+    with pytest.warns(UserWarning, match="一度も出ない"):
+        ob = b.build(duration=1.0)
+    assert [q["name"] for q in ob._parts] == ["label2"]
+    assert "Late" not in ob._text_image["content"] and "Here" in ob._text_image["content"]
+    # 申告は鍵に入らない（描かれない札も字は鍵に入る）
+    c = A.annotate(src, size=(320, 240), margin=24, rects=_R)
+    c.label("quote", "Here", at=0.0, font=_FONT, size=16)
+    assert c.build(duration=1.0).source != ob.source
+
+
+def test_sequential_and_fresh_frames_match_with_labels():
+    """順に描いたコマと、そのコマだけを新しい描画役で描いたコマが画素まで同じ（札を含む）"""
+    _dry(fps=30)
+    a = _label_fig(_page())
+    a.box("code", at=0.1, dur=0.2)
+    a.underline(["head", "quote"], at=0.3, dur=0.5)
+    o = a.build(duration=2.0)
+    seq = [fk.draw_frame(o, i).copy() for i in range(60)]
+    for i in (0, 7, 20, 33, 45, 59):
+        fresh = a.build(duration=2.0)                        # 新しい描画役
+        assert np.array_equal(fk.draw_frame(fresh, i), seq[i]), i
+
+
+def test_label_keys():
+    _dry()
+    src = _page()
+    base = _label_fig(src).build().source
+    assert _label_fig(src).build().source == base            # 決定性
+    # 名前と数値で同じ
+    a = A.annotate(src, size=(320, 240), margin=12)
+    a.label(_Q, "Quote", at=0.2, font=_FONT, size=20)
+    a.label(None, "Source", look="stripe", inside=True, align="end", side="bottom",
+            at=0.0, font=_FONT, size=16)
+    a.zoom(_Q, land=1.5, dur=0.8)
+    assert a.build().source == base
+    # 積む順（札と寄りの順）と、既定値の明示で同じ
+    b = A.annotate(src, size=(320, 240), margin=12, rects=_R)
+    b.zoom("quote", at=0.7, dur=0.8)
+    b.label("quote", "Quote", 0.2, side="top", align="start", inside=False, look="plate",
+            gap=8, dur=0.25, until=None, font=_FONT, size=20)
+    b.label(None, "Source", look="stripe", inside=True, align="end", side="bottom",
+            at=0.0, font=_FONT, size=16)
+    assert b.build().source == base
+    # 字・置き方を変えると変わる
+    assert _label_fig(src, side="bottom").build().source != base
+    c = A.annotate(src, size=(320, 240), margin=12, rects=_R)
+    c.label("quote", "Quot3", at=0.2, font=_FONT, size=20)
+    c.label(None, "Source", look="stripe", inside=True, align="end", side="bottom",
+            at=0.0, font=_FONT, size=16)
+    c.zoom("quote", land=1.5, dur=0.8)
+    assert c.build().source != base
+    # 札の無い図の鍵は札を入れる前と同じ形（labels のキーが無い）
+    d = A.annotate(src, size=(320, 240))
+    d.box(_Q)
+    assert "labels" not in d._params(d._spec())
+
+
+def test_label_that_cannot_fit_warns_and_is_pulled_inside():
+    _dry(fps=30)
+    a = A.annotate(_page(), size=(160, 120), margin=0)
+    a.label((32, 110, 400, 124), "A very long label that cannot fit", at=0.0, font=_FONT, size=24)
+    with pytest.warns(UserWarning, match="収まらない"):
+        o = a.build(duration=0.5)
+    sp = a._spec()
+    with pytest.warns(UserWarning):
+        A.Annotate._place_labels(a, sp, A._fps_fraction(30), 15)
+    lab = sp["labels"][0]
+    assert lab["_place"][2] is True
+    x, y, _seen = A._label_pos(sp, lab, 0.2)
+    assert x == 0 and 0 <= y
+    del o
+
+
+def test_label_overlap_warns():
+    _dry(fps=30)
+    a = A.annotate(_page(), size=(320, 240), margin=12)
+    a.label((32, 170, 400, 184), "One", at=0.0, font=_FONT, size=20)
+    a.label((32, 170, 400, 184), "Two", at=0.1, font=_FONT, size=20)
+    with pytest.warns(UserWarning, match="重なって"):
+        a.build(duration=0.5)
+
+
+def test_label_errors():
+    _dry()
+    a = A.annotate(_page(), size=(320, 240), rects=_R)
+    with pytest.raises(ValueError, match="もしかして: quote"):
+        a.label("qoute", "x", font=_FONT)
+    with pytest.raises(ValueError, match="空でない"):
+        a.label("quote", "  ", font=_FONT)
+    with pytest.raises(TypeError, match="文字列"):
+        a.label("quote", 12, font=_FONT)
+    for kw, msg in (({"side": "topp"}, "side"), ({"align": "middle"}, "align"),
+                    ({"look": "tape"}, "look"), ({"size": 0}, "size"), ({"gap": -1}, "gap"),
+                    ({"dur": -1}, "dur"), ({"at": 1.0, "until": 0.5}, "until")):
+        with pytest.raises(ValueError, match=msg):
+            a.label("quote", "x", font=_FONT, **kw)
+    with pytest.raises(TypeError, match="inside"):
+        a.label("quote", "x", inside=1, font=_FONT)
+    with pytest.raises(TypeError):
+        a.label("quote", "x", background="red", font=_FONT)   # 板は plate が決める
+    with pytest.raises(TypeError, match="'t'"):
+        a.label("quote", "x", t=0.5)
+    # 重なった点（dur=0 のカットを同じ秒に2つ・区間の始まりに点）は zoom / dim で ValueError
+    a.zoom("quote", at=1.0, dur=0)
+    with pytest.raises(ValueError, match="重なって"):
+        a.zoom("code", at=1.0, dur=0)
+    a.dim("quote", at=2.0, dur=0.5)
+    with pytest.raises(ValueError, match="重なって"):
+        a.dim("code", at=2.0, dur=0)
+
+
+def test_dry_run_cold_and_warm_give_same_source(tmp_path):
+    if not _HAS_FFMPEG:
+        pytest.skip("ffmpeg / ffprobe が無い環境")
+    src = _page()
+    _dry(w=320, h=180)
+    cold = _label_fig(src).build(duration=0.5).source
+    assert not os.path.exists(cold)
+    p = sv.Project()
+    p.configure(width=320, height=180, fps=30)
+    made = _label_fig(src).build(duration=0.5)                # 実際に作る
+    assert made.source == cold and os.path.getsize(made.source) > 0
+    _dry(w=320, h=180)
+    assert _label_fig(src).build(duration=0.5).source == cold
+    del p
 
 
 # --- 実レンダ -----------------------------------------------------------------------------
@@ -436,3 +786,24 @@ def test_golden_zoom_end_letterbox(request):
     a.box((32, 110, 200, 124), at=0.3, pad=3, width=3)
     assert_golden(request, "annotate", "zoom_end", fk.draw_frame(a.build(), 17),
                   ver=A._ANNOTATE_VER)
+
+
+def test_golden_label_plate(request):
+    """札（plate）: 引用の上に板つきの字、寄りの途中（端数の位置）"""
+    a = _gold()
+    a.box((32, 170, 300, 184), at=0.0, dur=0, width=3, pad=3)
+    a.label((32, 170, 300, 184), "Quote 2019", at=0.0, dur=0, font=_FONT, size=18)
+    a.zoom((20, 100, 420, 300), at=0.2, dur=0.6)
+    o = a.build()
+    assert_golden(request, "annotate", "label_plate", fk.draw_frame(o, 15),
+                  ver=A._ANNOTATE_VER, font_ffp=a._labels[0]["_sp"].fonts[0].ffp)
+
+
+def test_golden_label_stripe(request):
+    """札（stripe）: 見えている範囲の内の右上に黄と黒の縞の札"""
+    a = _gold()
+    a.label(None, "Sample", look="stripe", inside=True, align="end", at=0.0, dur=0,
+            font=_FONT, size=16)
+    o = a.build()
+    assert_golden(request, "annotate", "label_stripe", fk.draw_frame(o, 0),
+                  ver=A._ANNOTATE_VER, font_ffp=a._labels[0]["_sp"].fonts[0].ffp)

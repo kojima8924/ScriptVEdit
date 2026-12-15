@@ -572,6 +572,11 @@ _SPECS = [
                     "overlay(format=gbrp) で重ね、pad・premultiply・perspective（eval=frame、時刻は in）・"
                     "crop・scale・unpremultiply で画面へ。zoom 2つ（メンバーへ寄る・land で world 全体へ"
                     "引く）・sc.screen(obj)・字幕（text は画面に固定）"),
+    ProjectSpec("test142", ["test142_annotate_label.py"], needs=("morph",),
+                configure=_cfg(width=1280, height=720),
+                doc="annotate の札: rects= の名前・label（plate / stripe）・矩形の並びの下線・"
+                    "dur=0 のカット・zoom(land=)（framekit.build の frames 生成物。鍵にフォントの"
+                    "内容指紋が入るので比較では畳む）"),
     # --- 以下は実レンダ専用（dry_run では踏めない経路） ---
     ProjectSpec("test92", ["test92_formula_scale.py"], snapshot=False,
                 configure=_cfg(width=640, height=360, fps=15), needs=("web",),

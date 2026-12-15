@@ -104,6 +104,20 @@ with scene("原文", 10) as sc:  # 傾きはカメラ（scene M6 の後）
 - **M3（中。P2）** `fk.blur` と focus の blur。M2 の後。到達点: 平らな紙のピント送り。
 - **M4（小。P3。見本と文書だけ）** scene M3・M6（傾き）と小さな図 M2（`framed_text`）の後。見本: 原文に線 → 傾けて訳、斜めの紙面でピント送り、長い流し、判（`framed_text` ＋ `rotate`）。
 
+### 8.1 M1 で実装して決めた細部（実装は `fx_annotate.py`）
+- **dur=0**: `_started(t, t0, dur)` と `_progress(t, t0, dur)` の2つで分ける。dur > 0 は今までどおり（`t > t0`・`(t − t0) / dur`）、dur=0 だけ `t ≥ t0 − 1e-9`（コマの時刻と書いた秒の浮動小数の誤差の分だけ手前も含む）。dim / zoom の区間の重なり（`_overlaps`）は dur=0 を点として見て、同じ秒の点どうし・区間の始まりの点も ValueError（どちらを先に効かせるかが決まらない）。
+- **land**: `at` と `land` の両方を書いて `dur` が既定の 1.0（数の 1.0 と等しい）なら、`_require_span` へ dur=None で渡す（明示の `dur=1.0` も同じ扱い）。どちらも無ければ at=0。
+- **名前つき矩形**: `annotate(rects=)` は書いた順の dict に検証して持つ（鍵には入れない）。名前はメソッドの rect・`crop=`・`figure.rect` で受け、`figure.rects` は {名前: float の tuple}。知らない名前の文には、ある名前の一覧と `state._suggest_hint` の近い名前を付ける。
+- **underline の並び**: 要素がどれも str・list・tuple の並びを並びと見なす（4つの数は1つの矩形）。行 i の始まりは前の行の始まり + 前の行の dur（`t = t + d` で足す。1行ずつ書いたときと同じ浮動小数）。1つだけの並びは展開しない（dur × 幅 ÷ 幅の 1 ulp の差で鍵を割らない）。until は全部の行に同じで、各行の at より後でなければ ValueError。
+- **札の置き方**: 候補は「指定の側・指定の内外 → 同じ側の内外の逆 → 反対の側の外」（inside=False なら §3 のとおり。inside=True は内 → 外 → 反対の外）。確かめるコマは、出ている間のうち出始めの数コマ・寄りの区間（前後 1〜2 コマ込み）のコマだけ（切り出しはそれ以外で動かないので、全コマで確かめたのと同じ）。どれも収まらなければ最初の候補の位置をキャンバスの内へ切り詰める（コマごと）。重なりの警告は、両方が出ていて描くコマで箱が交わったとき、組ごとに1回。
+- **align と inside**: inside=True で align が start / end のときは、辺に沿っても gap px 離す（角に gap の余白）。外のときは辺の端にそろえる。
+- **整数の位置**: 切り出しが止まっているコマ（`_crop_moving` が偽。dur=0 のカットも止まっている扱い）は `floor(x + 0.5)`。寄りの間は端数のまま（相対位置が一定）。
+- **stripe**: 張り出しは `round(0.35 × size)` px の整数（板の Sprite を整数の位置に置くため）。縞の帯は角丸にしない（`fk.hatch` は矩形で切る）。帯は黄の塗りに黒の `fk.hatch`（angle=45・線 0.3×size・間隔 0.6×size）で、板（既定の `_PLATE`）をその上に置いた絵を描画役が1回だけ作る。
+- **鍵の `labels`**: 札ごとに `sig`（Sprite.sig）・`rect`（解いた数値か None）・`t`・`dur`・`until`・`side`・`align`・`inside`・`look`・`gap`・`size`。札は積んだ順（描く順と part の名前に効く）。札の無い図の params にはキーを作らない。
+- **part**: `at` は現れ終わる秒（`t + dur`。until がそれ以前なら `t`）。rect は「出ている間（until + 0.25 秒か図の終わりまで）に寄りの区間が掛からない・カットが中に無い」札だけ、現れ終わる秒の箱（整数）。一度も描かれない札（矩形がずっと見えている範囲の外・出始めが図の尺以降）は part も `fk.text_meta` も申告しない（後者は警告。鍵の `labels` には入る）。
+- **見本**: 1600×1000 の文書の画像・size=(1280, 720) で、引用に下線と札、見えている範囲の右下に stripe、`zoom("quote", land=語の秒 − 0.7, dur=1.2)`。生成（エンコード込み）約 3.9 秒、.mov の各コマが draw_frame と一致。
+- スナップショットは test142（`tests/layers/test142_annotate_label.py`。同梱フォントの ASCII の札。`_FIGURE_FONT_DEPENDENT_TESTS`）。金型は `label_plate`・`label_stripe`（同梱フォント）。
+
 ## 9. やらないこと・後回し・ユーザに決めてもらうこと
 - **決定済み**: 傾きはカメラが持つ（T9）。判は専用の部品を作らず、M4 の見本で足りなければ考え直す。DOM から矩形を取る道具は今は本体に入れない（README §8.1）。
 - **やらない**: annotate の tilt、`stamp`、字の検出、`perspective_warp` への時間の式、札の衝突回避・引き出し線・矢印、資料を明るくする光、図が Cue を直に受ける口、focus・label の `land`。

@@ -12,8 +12,13 @@ frames() と同じ qtrle・alpha つきの .mov）。
     a.zoom((500, 380, 1400, 886), at=3.0, dur=1.2)  # 3.0 秒から寄る（印もいっしょに動く）
     a.build().time(6) <= move(x=0.5, y=0.5, anchor="center")
 
+    b = annotate("shots/doc.png", rects={"quote": (212, 380, 1180, 470)})   # 名前つきの矩形
+    b.label("quote", "2019年の声明", at=1.2)         # 引用の上に札（板つきの字）
+    b.zoom("quote", land=4.0, dur=2.5)              # 4.0 秒に寄り終える（1.5 秒から寄る）
+
 矩形はどれも **元の画像の画素座標** (x0, y0, x1, y1)（左上と右下。画像を開いて読んだ値を
-そのまま書ける）。ken_burns の (x, y, w, h) とは形が違う（x1 ≤ x0 などは ValueError で案内する）。
+そのまま書ける）か、annotate(rects=) の辞書の名前。ken_burns の (x, y, w, h) とは形が違う
+（x1 ≤ x0 などは ValueError で案内する）。知らない名前は近い名前つきの ValueError。
 線の太さ・囲みのあき・角の丸みは **画面の px**（寄っても太さは変わらない）。
 
 絵の作り
@@ -29,7 +34,13 @@ frames() と同じ qtrle・alpha つきの .mov）。
 - 寄り（zoom）: いまの切り出しから rect へ dur 秒で切り出しを動かす（寄る・引く・横へ動く）。
   印と暗くする穴は画像の座標についていく。矩形が見えている範囲の外へ出た印は描かない
   （掛かっている印は、見えている範囲を margin だけ広げた所で切る）。
-- until: 囲み・下線を消す秒（_OUT_DUR 秒で薄れる）。None なら最後まで残る。
+- 札（label）: 矩形の辺の外（inside=True は内）に gap px 離して置く板つきの字（framekit.plate）。
+  大きさは一定で、位置だけ矩形を追う（寄りの間も消さない）。look='stripe' は板の外へ黄と黒の
+  45° の縞を張り出す。置く側は build のときに1回だけ決める（出ている間の全コマでキャンバスに
+  収まる最初の候補: 指定の側 → 同じ側の内外の逆 → 反対の側の外。無ければ警告してキャンバスの
+  内へ寄せる）。切り出しが止まっているコマは整数の位置に置く。札は印の上に描く。
+- until: 囲み・下線・札を消す秒（_OUT_DUR 秒で薄れる）。None なら最後まで残る。
+- dur=0 はカット: at 以降の最初のコマから終わった状態（box・underline・dim・zoom・label 共通）。
 - 画像の取り込み: 切り出しの全部を覆う範囲だけを切り出してから（縦長のページでも重くならない）、
   一番寄ったときの倍率が 1 未満なら 2 のべき乗の分の 1 へ面積平均で縮める（倍率がちょうど
   2^-n なので位置がずれない）。描く変換は framekit.blit（端数位置・縮小は INTER_AREA → 双線形）。
@@ -39,7 +50,7 @@ frames() と同じ qtrle・alpha つきの .mov）。
 既存の部品との違い: ken_burns は動画全体の切り出しを整数の画素で動かす Effect で、
 印を画像の座標へついていかせられない。spotlight は diagram（SVG）の円の暗幕、mask は
 画像のアルファで切り抜く Effect。annotate は「1枚の画像の上に、元の画素座標で印を時刻つきで
-足す」ことだけを受け持つ（文字の札・矢印・ぼかしは持たない。札は text_image を重ねる）。
+足す」ことだけを受け持つ（札は label。矢印・ぼかしは持たない）。
 
 重さ（実測。Windows・Python 3.10・numpy 2.0・opencv 4.13。size=(1600, 900)・1920x1080 の画像）:
 1コマの描画の中央値で、止まっている区間は前のコマの使い回しでほぼ 0、下線が伸びるコマは約 35ms、
@@ -55,8 +66,10 @@ from types import SimpleNamespace
 import scriptvedit.framekit as fk
 from scriptvedit.assets import asset
 from scriptvedit.context import current_project
+from scriptvedit.state import _suggest_hint
 from scriptvedit.stillseq import _fps_fraction, _resolve_fps
-from scriptvedit.validate import _require_number
+from scriptvedit.validate import _require_choice, _require_number, _require_span
+from scriptvedit.warn import _warn
 
 
 # --- 定数 ---
@@ -69,6 +82,18 @@ _MARGIN = 24                       # 枠の外の透明な余白（印がはみ�
 _OUT_DUR = 0.25                    # until の後に消えるまでの秒
 _DIM_AMOUNT = 0.6                  # dim の既定の暗さ（黒の不透明度）
 _RECT_TOL = 0.5                    # 画像の外へはみ出してよい量（px。端の読み取りの誤差）
+_CUT_EPS = 1e-9                    # dur=0 のカット: at のコマ（浮動小数の誤差の分だけ手前も含む）
+
+# 札（label）
+_LABEL_SIDES = ("top", "bottom", "left", "right")
+_LABEL_ALIGNS = ("start", "center", "end")
+_LABEL_LOOKS = ("plate", "stripe")
+_OPPOSITE = {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}
+_STRIPE_OUT = 0.35                 # stripe の縞が板の外へ張り出す幅（size の倍）
+_STRIPE_LINE = 0.3                 # 縞の線の幅（size の倍）
+_STRIPE_SPACING = 0.6              # 縞の間隔（size の倍）
+_STRIPE_YELLOW = (0xF2, 0xC2, 0x00, 255)
+_STRIPE_BLACK = (0, 0, 0, 255)
 
 
 # --- 値の検証 ---
@@ -94,6 +119,27 @@ def _rect(fn, name, value, img_size):
         raise ValueError(
             f"{fn}: {name} {value!r} が画像（{w}x{h}）の外に出ています")
     return (x0, y0, x1, y1)
+
+
+def _is_rect_seq(value):
+    """矩形（か名前）の並びか（underline が受ける。4つの数の組は1つの矩形）"""
+    return (isinstance(value, (list, tuple)) and len(value) > 0
+            and all(isinstance(v, (str, list, tuple)) for v in value))
+
+
+def _rects_arg(fn, rects, img_size):
+    """annotate(rects=) を検証して {名前: (x0, y0, x1, y1)} にする（並びは書いた順）"""
+    if rects is None:
+        return {}
+    if not isinstance(rects, dict):
+        raise TypeError(
+            f"{fn}: rects は {{名前: (x0, y0, x1, y1)}} の辞書で指定してください: {rects!r}")
+    out = {}
+    for name, r in rects.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{fn}: rects の名前は空でない文字列にしてください: {name!r}")
+        out[name] = _rect(fn, f"rects[{name!r}]", r, img_size)
+    return out
 
 
 def _resolve_image(fn, image):
@@ -129,17 +175,44 @@ def _lerp_rect(a, b, p):
     return tuple(x + (y - x) * p for x, y in zip(a, b))
 
 
+def _started(t, t0, dur):
+    """t 秒に出来事（t0 秒から dur 秒）が始まっているか。
+
+    dur > 0 は t0 より後（t0 ちょうどのコマは前の状態）。dur=0 のカットは t0 のコマから
+    （t0 以降の最初のコマが終わった状態）。
+    """
+    if dur > 0:
+        return t > t0
+    return t >= t0 - _CUT_EPS
+
+
+def _progress(t, t0, dur):
+    """t 秒の進み具合（dur > 0 は (t − t0) / dur。上は切らない）。dur=0 は始まっていれば 1"""
+    if dur > 0:
+        return (t - t0) / dur
+    return 1.0 if t >= t0 - _CUT_EPS else 0.0
+
+
 def _crop_at(spec, t):
     """t 秒の切り出し（元の画像の px）"""
     crop = spec["crop"]
     for z in spec["zooms"]:
-        if t <= z["t"]:
+        if not _started(t, z["t"], z["dur"]):
             break
-        p = (t - z["t"]) / z["dur"]
+        p = _progress(t, z["t"], z["dur"])
         if p < 1.0 - 1e-9:          # 終わりの秒ちょうどのコマ（浮動小数の誤差）は寄り終えた絵
             return _lerp_rect(crop, z["rect"], z["_f"](p))
         crop = z["rect"]
     return crop
+
+
+def _crop_moving(spec, t):
+    """t 秒に切り出しが動いている途中か（寄りの区間の中。dur=0 のカットは動かない）"""
+    for z in spec["zooms"]:
+        if z["dur"] > 0 and _started(t, z["t"], z["dur"]) \
+                and _progress(t, z["t"], z["dur"]) < 1.0 - 1e-9:
+            return True
+    return False
 
 
 def _fit(spec, crop):
@@ -160,11 +233,11 @@ def _to_canvas(spec, crop, rect):
 
 
 def _mark_state(ev, t):
-    """印の (不透明度, 進み具合)。不透明度 0 は描かない"""
-    if t <= ev["t"]:
+    """印・札の (不透明度, 進み具合)。不透明度 0 は描かない"""
+    if not _started(t, ev["t"], ev["dur"]):
         return 0.0, 0.0
-    u = (t - ev["t"]) / ev["dur"]
-    if ev["kind"] == "box":
+    u = _progress(t, ev["t"], ev["dur"])
+    if ev["kind"] in ("box", "label"):
         alpha, prog = min(1.0, u), 1.0
     else:
         alpha, prog = (1.0 if u > 0 else 0.0), _ease_out_cubic(u)
@@ -181,9 +254,9 @@ def _dim_at(spec, t):
     """
     rect, pad, amount = None, 0.0, 0.0
     for d in spec["dims"]:
-        if t <= d["t"]:
+        if not _started(t, d["t"], d["dur"]):
             break
-        p = _smooth((t - d["t"]) / d["dur"])
+        p = _smooth(_progress(t, d["t"], d["dur"]))
         if d["rect"] is None:
             if rect is not None:
                 amount *= 1.0 - p
@@ -204,16 +277,171 @@ def _mark_end(ev):
     return ev["until"] + _OUT_DUR if ev["until"] is not None else ev["t"] + ev["dur"]
 
 
+# --- 札の置き方（標準ライブラリだけ。build での側の決定・描画・申告で共通）---
+
+def _canvas_size(spec):
+    W, H = spec["size"]
+    m = spec["margin"]
+    return W + 2 * m, H + 2 * m
+
+
+def _label_target(spec, lab, crop):
+    """札が添う矩形（キャンバスの px）と、それが見えている範囲に掛かるか"""
+    _k, ox, oy, dw, dh = _fit(spec, crop)
+    if lab["rect"] is None:                  # 見えている範囲
+        return (ox, oy, ox + dw, oy + dh), True
+    x0, y0, x1, y1 = _to_canvas(spec, crop, lab["rect"])
+    seen = not (x1 <= ox or x0 >= ox + dw or y1 <= oy or y0 >= oy + dh)
+    return (x0, y0, x1, y1), seen
+
+
+def _label_xy(lab, target, side, inside):
+    """矩形 target の辺 side に、align・gap どおりに置いたときの札の左上（端数のまま）"""
+    x0, y0, x1, y1 = target
+    bw, bh, g = lab["w"], lab["h"], lab["gap"]
+    align = lab["align"]
+    if side in ("top", "bottom"):
+        if side == "top":
+            y = y0 + g if inside else y0 - g - bh
+        else:
+            y = y1 - g - bh if inside else y1 + g
+        lo, hi, n = x0, x1, bw
+    else:
+        if side == "left":
+            x = x0 + g if inside else x0 - g - bw
+        else:
+            x = x1 - g - bw if inside else x1 + g
+        lo, hi, n = y0, y1, bh
+    if align == "start":
+        v = lo + g if inside else lo
+    elif align == "end":
+        v = hi - g - n if inside else hi - n
+    else:
+        v = (lo + hi - n) / 2.0
+    if side in ("top", "bottom"):
+        return v, y
+    return x, v
+
+
+def _label_candidates(lab):
+    """置く側の候補: 指定の側（指定の内外）→ 同じ側の内外の逆 → 反対の側の外"""
+    side, inside = lab["side"], lab["inside"]
+    out = [(side, inside), (side, not inside), (_OPPOSITE[side], False)]
+    seen = []
+    for c in out:
+        if c not in seen:
+            seen.append(c)
+    return seen
+
+
+def _label_pos(spec, lab, t, place=None):
+    """t 秒の札の左上 (x, y) と、描くか（矩形が見えている範囲に掛かるか）。
+
+    place: (側, 内か, キャンバスの内へ寄せるか)。None は build で決めた lab["_place"]
+    （まだ無ければ最初の候補）。切り出しが止まっているコマは整数の位置にする。
+    """
+    if place is None:
+        place = lab.get("_place") or (lab["side"], lab["inside"], False)
+    side, inside, clamp = place
+    crop = _crop_at(spec, t)
+    target, seen = _label_target(spec, lab, crop)
+    x, y = _label_xy(lab, target, side, inside)
+    if clamp:
+        CW, CH = _canvas_size(spec)
+        x = min(max(x, 0.0), max(0.0, CW - lab["w"]))
+        y = min(max(y, 0.0), max(0.0, CH - lab["h"]))
+    if not _crop_moving(spec, t):
+        x, y = float(math.floor(x + 0.5)), float(math.floor(y + 0.5))
+    return x, y, seen
+
+
+def _label_window(lab, end):
+    """札の出ている区間 [始まり, 終わり)（終わりは消え終わる秒か図の終わり）"""
+    stop = lab["until"] + _OUT_DUR if lab["until"] is not None else end
+    return lab["t"], max(stop, lab["t"])
+
+
+def _label_check_frames(spec, lab, fps_frac, n_frames):
+    """札の置き方を確かめるコマの番号（出ている間で、切り出しの違うコマを漏らさない最小の組:
+    出始めのコマ・寄りの区間の中の全部のコマ・寄り終えた直後のコマ）"""
+    end = float(Fraction(n_frames) / fps_frac)
+    w0, w1 = _label_window(lab, end)
+
+    def frame_of(sec):
+        return int(math.floor(Fraction(repr(float(sec))) * fps_frac))
+
+    idx = set()
+    lo = max(0, frame_of(w0) - 1)
+    hi = min(n_frames - 1, frame_of(w1) + 1)
+    idx.update(range(lo, min(hi, lo + 3) + 1))
+    for z in spec["zooms"]:
+        a = max(lo, frame_of(z["t"]) - 1)
+        b = min(hi, frame_of(z["t"] + z["dur"]) + 2)
+        idx.update(range(a, b + 1))
+    out = []
+    for i in sorted(idx):
+        t = float(Fraction(i) / fps_frac)
+        if t >= w1 or _mark_state(lab, t)[0] <= 0.0:
+            continue
+        out.append((i, t))
+    return out
+
+
+def _label_fits(spec, lab, frames, place):
+    CW, CH = _canvas_size(spec)
+    for _i, t in frames:
+        x, y, seen = _label_pos(spec, lab, t, place)
+        if not seen:
+            continue
+        if x < -1e-6 or y < -1e-6 or x + lab["w"] > CW + 1e-6 or y + lab["h"] > CH + 1e-6:
+            return False
+    return True
+
+
+def _label_side(spec, lab, fps_frac, n_frames):
+    """置く側を決める（build で1回）。(側, 内か, 内へ寄せるか, 収まったか) を返す"""
+    frames = _label_check_frames(spec, lab, fps_frac, n_frames)
+    cands = _label_candidates(lab)
+    for side, inside in cands:
+        if _label_fits(spec, lab, frames, (side, inside, False)):
+            return (side, inside, False), True
+    side, inside = cands[0]
+    return (side, inside, True), False
+
+
+def _label_moves(spec, lab, end):
+    """札の出ている間に切り出しが動くか（寄りの区間・カットが出ている区間に掛かる）"""
+    w0, w1 = _label_window(lab, end)
+    for z in spec["zooms"]:
+        if z["dur"] > 0:
+            if z["t"] < w1 and z["t"] + z["dur"] > w0:
+                return True
+        elif w0 < z["t"] < w1:
+            return True
+    return False
+
+
+def _overlaps(a, da, b, db):
+    """区間 [a, a+da) と [b, b+db) が重なるか。dur=0 のカットは点で、同じ秒の点どうし・
+    区間の始まりや中の点も重なりとみなす（どちらを先に効かせるかが決まらない）"""
+    if a == b:
+        return True
+    return a < b + db and b < a + da
+
+
 # --- 組み立て役 ---
 
 class Annotate:
     """annotate() が返す組み立て役。印と寄りを積んで build() で動画 Object にする。
 
     時刻 at はすべて build() で作る動画の先頭を 0 とした秒。メソッドは自分を返す。
+    矩形は元の画像の px の (x0, y0, x1, y1) か、annotate(rects=) の辞書の名前。
     """
 
-    def __init__(self, path, img_size, size, margin, crop, frame, frame_width, palette):
+    def __init__(self, path, img_size, size, margin, crop, frame, frame_width, palette,
+                 rects=None):
         self._path = path
+        self._rects = dict(rects or {})
         self._img = img_size
         self._size = size
         self._margin = margin
@@ -224,10 +452,23 @@ class Annotate:
         self._marks = []
         self._dims = []
         self._zooms = []
+        self._labels = []
 
     def __repr__(self):
         return (f"Annotate({os.path.basename(self._path)}, {self._size[0]}x{self._size[1]}, "
-                f"印={len(self._marks)}, dim={len(self._dims)}, zoom={len(self._zooms)})")
+                f"印={len(self._marks)}, dim={len(self._dims)}, zoom={len(self._zooms)}, "
+                f"札={len(self._labels)})")
+
+    def _resolve_rect(self, fn, name, value):
+        """矩形の引数（4つの数か rects= の名前）を元の画像の px の tuple にする"""
+        if isinstance(value, str):
+            if value in self._rects:
+                return self._rects[value]
+            have = ", ".join(repr(k) for k in self._rects) or "（rects= が無い）"
+            raise ValueError(
+                f"{fn}: {name} の名前 {value!r} は annotate(rects=) にありません"
+                f"（ある名前: {have}）{_suggest_hint(value, list(self._rects))}")
+        return _rect(fn, name, value, self._img)
 
     # -- 印 --
 
@@ -242,56 +483,75 @@ class Annotate:
     def box(self, rect, at=0, *, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None):
         """rect を外側から囲む枠を、at 秒から dur 秒で現す。
 
-        rect: 囲む矩形（元の画像の px の (x0, y0, x1, y1)）。
+        rect: 囲む矩形（元の画像の px の (x0, y0, x1, y1) か rects= の名前）。
         color: 枠の色（図の色の名前 accent / fg / muted …・'#e0241b'・(r, g, b[, a])）。
         width: 線の太さ px。pad: 矩形と枠の内側のあき px。radius: 角の丸み px（線の中心で）。
-        dur: 現れるのにかける秒（不透明度 0 → 1）。until: 消す秒（None は最後まで）。
-        字間の狭い所を囲むときは pad を小さく（隣の字に線が掛かるなら underline にする）。
+        dur: 現れるのにかける秒（不透明度 0 → 1。0 は at のコマから出ている）。
+        until: 消す秒（None は最後まで）。字間の狭い所を囲むときは pad を小さく（隣の字に線が掛かるなら underline にする）。
         """
         fn = "annotate.box"
-        r = _rect(fn, "rect", rect, self._img)
+        r = self._resolve_rect(fn, "rect", rect)
         at = fk.sec(fn, "at", at)
         self._marks.append({
             "kind": "box", "rect": list(r), "t": at, "color": list(fk.color(fn, color, self._palette)),
             "width": _num(fn, "width", width, 0.5, 64), "pad": _num(fn, "pad", pad, 0, 200),
-            "radius": _num(fn, "radius", radius, 0, 200), "dur": fk.dur(fn, "dur", dur),
+            "radius": _num(fn, "radius", radius, 0, 200), "dur": fk.dur(fn, "dur", dur, zero=True),
             "until": self._until(fn, at, until)})
         return self
 
     def underline(self, rect, at=0, *, color="accent", width=5, gap=6, dur=0.4, until=None):
         """rect の下に、at 秒から dur 秒で左から右へ線を引く。
 
-        rect: 下線を引く矩形（元の画像の px の (x0, y0, x1, y1)。文字の行の上下を含める）。
+        rect: 下線を引く矩形（元の画像の px の (x0, y0, x1, y1)。文字の行の上下を含める）か
+          rects= の名前。矩形（か名前）の並び [r1, r2, …] は1行ずつの下線へ展開する: 行 i は
+          dur × 幅 i ÷ 幅の合計 の秒で、前の行の終わりに始まる（1行ずつ積んだのと同じ）。
         color: 線の色。width: 線の太さ px（端は丸い）。gap: 矩形の下端と線のあき px。
-        dur: 引き終わるまでの秒（終わりで減速する）。until: 消す秒（None は最後まで）。
+        dur: 引き終わるまでの秒（終わりで減速する。0 は at のコマから引き終わっている）。
+        until: 消す秒（None は最後まで。並びのときは全部の行に同じ until）。
         """
         fn = "annotate.underline"
-        r = _rect(fn, "rect", rect, self._img)
+        if _is_rect_seq(rect):
+            rs = [self._resolve_rect(fn, f"rect[{i}]", r) for i, r in enumerate(rect)]
+        else:
+            rs = [self._resolve_rect(fn, "rect", rect)]
         at = fk.sec(fn, "at", at)
-        self._marks.append({
-            "kind": "underline", "rect": list(r), "t": at,
-            "color": list(fk.color(fn, color, self._palette)),
-            "width": _num(fn, "width", width, 0.5, 64), "gap": _num(fn, "gap", gap, 0, 200),
-            "dur": fk.dur(fn, "dur", dur), "until": self._until(fn, at, until)})
+        dur = fk.dur(fn, "dur", dur, zero=True)
+        col = list(fk.color(fn, color, self._palette))
+        width = _num(fn, "width", width, 0.5, 64)
+        gap = _num(fn, "gap", gap, 0, 200)
+        if len(rs) == 1:
+            plan = [(rs[0], at, dur)]
+        else:
+            total = sum(r[2] - r[0] for r in rs)
+            plan, t = [], at
+            for r in rs:
+                d = dur * (r[2] - r[0]) / total
+                plan.append((r, t, d))
+                t = t + d
+        rows = [{"kind": "underline", "rect": list(r), "t": t, "color": list(col),
+                 "width": width, "gap": gap, "dur": d, "until": self._until(fn, t, until)}
+                for r, t, d in plan]
+        self._marks.extend(rows)
         return self
 
     def dim(self, rect, at=0, *, amount=_DIM_AMOUNT, pad=8, dur=0.3):
         """rect の外を at 秒から dur 秒で暗くする（スポットライト）。None で明るさを戻す。
 
-        rect: 明るいまま残す矩形（元の画像の px の (x0, y0, x1, y1)）か None。
+        rect: 明るいまま残す矩形（元の画像の px の (x0, y0, x1, y1) か rects= の名前）か None。
           すでに暗くしているときは、穴が次の矩形へ dur 秒で移る。
         amount: 暗さ（黒の不透明度。0〜1）。pad: 穴を矩形より広げる px（囲みの枠が穴に入る）。
+        dur: 移るのにかける秒（0 は at のコマから移り終えている）。
         暗くするのは画像の見えている範囲だけ（余白は透明のまま）。
         """
         fn = "annotate.dim"
-        r = None if rect is None else _rect(fn, "rect", rect, self._img)
+        r = None if rect is None else self._resolve_rect(fn, "rect", rect)
         at = fk.sec(fn, "at", at)
-        dur = fk.dur(fn, "dur", dur)
+        dur = fk.dur(fn, "dur", dur, zero=True)
         amount = _num(fn, "amount", amount, 0, 1)
         if amount <= 0:
             raise ValueError(f"{fn}: amount は 0 より大きくしてください（戻すときは dim(None)）")
         for d in self._dims:
-            if at < d["t"] + d["dur"] and d["t"] < at + dur:
+            if _overlaps(at, dur, d["t"], d["dur"]):
                 raise ValueError(
                     f"{fn}: {at:g}〜{at + dur:g} 秒が、先に積んだ dim（{d['t']:g}〜"
                     f"{d['t'] + d['dur']:g} 秒）と重なっています。dim は1つずつ順に積んでください")
@@ -300,24 +560,85 @@ class Annotate:
                            "pad": _num(fn, "pad", pad, 0, 200) if r is not None else None})
         return self
 
-    def zoom(self, rect, at=0, *, dur=1.0, easing="ease_in_out_cubic"):
+    def zoom(self, rect, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic"):
         """at 秒から dur 秒で、切り出しを rect へ動かす（寄る・引く・横へ動く）。
 
-        rect: 次に見せる範囲（元の画像の px の (x0, y0, x1, y1)。縦横比を保って枠に収める）。
+        rect: 次に見せる範囲（元の画像の px の (x0, y0, x1, y1) か rects= の名前。縦横比を
+          保って枠に収める）。
+        at / land: 寄り始める秒 / 寄り終える秒（片方でよい。validate._require_span）。
+          land だけ → at = land − dur（負は ValueError）。両方 → dur = land − at（dur を
+          1.0 以外にして食い違えば ValueError）。どちらも無ければ at=0。
+        dur: 寄るのにかける秒（0 は at のコマで切り替わるカット）。
         easing: 動きの速さの変化（イージングの名前・関数・Expr。None は等速）。
         印と暗くする穴は画像の座標についていく。zoom は区間が重ならないように順に積む。
         """
         fn = "annotate.zoom"
-        r = _rect(fn, "rect", rect, self._img)
+        r = self._resolve_rect(fn, "rect", rect)
+        if at is None and land is None:
+            at = 0
+        # at と land の両方を書いたときは、既定の dur（1.0）を「書いていない」として扱う
+        span_dur = dur
+        if (at is not None and land is not None and not isinstance(dur, bool)
+                and isinstance(dur, (int, float)) and dur == 1.0):
+            span_dur = None
+        at, dur = _require_span(fn, at, land, span_dur, 1.0)
         at = fk.sec(fn, "at", at)
-        dur = fk.dur(fn, "dur", dur)
+        dur = fk.dur(fn, "dur", dur, zero=True)
         f, key = fk.easing(fn, easing)
         for z in self._zooms:
-            if at < z["t"] + z["dur"] and z["t"] < at + dur:
+            if _overlaps(at, dur, z["t"], z["dur"]):
                 raise ValueError(
                     f"{fn}: {at:g}〜{at + dur:g} 秒が、先に積んだ zoom（{z['t']:g}〜"
                     f"{z['t'] + z['dur']:g} 秒）と重なっています。zoom は1つずつ順に積んでください")
         self._zooms.append({"rect": list(r), "t": at, "dur": dur, "easing": key, "_f": f})
+        return self
+
+    # -- 札 --
+
+    def label(self, rect, text, at=0, *, side="top", align="start", inside=False, look="plate",
+              size=36, gap=8, dur=0.25, until=None, **fmt):
+        """rect の辺に、at 秒から dur 秒で板つきの字の札を現す（framekit.plate）。
+
+        rect: 札を添える矩形（元の画像の px の (x0, y0, x1, y1) か rects= の名前）。
+          None は画像の見えている範囲（出典・注記の札）。
+        text: 札の字（空でない文字列。改行で複数行）。
+        side: 添える辺 'top' / 'bottom' / 'left' / 'right'。align: 辺に沿った位置
+          'start'（上・左の端）/ 'center' / 'end'。inside: True は矩形の縁から内へ置く。
+          矩形の縁から gap px 離す（inside=True で align が端なら、辺に沿っても gap px 離す）。
+        look: 'plate'（暗い板に白い字。fill= で板の色）か 'stripe'（板の外へ 0.35×size 張り出した
+          黄と黒の 45° の縞。線 0.3×size・間隔 0.6×size）。
+        size: 字の大きさ px（画面の px。寄っても変わらない）。gap: 矩形と札のあき px。
+        dur: 現れるのにかける秒（不透明度。0 は at のコマから出ている）。until: 消す秒（None は最後まで）。
+        fmt: framekit.plate の書式（fill・font・font_index・weight・color・border など）。
+        置く側は build のときに1回だけ決める: 出ている間の全コマでキャンバスに収まる最初の候補
+        （指定の側 → 同じ側の内外の逆 → 反対の側の外）。どれも収まらなければ警告して、
+        キャンバスの内へ寄せる。札どうしが重なるときも警告する。大きさは一定で位置だけ矩形を
+        追い（図の中の寄りの間も消さない）、矩形が見えている範囲に掛からないコマは描かない。
+        p.audit() へ字を申告し（framekit.text_meta）、札ごとに obj.part('label1'…) を申告する。
+        """
+        fn = "annotate.label"
+        r = None if rect is None else self._resolve_rect(fn, "rect", rect)
+        if not isinstance(text, str):
+            raise TypeError(f"{fn}: text は文字列で指定してください: {text!r}")
+        if not text.strip():
+            raise ValueError(f"{fn}: text は空でない文字列にしてください: {text!r}")
+        at = fk.sec(fn, "at", at)
+        _require_choice(fn, "side", side, _LABEL_SIDES)
+        _require_choice(fn, "align", align, _LABEL_ALIGNS)
+        _require_choice(fn, "look", look, _LABEL_LOOKS)
+        if not isinstance(inside, bool):
+            raise TypeError(f"{fn}: inside は True / False で指定してください: {inside!r}")
+        size = _num(fn, "size", size, 4, 400)
+        gap = _num(fn, "gap", gap, 0, 400)
+        dur = fk.dur(fn, "dur", dur, zero=True)
+        until = self._until(fn, at, until)
+        sp = fk.plate(fn, text, size=size, **fmt)
+        e = int(round(size * _STRIPE_OUT)) if look == "stripe" else 0
+        self._labels.append({
+            "kind": "label", "rect": None if r is None else list(r), "text": text, "t": at,
+            "dur": dur, "until": until, "side": side, "align": align, "inside": inside,
+            "look": look, "size": size, "gap": gap,
+            "w": sp.w + 2 * e, "h": sp.h + 2 * e, "e": e, "_sp": sp})
         return self
 
     # -- 組み立て --
@@ -329,12 +650,18 @@ class Annotate:
             "size": self._size, "margin": self._margin, "crop": self._crop,
             "zooms": zooms,
             "dims": dims, "marks": list(self._marks),
+            "labels": [dict(lab) for lab in self._labels],
             "frame": self._frame, "frame_width": self._frame_width,
         }
 
     def _params(self, spec):
-        """鍵に入れる値（絵に効くものだけ。同一出力なら同一鍵）"""
-        return {
+        """鍵に入れる値（絵に効くものだけ。同一出力なら同一鍵）。
+
+        札（labels）は札があるときだけ入れる（札の無い図の鍵は札を入れる前と同じ）。札は字と
+        書式を入れず Sprite.sig（描いた絵の署名）と置き方を入れる（既定値を書いても同じ鍵）。
+        build で決めた側と part は入れない（決め方を変えたら _ANNOTATE_VER を上げる）。
+        """
+        params = {
             "size": list(spec["size"]), "margin": spec["margin"], "crop": list(spec["crop"]),
             "frame": None if spec["frame"] is None else list(spec["frame"]),
             "frame_width": spec["frame_width"] if spec["frame"] is not None else None,
@@ -342,12 +669,80 @@ class Annotate:
             "dims": spec["dims"],
             "zooms": [{k: v for k, v in z.items() if k != "_f"} for z in spec["zooms"]],
         }
+        if spec["labels"]:
+            params["labels"] = [
+                {"sig": lab["_sp"].sig, "rect": lab["rect"], "t": lab["t"], "dur": lab["dur"],
+                 "until": lab["until"], "side": lab["side"], "align": lab["align"],
+                 "inside": lab["inside"], "look": lab["look"], "gap": lab["gap"],
+                 "size": lab["size"]}
+                for lab in spec["labels"]]
+        return params
 
     def _end_time(self, spec):
         ends = [_mark_end(m) for m in spec["marks"]]
         ends += [d["t"] + d["dur"] for d in spec["dims"]]
         ends += [z["t"] + z["dur"] for z in spec["zooms"]]
+        ends += [_mark_end(lab) for lab in spec["labels"]]
         return max(ends, default=0.0)
+
+    def _place_labels(self, spec, fps_frac, n_frames):
+        """札の置く側を決め（lab["_place"]）、警告と part の申告の並びを返す"""
+        if not spec["labels"]:
+            return []
+        proj = current_project()
+        end = float(Fraction(n_frames) / fps_frac)
+        checks = []
+        for i, lab in enumerate(spec["labels"]):
+            place, ok = _label_side(spec, lab, fps_frac, n_frames)
+            lab["_place"] = place
+            if not ok:
+                _warn(proj, f"annotate.label: 札 {i + 1}（{lab['text']!r}）はどの側に置いても"
+                            f"キャンバス（{_canvas_size(spec)[0]}x{_canvas_size(spec)[1]}）に"
+                            f"収まらないので、キャンバスの内へ寄せます（margin を広げるか size を"
+                            f"下げてください）")
+            checks.append(dict(_label_check_frames(spec, lab, fps_frac, n_frames)))
+        # 札どうしの重なり（両方が出ていて描くコマ）
+        warned = set()
+        for i in range(len(spec["labels"])):
+            for j in range(i + 1, len(spec["labels"])):
+                a, b = spec["labels"][i], spec["labels"][j]
+                for k in sorted(set(checks[i]) | set(checks[j])):
+                    t = float(Fraction(k) / fps_frac)
+                    if _mark_state(a, t)[0] <= 0.0 or _mark_state(b, t)[0] <= 0.0:
+                        continue
+                    ax, ay, sa = _label_pos(spec, a, t)
+                    bx, by, sb = _label_pos(spec, b, t)
+                    if not (sa and sb):
+                        continue
+                    if ax < bx + b["w"] and bx < ax + a["w"] and ay < by + b["h"] and by < ay + a["h"]:
+                        if (i, j) not in warned:
+                            warned.add((i, j))
+                            _warn(proj, f"annotate.label: 札 {i + 1}（{a['text']!r}）と札 {j + 1}"
+                                        f"（{b['text']!r}）が {t:g} 秒に重なっています"
+                                        f"（side・align・at をずらしてください）")
+                        break
+        # 申告は描かれる札だけ（描くコマ＝出ていて、矩形が見えている範囲に掛かるコマが1つはある）。
+        # 描かれない札を申告すると、点検・時刻表に映っていない字が載る
+        parts = []
+        for i, lab in enumerate(spec["labels"]):
+            lab["_drawn"] = any(_label_pos(spec, lab, t)[2] for t in checks[i].values())
+            if not checks[i]:
+                _warn(proj, f"annotate.label: 札 {i + 1}（{lab['text']!r}）は図の尺"
+                            f"（{end:g} 秒）の中で一度も出ないので描かれません"
+                            f"（at を前へずらすか build(duration=) を延ばしてください）")
+            if not lab["_drawn"]:
+                continue
+            rect = None
+            if not _label_moves(spec, lab, end):
+                w0, _w1 = _label_window(lab, end)
+                x, y, _seen = _label_pos(spec, lab, w0 + max(lab["dur"], 0.0))
+                rect = (x, y, x + lab["w"], y + lab["h"])
+            at = lab["t"] + lab["dur"]
+            if lab["until"] is not None and lab["until"] <= at:
+                at = lab["t"]
+            parts.append(dict(name=f"label{i + 1}", rect=rect, at=at, until=lab["until"],
+                              text=lab["text"], size=lab["size"], spoken=False))
+        return parts
 
     def build(self, duration=None):
         """印と寄りを積んだ画像を、1本の透過動画 Object にする（framekit.build）。
@@ -360,7 +755,13 @@ class Annotate:
           figure.size        … キャンバスの (幅, 高さ)（size の上下左右に margin を足したもの）
           figure.margin      … 余白 px
           figure.area(t)     … t 秒に画像が見えている範囲 (x0, y0, x1, y1)（キャンバスの px）
-          figure.rect(r, t)  … 元の画像の矩形 r が t 秒にキャンバスのどこに来るか
+          figure.rect(r, t)  … 元の画像の矩形 r（4つの数か rects= の名前）が t 秒にキャンバスの
+                               どこに来るか
+          figure.rects       … rects= の {名前: (x0, y0, x1, y1)}（元の画像の px）
+        札（label）があれば、置く側をここで決め、字を p.audit() へ申告し（obj._text_image）、
+        札ごとに obj.part('label1'…) を申告する（at は現れ終わる秒。出ている間に切り出しが
+        動かない札は rect にキャンバスの px の箱、動く札は rect=None。一度も描かれない札は
+        申告しない。出始めが図の尺以降なら警告する）。
         """
         fn = "annotate.build"
         spec = self._spec()
@@ -374,6 +775,10 @@ class Annotate:
         W, H = spec["size"]
         m = spec["margin"]
         CW, CH = W + 2 * m, H + 2 * m
+        parts = self._place_labels(spec, fps_frac, n_frames)
+        sprites = [lab["_sp"] for lab in spec["labels"]]
+        shown = [lab["_sp"] for lab in spec["labels"] if lab.get("_drawn")]
+        text = fk.text_meta(shown, width=CW, height=CH) if shown else None
         # 最後のコマの後は画像と全面配列を手放す（再描画時には作り直す）
         draw = fk.renderer_draw(lambda: _Renderer(self._path, spec, (CW, CH)), n_frames, fps_frac)
 
@@ -382,13 +787,14 @@ class Annotate:
             return (ox, oy, ox + dw, oy + dh)
 
         def rect(r, t):
-            return _to_canvas(spec, _crop_at(spec, float(t)), _rect("figure.rect", "r", r, self._img))
+            return _to_canvas(spec, _crop_at(spec, float(t)),
+                              self._resolve_rect("figure.rect", "r", r))
 
         info = SimpleNamespace(size=(CW, CH), margin=m, area=area, rect=rect,
-                               image_size=tuple(self._img))
+                               rects=dict(self._rects), image_size=tuple(self._img))
         return fk.build(fn, kind="annotate", ver=_ANNOTATE_VER, params=self._params(spec),
                         draw=draw, n_frames=n_frames, size=(CW, CH), files=[self._path],
-                        info=info)
+                        fonts=sprites, text=text, info=info, parts=parts or None)
 
 
 # --- 描画 ---
@@ -433,9 +839,25 @@ class _Renderer:
         src.flags.writeable = False
         self.src, self.origin, self.f = src, (x0, y0), 1.0 / step
         self.frame_rgba = None if spec["frame"] is None else tuple(spec["frame"])
+        self.label_imgs = [self._label_image(lab) for lab in spec.get("labels", ())]
         self.base = fk.layer_cache()
         self.last_sig = None
         self.last = None
+
+    def _label_image(self, lab):
+        """札の絵（plate は Sprite のまま、stripe は縞の帯の上に板を置いた事前乗算の配列）"""
+        sp = lab["_sp"]
+        if lab["look"] != "stripe":
+            return sp
+        e, size = lab["e"], lab["size"]
+        img = fk.canvas(lab["w"], lab["h"])
+        box = (0.0, 0.0, float(lab["w"]), float(lab["h"]))
+        fk.rect(img, box, _STRIPE_YELLOW)
+        fk.hatch(img, box, _STRIPE_BLACK, spacing=size * _STRIPE_SPACING, angle=45,
+                 width=size * _STRIPE_LINE)
+        fk.blit(img, sp, e, e)
+        img.flags.writeable = False
+        return img
 
     def _base(self, crop):
         """画像（と枠）だけの層。切り出しが変わったときだけ描き直す"""
@@ -537,9 +959,16 @@ class _Renderer:
         crop = _crop_at(spec, t)
         hole, pad, amount = _dim_at(spec, t)
         states = [_mark_state(ev, t) for ev in spec["marks"]]
+        labs = []
+        for lab in spec.get("labels", ()):
+            alpha = _mark_state(lab, t)[0]
+            x, y, seen = _label_pos(spec, lab, t)
+            labs.append((round(alpha, 6), round(x, 6), round(y, 6)) if alpha > 0 and seen
+                        else None)
         sig = (tuple(round(v, 6) for v in crop),
                None if hole is None else tuple(round(v, 6) for v in hole + (pad,)),
-               round(amount, 6), tuple((round(a, 6), round(p, 6)) for a, p in states))
+               round(amount, 6), tuple((round(a, 6), round(p, 6)) for a, p in states),
+               tuple(labs))
         if sig == self.last_sig:
             return self.last
         dst = self._base(crop).copy()
@@ -547,6 +976,10 @@ class _Renderer:
             hx0, hy0, hx1, hy1 = _to_canvas(spec, crop, hole)
             self._dim(dst, crop, (hx0 - pad, hy0 - pad, hx1 + pad, hy1 + pad), amount)
         self._marks(dst, crop, states)
+        for img, st in zip(self.label_imgs, labs):
+            if st is not None:
+                a, x, y = st
+                fk.blit(dst, img, x, y, alpha=a)
         out = fk.to_rgba8(dst)
         out.flags.writeable = False
         self.last_sig, self.last = sig, out
@@ -556,30 +989,37 @@ class _Renderer:
 # --- 公開の入口 ---
 
 def annotate(image, *, size=None, crop=None, margin=_MARGIN, frame=None, frame_width=3,
-             colors=None):
+             colors=None, rects=None):
     """画像（スクリーンショット）に、時刻つきの囲み・下線・暗くする・寄りを足す組み立て役を返す。
 
     image: 画像ファイルのパス（PNG / JPEG。見つからなければ asset() で探す）。
     size: 画像を収める枠 (幅, 高さ) px。None は Project の画面の大きさ。16〜4096。
       キャンバスはその上下左右に margin を足した大きさ（背景は透明）。
-    crop: 最初に見せる範囲（元の画像の px の (x0, y0, x1, y1)）。None は画像の全体。
+    crop: 最初に見せる範囲（元の画像の px の (x0, y0, x1, y1) か rects の名前）。None は画像の全体。
       縦横比を保って枠に収め、枠の中央に置く（拡大もする）。
     margin: 枠の外の透明な余白 px（囲みの枠・下線・frame がはみ出せる幅。0〜400）。
     frame: 画像のまわりの細い枠の色（None は描かない）。
     frame_width: 画像のまわりの枠の太さ px（frame を描くときだけ効く）。
     colors: 色の名前の差し替え（framekit の図の色 fg / accent / muted / line / dim / panel）。
       印の色の既定は accent（赤 #e0241b）。
+    rects: 名前つきの矩形 {名前: (x0, y0, x1, y1)}（元の画像の px）。どのメソッドの rect・
+      crop・figure.rect にも名前で渡せる（知らない名前は近い名前つきの ValueError）。
+      鍵には解いた数値だけが入る（名前で書いても数値で書いても同じ鍵）。
 
-    印と寄り（時刻 at は動画の先頭からの秒。矩形は元の画像の px の (x0, y0, x1, y1)。
-    メソッドは自分を返すので続けて書ける）:
+    印と寄りと札（時刻 at は動画の先頭からの秒。矩形は元の画像の px の (x0, y0, x1, y1) か
+    rects の名前。dur=0 は at のコマから終わった状態。メソッドは自分を返すので続けて書ける）:
       a.box(rect, at=0, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)
       a.underline(rect, at=0, color="accent", width=5, gap=6, dur=0.4, until=None)
+                                                        rect は矩形の並びも受ける（1行ずつに展開）
       a.dim(rect, at=0, amount=0.6, pad=8, dur=0.3)     rect=None で明るさを戻す
-      a.zoom(rect, at=0, dur=1.0, easing="ease_in_out_cubic")
-      obj = a.build(duration=None)   → obj.figure.area(t)・obj.figure.rect(r, t)
+      a.zoom(rect, at=None, land=None, dur=1.0, easing="ease_in_out_cubic")  land は寄り終える秒
+      a.label(rect, text, at=0, side="top", align="start", inside=False, look="plate", size=36,
+              gap=8, dur=0.25, until=None, **fmt)       rect=None は見えている範囲
+      obj = a.build(duration=None)   → obj.figure.area(t)・obj.figure.rect(r, t)・obj.figure.rects
 
     鍵（framekit.build）: 画像の内容指紋（パスは入らない）・枠の寸法・余白・切り出し・
-    frame（描くときだけ太さも）・印と寄りの並び・描画の版 _ANNOTATE_VER。
+    frame（描くときだけ太さも）・印と寄りの並び・札（あるときだけ。字の絵の署名 Sprite.sig と
+    置き方）・描画の版 _ANNOTATE_VER。
     """
     fn = "annotate"
     path, img_size = _resolve_image(fn, image)
@@ -597,9 +1037,19 @@ def annotate(image, *, size=None, crop=None, margin=_MARGIN, frame=None, frame_w
             raise ValueError(f"{fn}: size の{name}は {_SIZE_MIN}〜{_SIZE_MAX} px にしてください: {v}")
     if isinstance(margin, bool) or not isinstance(margin, int) or not 0 <= margin <= 400:
         raise ValueError(f"{fn}: margin は 0〜400 の整数 px で指定してください: {margin!r}")
-    crop = (0.0, 0.0, float(img_size[0]), float(img_size[1])) if crop is None \
-        else _rect(fn, "crop", crop, img_size)
+    named = _rects_arg(fn, rects, img_size)
+    if crop is None:
+        crop = (0.0, 0.0, float(img_size[0]), float(img_size[1]))
+    elif isinstance(crop, str):
+        if crop not in named:
+            have = ", ".join(repr(k) for k in named) or "（rects= が無い）"
+            raise ValueError(
+                f"{fn}: crop の名前 {crop!r} は rects にありません（ある名前: {have}）"
+                f"{_suggest_hint(crop, list(named))}")
+        crop = named[crop]
+    else:
+        crop = _rect(fn, "crop", crop, img_size)
     pal = fk.palette(fn, colors)
     frame_rgba = None if frame is None else fk.color(fn, frame, pal)
     frame_width = _num(fn, "frame_width", frame_width, 0.5, 64)
-    return Annotate(path, img_size, (W, H), margin, crop, frame_rgba, frame_width, pal)
+    return Annotate(path, img_size, (W, H), margin, crop, frame_rgba, frame_width, pal, named)

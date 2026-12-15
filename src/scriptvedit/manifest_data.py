@@ -1218,7 +1218,8 @@ _MANIFEST_NOTES = {
         "部品の ID は「Object の名札の ID:name」。表 obj._parts に引数名そのままの dict で控える"
         "（点検・当たり判定・時刻表が読む）。絵・鍵は変わらない",
         "自作の図（framekit.build で作る図）は fk.build(parts=[obj.part() のキーワード引数の dict, …])"
-        " で申告できる。annotate・chart などの図の Object には、build() の戻り値に obj.part() を呼ぶ",
+        " で申告できる。chart などの図の Object には、build() の戻り値に obj.part() を呼ぶ"
+        "（annotate は札を label1… として申告する）",
         "info は block='A' のようにキーを平らに渡す（info={…} は ValueError）",
         "ValueError: name が空・':' を含む・同じ Object で重複、rect の右下が左上以下、at < 0、"
         "until ≤ at、text が str でない",
@@ -1389,16 +1390,28 @@ _MANIFEST_NOTES = {
         "numpy・opencv-python・Pillow が要る（framekit と同じ。描画のときに遅延 import）",
     ],
     "annotate": [
-        "戻り値は組み立て役。box / underline / dim / zoom を積んで build() で透過動画 Object にする"
-        "（obj.figure.area(t)・obj.figure.rect(r, t) が付く）",
-        "矩形はどれも元の画像の px の (x0, y0, x1, y1)（左上と右下）。ken_burns の (x, y, w, h) とは"
-        "形が違う（右下が左上より左上にあると ValueError）。線の太さ・あきは画面の px",
+        "戻り値は組み立て役。box / underline / dim / zoom / label を積んで build() で透過動画 Object にする"
+        "（obj.figure.area(t)・obj.figure.rect(r, t)・obj.figure.rects が付く）",
+        "矩形はどれも元の画像の px の (x0, y0, x1, y1)（左上と右下）か、annotate(rects={名前: 矩形}) の"
+        "名前（知らない名前は近い名前つきの ValueError。鍵には解いた数値が入る）。ken_burns の "
+        "(x, y, w, h) とは形が違う（右下が左上より左上にあると ValueError）。線の太さ・あきは画面の px",
+        "dur=0 はカット: at 以降の最初のコマから終わった状態（box・underline・dim・zoom・label 共通）",
+        "underline は矩形（か名前）の並びも受け、1行ずつの下線へ展開する（行 i は dur × 幅 i ÷ 幅の合計の"
+        "秒で、前の行の終わりに始まる。1行ずつ積んだのと同じ鍵）",
+        "zoom(rect, at=None, *, land=None, dur=1.0): land は寄り終える秒。land だけ → at = land − dur、"
+        "両方 → dur = land − at（dur を 1.0 以外にして食い違えば ValueError）。どちらも無ければ at=0",
+        "label(rect, text, at=0, *, side, align, inside, look='plate'|'stripe', size=36, gap=8, dur, "
+        "until, **fmt): 矩形の辺に板つきの字（framekit.plate。fmt は plate の書式）。rect=None は"
+        "見えている範囲。大きさは一定で位置だけ矩形を追う。置く側は build で1回決める（全コマで"
+        "キャンバスに収まる最初の候補。無ければ警告して内へ寄せる。札どうしの重なりも警告）",
+        "札の字は p.audit() へ申告し（obj._text_image）、札ごとに obj.part('label1'…) を申告する"
+        "（at は現れ終わる秒。出ている間に切り出しが動かない札だけ rect にキャンバスの px の箱）",
         "キャンバスは size の上下左右に margin（既定 24px）の透明な余白を足した大きさ。"
         "move(x=0.5, y=0.5, anchor='center') で枠が画面の中央に来る",
         "dim は1つずつ順に積む（穴が次の矩形へ移る。dim(None) で戻す）。zoom も区間を重ねない",
         "寄りでは印と暗くする穴が画像の座標についていく。矩形が見えている範囲の外へ出た印は描かない",
         "印が出そろって止まっている区間は前のコマを使い回すので、time() で長く出しても軽い",
-        "文字の札・矢印・ぼかしは持たない（札は text_image を重ねる）",
+        "矢印・ぼかしは持たない",
         "numpy・opencv-python・Pillow が要る（framekit と同じ。描画のときに遅延 import）",
     ],
     "glint": [
@@ -1776,7 +1789,10 @@ _MANIFEST_EXAMPLES = {
                  "a.box((640, 520, 812, 560), at=2.0)         # 別の語を赤で囲む\n"
                  "a.dim((640, 520, 812, 560), at=2.0)         # まわりを暗く\n"
                  "a.zoom((400, 300, 1300, 806), at=3.0)       # 寄る（印もついていく）\n"
-                 "a.build().time(6) <= move(x=0.5, y=0.5, anchor='center')"),
+                 "a.build().time(6) <= move(x=0.5, y=0.5, anchor='center')\n"
+                 "b = annotate('shots/doc.png', rects={'quote': (212, 380, 1180, 470)})\n"
+                 "b.label('quote', '2019年の声明', at=1.2)      # 引用の上に札\n"
+                 "b.zoom('quote', land=4.0, dur=2.5)           # 4.0 秒に寄り終える"),
     "glint": ("g = glint('logos/acme.png', size=(640, 240))   # 枠に収めて中央。白地の JPEG は角丸の板\n"
               "g.enter(at=0.0)                                  # 0.5 秒で現れる（96% から等倍へ）\n"
               "g.sweep(at=0.7)                                  # 0.7 秒から光が一度走る\n"
@@ -2146,7 +2162,7 @@ _MANIFEST_CONSTRAINTS = [
                 "[at, at+dur]、land だけ → [land−dur, land]、両方 → dur = land − at（dur を既定以外で"
                 "書いて食い違えば ValueError。land − dur が負でも ValueError。規則は "
                 "validate._require_span の1か所）。寄りに until は使わず、early= / end= という名前は"
-                "作らない。annotate.zoom と chart.zoom は at だけを受け、land を持たない",
+                "作らない。chart.zoom は at だけを受け、land を持たない（annotate.zoom は land を受ける）",
     },
     {
         "id": "rect_xyxy",

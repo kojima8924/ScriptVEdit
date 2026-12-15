@@ -980,7 +980,7 @@ col.part("表", (120, 200, 900, 640), at=col.starts[3], until=col.starts[4],
   全区間）。text・size・spoken・skim の意味は `p.audit()` の点検が決める。部品の ID は「名札の ID:name」で、
   name は同じ Object の中で一意。表 `obj._parts` に引数名そのままの dict（info はキー `info` の dict）で控える。
   自作の図からは `fk.build(parts=[obj.part() のキーワード引数の dict, …])`（info のキーも平らに書く。
-  「図を描く部品（framekit）」節）。annotate・chart などの図は、`build()` の戻り値に `obj.part()` を呼ぶ。
+  「図を描く部品（framekit）」節）。chart などの図は、`build()` の戻り値に `obj.part()` を呼ぶ（annotate は札を `label1`… として申告する）。
   `ValueError`: name が空・`:` を含む・重複、rect の右下が左上以下、at < 0、until ≤ at、text が文字列でない、
   `info={...}`
 - 名札の行は `scriptvedit.nametags.rows(p)`（render() / dry_run の後。Object ごとに
@@ -1610,10 +1610,10 @@ e.points(cities, appear=("staged", [(0.5, 1), (0.8, 300)]))   # 1点 → 300点�
 - 重さ（1コマ。900×900・同梱の地球）: 回転なし 約 22ms（地球の点の層を使い回す）、spin / turn 中 約 60ms（毎コマ点の層を描き直す）。plate 1400×700・night で 約 30ms。1 秒ぶんで 1.5〜2.5 秒
 - 使い方の推奨: 1回 10 秒以内、1本の動画に 2 回まで。色は白・灰・赤だけ、国境と国旗は描かない。都市の点は実データに見えるので、出典を書くか「模式図」と明記する
 
-### スクリーンショットの矩形に囲み・下線・暗くする・寄り（annotate）
+### スクリーンショットの矩形に囲み・下線・暗くする・寄り・札（annotate）
 
 公式ページのスクリーンショットを枠に収めて出し、読み上げに合わせて引用の一文に下線を引く・語を囲む・
-まわりを暗くする・一部へ寄る、を時刻つきで積んで、透過動画 Object にする（framekit.build。`frames()` と同じ qtrle の .mov）。
+まわりを暗くする・一部へ寄る・札を添える、を時刻つきで積んで、透過動画 Object にする（framekit.build。`frames()` と同じ qtrle の .mov）。
 
 ```python
 a = annotate("shots/page.png", size=(1600, 900), frame="line")   # 画像は枠に収めて中央（拡大もする）
@@ -1624,13 +1624,26 @@ a.zoom((400, 300, 1300, 806), at=3.0, dur=1.2) # 3.0 秒から寄る（印と穴
 a.build().time(6) <= move(x=0.5, y=0.5, anchor="center")
 ```
 
-- **矩形はどれも元の画像の画素座標 `(x0, y0, x1, y1)`**（左上と右下。画像を開いて読んだ値をそのまま書ける）。`ken_burns` の `(x, y, w, h)` とは形が違う（取り違えは ValueError で案内する）。線の太さ・あき（`width` / `pad` / `gap` / `radius`）は画面の px で、寄っても太さは変わらない
-- 印（`at` は Object の先頭からの秒）: `box(rect, at, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)`（`dur` 秒で現れる角丸の枠）・`underline(rect, at, width=5, gap=6, dur=0.4, until=None)`（左から右へ引く。終わりで減速）。`until` の秒から 0.25 秒で消える。色の既定は図の赤（`accent` = `#e0241b`。`colors=` で差し替え）
+```python
+t0 = say.start - 1.0                                   # 図の 0 秒（Cue）
+R = {"quote": (212, 380, 1180, 470), "l1": (212, 380, 1180, 420), "l2": (212, 430, 900, 470)}
+a = annotate("shots/doc.png", rects=R)                 # 名前つきの矩形
+a.underline(["l1", "l2"], at=say.at("声明") - t0)       # 2行を順に（Cue − Cue = 秒）
+a.label("quote", "2019年の声明", at=1.2)                 # 引用の上に札
+a.label(None, "AI生成", look="stripe", inside=True, align="end")   # 見えている範囲の右上に縞の札
+a.zoom("quote", land=say.at("声明") - t0 - 0.7, dur=2.5)  # 語の 0.7 秒前に寄り終える
+doc = a.build() @ t0
+```
+
+- **矩形はどれも元の画像の画素座標 `(x0, y0, x1, y1)`**（左上と右下。画像を開いて読んだ値をそのまま書ける）か、`annotate(rects={名前: 矩形})` の名前（`crop=`・`obj.figure.rect` にも渡せる。知らない名前は近い名前つきの ValueError。`obj.figure.rects` が名前 → 矩形）。`ken_burns` の `(x, y, w, h)` とは形が違う（取り違えは ValueError で案内する）。線の太さ・あき（`width` / `pad` / `gap` / `radius`）は画面の px で、寄っても太さは変わらない
+- 印（`at` は Object の先頭からの秒）: `box(rect, at, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)`（`dur` 秒で現れる角丸の枠）・`underline(rect, at, width=5, gap=6, dur=0.4, until=None)`（左から右へ引く。終わりで減速）。`until` の秒から 0.25 秒で消える。色の既定は図の赤（`accent` = `#e0241b`。`colors=` で差し替え）。`underline([r1, r2], at, dur=)` は矩形の並びを1行ずつの下線にする（行 i は `dur` × 幅 i ÷ 幅の合計の秒で、前の行の終わりに始まる）
+- `dur=0` はカット: `at` 以降の最初のコマから終わった状態（box・underline・dim・zoom・label に共通。静止画として積むときにも使う）
 - 暗く: `dim(rect, at, amount=0.6, pad=8, dur=0.3)` は画像の見えている範囲のうち `rect` の外を黒で暗くする（印は暗くならない）。続けて `dim(別の矩形, at=)` を積むと穴がその矩形へ移り、`dim(None, at=)` で戻る。dim は区間を重ねずに順に積む
-- 寄り: `zoom(rect, at, dur=1.0, easing="ease_in_out_cubic")` はいまの切り出しから `rect` へ切り出しを動かす（寄る・引く・横へ動く）。縦横比は保って枠に収める。`annotate(crop=…)` が最初の切り出し。矩形が見えている範囲の外へ出た印は描かない
-- キャンバスは `size`（既定は画面の大きさ）の上下左右に `margin`（既定 24px）の透明な余白を足した大きさで、印と `frame`（画像のまわりの細い枠）がはみ出せる。`obj.figure.area(t)`（画像が見えている範囲）・`obj.figure.rect(r, t)`（元の画像の矩形がキャンバスのどこに来るか）で、札（`text_image`）などを横に置ける
+- 寄り: `zoom(rect, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic")` はいまの切り出しから `rect` へ切り出しを動かす（寄る・引く・横へ動く）。`land` は寄り終える秒（`land` だけ → 始まりは `land − dur`、`at` と両方 → `dur = land − at`。`dur` を 1.0 以外にして食い違えば ValueError）。縦横比は保って枠に収める。`annotate(crop=…)` が最初の切り出し。矩形が見えている範囲の外へ出た印は描かない
+- 札: `label(rect, text, at=0, *, side="top", align="start", inside=False, look="plate", size=36, gap=8, dur=0.25, until=None, **fmt)` は矩形の辺（`side`: top / bottom / left / right、`align`: 辺に沿って start / center / end）から `gap` px 外（`inside=True` は内）に板つきの字（`fk.plate`。`fmt` は `fill`・`font`・`weight`・`color`・`border` などの書式）を出す。`rect=None` は見えている範囲（出典・注記）。`look="stripe"` は板の外へ黄と黒の 45° の縞を張り出す。大きさは一定で位置だけ矩形を追い（寄りの間も消さない。止まっている間は整数の位置）、矩形が見えている範囲から外れたコマは描かない。置く側は `build()` のときに1回だけ決める（出ている間の全コマでキャンバスに収まる最初の候補: 指定の側 → 同じ側の内外の逆 → 反対の側の外。どれも収まらなければ警告して内へ寄せる。札どうしの重なりも警告）。字は `p.audit()` へ申告し、札ごとに `obj.part("label1"…)`（`at` は現れ終わる秒。寄りで動く札は `rect=None`）を申告する（一度も描かれない札＝矩形がずっと見えている範囲の外・出始めが図の尺以降は申告しない。後者は警告）。`rect=None` の札は寄ると見えている範囲が狭くなって本文に重なるので、寄る前に `until` で消すか、寄った先では使わない
+- キャンバスは `size`（既定は画面の大きさ）の上下左右に `margin`（既定 24px）の透明な余白を足した大きさで、印と `frame`（画像のまわりの細い枠）がはみ出せる。`obj.figure.area(t)`（画像が見えている範囲）・`obj.figure.rect(r, t)`（元の画像の矩形がキャンバスのどこに来るか）で、別の Object を横に置ける
 - `build()` の尺の既定は最後の印・寄りが終わるまで。`time()` で長く出すと最後のコマが残る。止まっている区間は前のコマを使い回すので軽い（1600×900 で、下線が伸びるコマ 約 35ms・寄りのコマ 約 150ms。1 秒の寄りの生成に約 5 秒。2 回目からはキャッシュ）
-- 鍵は画像の**内容指紋**（パスは入らない）と、枠・切り出し・印と寄りの並び。文字の札・矢印・ぼかしは持たない（札は `text_image` を重ね、氏名などは撮るときにぼかす）
+- 鍵は画像の**内容指紋**（パスは入らない）と、枠・切り出し・印と寄りと札の並び（名前は解いた数値、`land` は解いた始まり、下線の並びは1行ずつに展開した印で入るので、書き方を変えても同じ鍵。札は字の絵の署名と置き方）。矢印・ぼかしは持たない（氏名などは撮るときにぼかす）
 
 ### ロゴに光の帯が一度走る（glint）
 
