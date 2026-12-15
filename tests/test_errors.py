@@ -7708,6 +7708,43 @@ def check_camera_screen_errors():
     ])
 
 
+def check_camera_move_cue_cycle():
+    """動きの Cue の循環: mv.end に置いた物の頭を、その動きの at に使う → RuntimeError（循環）"""
+    return _expect_camera_render_raise(
+        "_tmp_cam_cue_cycle.py",
+        "with scene('s', 4, size=(1280, 720)) as sc:\n"
+        f"    a = Object({_CAM_IMG}).show(4)\n"
+        f"    lab = Object({_CAM_IMG}).show(1)\n"
+        "    mv = sc.zoom((0, 0, 640, 360), at=lab.start, dur=1)\n"
+        "    lab @ mv.end\n",
+        RuntimeError, ("循環",))
+
+
+def check_camera_move_cue_cycle_via_anchor():
+    """動きの Cue の循環（名前を通る）: anchor('k', at=mv.end) の mv が cue('k') から動く → RuntimeError"""
+    return _expect_camera_render_raise(
+        "_tmp_cam_cue_cycle_anchor.py",
+        "with scene('s', 4, size=(1280, 720)) as sc:\n"
+        f"    a = Object({_CAM_IMG}).show(4)\n"
+        "    mv = sc.zoom((0, 0, 640, 360), at=cue('k') + 0.5, dur=1)\n"
+        "    anchor('k', at=mv.end)\n",
+        RuntimeError, ("循環",))
+
+
+def check_camera_move_cue_is_not_a_number():
+    """動きの Cue は秒ではない（float は TypeError）。持ち主の違う Cue との差は ValueError"""
+    _mk_project()
+    with sv.scene("s", 4, size=(1280, 720)) as sc:
+        a = Object(asset("images/shape_badge.png")).show(4)
+        mv = sc.zoom(None, at=1, dur=2)
+        mv2 = sc.zoom(None, at=a.start + 3.5, dur=0.5)
+    return _expect_each_raises([
+        ("float(mv.end)", lambda: float(mv.end), TypeError, "Cue"),
+        ("mv.end と比べる", lambda: mv.end < 3, TypeError, "比べられません"),
+        ("持ち主の違う差", lambda: mv2.start - mv.end, ValueError, "持ち主"),
+    ])
+
+
 ALL_TESTS += [
     ("scene の size の型と上限", check_scene_size_errors),
     ("camera zoom 引数エラー", check_camera_zoom_argument_errors),
@@ -7722,6 +7759,9 @@ ALL_TESTS += [
     ("camera 場面の外の物がメンバーの間", check_camera_outside_object_between_members),
     ("camera レイヤーの cache= の拒否", check_camera_layer_cache_rejected),
     ("camera screen の引数エラー", check_camera_screen_errors),
+    ("camera 動きの Cue の循環", check_camera_move_cue_cycle),
+    ("camera 動きの Cue の循環（名前を通る）", check_camera_move_cue_cycle_via_anchor),
+    ("camera 動きの Cue は秒ではない", check_camera_move_cue_is_not_a_number),
 ]
 
 

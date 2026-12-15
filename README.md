@@ -1964,6 +1964,14 @@ with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world �
   - 時刻: `at` だけ → [at, at+dur]、`land` だけ → [land−dur, land]、両方 → dur = land − at。数値は場面の頭からの
     秒、アンカー名・Cue（`say.at("語") - 0.7` など）も受ける。両方を省くと直前の動きの終わりから。
     `dur=0` はカット。動きどうしの重なりは ValueError。時刻は最も近いコマへ丸める。1場面 32 個まで
+  - 戻り値（動き `mv`）の `mv.start` / `mv.end` は動きの始まり・着地の Cue。`obj @ mv.end`・`until(mv.end)`・
+    `anchor(名前, at=mv.end)` に使える（数値の at・land は「場面の頭 + 秒」、Cue・アンカー名はそのまま）。
+    カメラのコマも同じ Cue から決めるので、語へ着地させると語りの文を直しても着地のコマと札が一緒に動く:
+    ```python
+    say = narrate("売上は十二倍になった。", backend="voicevox")
+    mv = sc.zoom(paper, land=say.at("十二倍") - 0.7, dur=1.2)   # 語の 0.7 秒前に寄り終える
+    lab = text_image("12倍", size=44).show(3) @ mv.end           # 寄り終えた所に札
+    ```
   - 補間: 幅は等比、中心は幅の変化に比例（幅が同じ流しは線形）。最初の画は world 全体。
     場面の尺を過ぎて映るメンバーには最後の画を保つ。world の外は透明（下の背景が見える）
 - 重なり: 場面の画は一番上のメンバーの重なり順に1枚で入る。drawtext 系と `sc.screen(obj)` した物はその上に作った順。

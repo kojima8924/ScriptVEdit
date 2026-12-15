@@ -1466,7 +1466,13 @@ segments → parallel の一方向で、逆向きにしない）。
 - **エラー**（ValueError）: 入れ子・blend_mode のメンバー・場面の外の物がメンバーの重なり順の間・動きの重なり・
   world の上限（各辺 8192・2000万画素）・world ≠ 画面で compute 済みの `screen()`・カメラつきの場面を含む
   レイヤーの `cache=`（M4 まで）・箱の決まらない的。`tests/test_errors.py` の `check_scene_*` / `check_camera_*`。
-- 回帰は `tests/test_camera.py`（数値・コマンドの形・鍵・cold / warm・実レンダの画素①〜⑧）と test141 のスナップショット。
+- **動きの Cue（scene M2）**: `sc.zoom` の戻り値（`timeline._ZoomSpec`）の `.start` / `.end` は、渡された Cue・アンカー名か
+  `cue("場面の ID.start") + 秒` から作る Cue（`_ZoomSpec._span_cues`。持ち主の種類は増やさない。T2）。
+  名前・Cue で書いた動き（`_ZoomSpec._uses_cue`）は、`_resolve_camera_scenes` もコマ（k0・k1）を**同じ Cue を
+  `_abs_seconds` で解いて**決める（`@ mv.end` の物と着地のコマが食い違わない）。数値だけの動きは M1 と同じ式のまま
+  （数値だけの Project の出力を変えない。`@ mv.end` と着地は 1ulp が半コマの境に当たるときだけ1コマ食い違いうる）。名前・Cue で書いた動きは mv の Cue を使わなくても新しい式なので、同じ稀な場合だけ M1 とコマが違いうる。循環は `_detect_start_after_cycles` が普通の Cue と同じに捕まえる。
+- 回帰は `tests/test_camera.py`（数値・コマンドの形・鍵・cold / warm・実レンダの画素①〜⑧・VOICEVOX の語への着地の見本）・
+  `tests/test_cue.py` の `test_camera_move_cue_*`（語を動かす・同じ時刻の書き方・repr）と test141 のスナップショット。
 
 ### 検査系（viz.py / p.inspect()）は本体の規則を再実装しない
 

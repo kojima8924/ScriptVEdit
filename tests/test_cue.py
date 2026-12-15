@@ -17,6 +17,8 @@
     ConnectionError
   * audio_sequence に入れた語りの語が正しい秒になる
   * 精度 approx の語は p.audit() の info cue-approx
+  * カメラの動きの Cue（scene M2。sc.zoom の戻り値の .start / .end）: 語りの文を変えると着地のコマと
+    @ mv.end の物が同じだけ動く・同じ時刻を数値・名前・Cue で書くと同じコマンド・repr が毎回同じ
 
 VOICEVOX は urllib.request.urlopen をモックした偽のエンジン（文から audio_query を作り、
 モーラの所だけ音のある wav を返す）で代役する。実エンジンは使わない。
@@ -933,3 +935,143 @@ def test_cue_resolves_only_through_abs_seconds():
     # 引き算の誤差だけ負になったものは 0 秒にそろえる
     assert _abs_seconds(p, cue("y") - 1.5000000000000002) == 0.0
     assert re.fullmatch(r"#\d+\.end-0\.500000", repr(a.end - 0.5))
+
+
+# =============================================================================
+# カメラの動きの Cue（scene M2。sc.zoom の戻り値の .start / .end）
+# =============================================================================
+
+def _main_filter(out):
+    main = out["main"]
+    return main[main.index("-filter_complex") + 1]
+
+
+def _input_index(out, src):
+    main = out["main"]
+    ins = [main[i + 1].replace("\\", "/") for i, a in enumerate(main) if a == "-i"]
+    return ins.index(src)
+
+
+def _camera_moves(out):
+    """main の perspective の式から、動きの (k0, k1)（場面の頭からのコマ）を順に取る"""
+    fc = _main_filter(out)
+    x0 = re.search(r"perspective=x0='([^']*)'", fc).group(1)
+    found = re.findall(r"clip\(\((?:in|\(in[+-]\d+\))-(\d+)\)/(\d+),0,1\)", x0)
+    return sorted({(int(k0), int(k0) + int(dk)) for k0, dk in found})
+
+
+def _enable_from(out, src):
+    """src の overlay の enable の開始（秒）"""
+    i = _input_index(out, src)
+    m = re.search(rf"\[obj{i}\]overlay=[^\[]*?enable='between\(t\\,([0-9.]+)\\,", _main_filter(out))
+    return float(m.group(1))
+
+
+def _camera_word_layer(tmp_path, cache, text, tag, extra=""):
+    return _layer(tmp_path, f"cam_{tag}.py", (
+        "with scene('s', 4, size=(640, 360)) as sc:\n"
+        f"    band = Object({IMG!r}).show(4) @ 0\n"
+        "    pause.time(1.0)\n"
+        "    " + _narrate_line(text, cache) +
+        "    mv = sc.zoom((0, 0, 320, 180), land=say.at('え') - 0.7, dur=0.6)\n"
+        f"    lab = Object({DOTS!r}).show(1) @ mv.end\n" + extra))
+
+
+@needs_ffprobe
+def test_camera_move_cue_follows_word(tmp_path, engine):
+    """語りの文を変えると、着地のコマと @ mv.end の物が同じ秒だけ動く（dry_run のコマンドで）"""
+    cache = tmp_path / "tts"
+    fps = 30
+    got = {}
+    for tag, text in (("1", "あいう、えお。"), ("2", "あいうかき、えお。")):
+        p = _project(_camera_word_layer(tmp_path, cache, text, tag))
+        out = _render(p, tmp_path, f"o{tag}.mp4")
+        (k0, k1), = _camera_moves(out)
+        lab = _by_source(p, DOTS)[0]
+        land = 1.0 + _word_time(text, "え", cache) - 0.7
+        assert lab.start_time == pytest.approx(land, abs=1e-9)
+        # 着地のコマ（場面は 0 秒から）は @ mv.end の物の最初のコマと同じ
+        first = round((_enable_from(out, DOTS) + 1e-6) * fps)
+        assert k1 == first
+        assert k1 - k0 == round(0.6 * fps)
+        got[tag] = (lab.start_time, k0, k1, first)
+    shift = 2 * _MORA / _F
+    assert got["2"][0] - got["1"][0] == pytest.approx(shift, abs=1e-9)
+    for i in (1, 2, 3):
+        assert got["2"][i] - got["1"][i] == got["2"][3] - got["1"][3]
+    assert got["2"][3] > got["1"][3]
+
+
+def _same_time_layer(tmp_path, tag, place, zoom="at=1, dur=2"):
+    return _layer(tmp_path, f"same_{tag}.py", (
+        "pause.time(0.5)\n"
+        "anchor('k', at=3.5)\n"
+        "with scene('s', 4, size=(640, 360)) as sc:\n"
+        f"    band = Object({IMG!r}).show(4)\n"
+        f"    mv = sc.zoom((0, 0, 320, 180), {zoom})\n"
+        f"Object({DOTS!r}).show(0.5) {place}\n"
+        f"Object({STAR!r}).show(0.5).until({place.split(' ', 1)[1] if place.startswith('@') else '4'}) @ 0\n"))
+
+
+def test_camera_move_cue_same_time_same_commands(tmp_path):
+    """同じ時刻を数値・アンカー名・Cue（mv.end）で書くと同じコマンドの文字列（@ と until と zoom の land）"""
+    outs = {}
+    forms = {"num": "@ 3.5", "name": "@ 'k'", "cue": "@ mv.end", "cue2": "@ (cue('s.start') + 3)"}
+    for tag, place in forms.items():
+        p = _project(_same_time_layer(tmp_path, tag, place))
+        outs[tag] = _render(p, tmp_path)
+        assert _by_source(p, DOTS)[0].start_time == 3.5
+    assert outs["num"] == outs["name"] == outs["cue"] == outs["cue2"]
+    # 着地を数値・名前・Cue で書いても同じ（場面の頭 0.5 秒 + 3 秒 = アンカー k）
+    zouts = []
+    for tag, zoom in (("zn", "at=1, land=3"), ("za", "at=1, land='k'"),
+                      ("zc", "at=1, land=cue('k')"), ("zs", "at=sc.at(1), land=sc.start + 3")):
+        p = _project(_same_time_layer(tmp_path, tag, "@ mv.end", zoom))
+        zouts.append(_render(p, tmp_path))
+    assert all(o == zouts[0] for o in zouts[1:])
+    assert zouts[0] == outs["num"]
+    # until(mv.end) と anchor(名前, at=mv.end) も数値と同じ秒
+    p = _project(_layer(tmp_path, "until.py", (
+        "with scene('s', 4, size=(640, 360)) as sc:\n"
+        f"    band = Object({IMG!r}).show(4)\n"
+        "    mv = sc.zoom((0, 0, 320, 180), at=1, dur=2)\n"
+        "    anchor('landed', at=mv.end)\n"
+        f"Object({DOTS!r}).until(mv.end) @ mv.start\n")))
+    _render(p, tmp_path)
+    d = _by_source(p, DOTS)[0]
+    assert (d.start_time, d.start_time + d.duration, p._anchors["landed"]) == (1.0, 3.0, 3.0)
+
+
+def test_camera_move_cue_repr_and_chain():
+    """mv の Cue の repr は毎回同じ（アドレスを出さない）。at・land を省いた動きは直前の終わりから"""
+    reprs = []
+    for _ in range(2):
+        Project()
+        with sv.scene("s", 6, size=(640, 360)) as sc:
+            a = Object(IMG).show(6)
+            mv = sc.zoom(None, at=1, dur=2)
+            mv2 = sc.zoom((0, 0, 320, 180), dur=1.5)
+            mv3 = sc.zoom(None, land=a.end - 0.5, dur=1)
+        reprs.append([repr(c) for c in (mv.start, mv.end, mv2.start, mv2.end, mv3.start, mv3.end)])
+    assert reprs[0] == reprs[1]
+    assert reprs[0] == ["s.start+1.000000", "s.start+3.000000", "s.start+3.000000",
+                        "s.start+4.500000", "#0.end-1.500000", "#0.end-0.500000"]
+    assert all("0x" not in r for r in reprs[0])
+    # 同じ持ち主・同じ端どうしの差は秒（動きの長さ）
+    assert mv.end - mv.start == 2.0 and mv3.end - mv3.start == 1.0
+    assert repr(mv.end) == repr(mv.end)
+
+
+def test_camera_move_cue_plan_render_and_cold_warm(tmp_path):
+    """mv.end を使うレイヤーが Plan / Render の構造検査を通り、dry_run が2回で同じ"""
+    layer = _layer(tmp_path, "pr.py", (
+        "with scene('s', 4, size=(640, 360)) as sc:\n"
+        f"    band = Object({IMG!r}).show(4)\n"
+        "    mv = sc.zoom((0, 0, 320, 180), at=0.5, dur=1)\n"
+        "    mv2 = sc.zoom(band, land=mv.end + 1.5, dur=0.5)\n"
+        f"    Object({DOTS!r}).show(1) @ mv2.end\n"
+        f"    Object({STAR!r}).until(mv2.start) @ mv.end\n"))
+    first = _render(_project(layer), tmp_path)
+    again = _render(_project(layer), tmp_path)
+    assert first == again
+    assert _camera_moves(first) == [(15, 45), (75, 90)]

@@ -9,6 +9,7 @@
   ②2倍の world の2倍寄りで印の重心 ±0.1px ③land 以降は同じ絵・直前は違う
   ④字幕と screen の物はカメラの有無で同じ画素 ⑤perspective の enable の有無で全コマ一致
   ⑥白地に白い物の縁が 250 以上 ⑦部分レンダ＝全編の同じコマ ⑧並列＝1本レンダ
+- scene M2 の見本: 語の 0.7 秒前に寄り終える（実エンジンの VOICEVOX か __cache__/tts の控え）
 """
 import glob
 import os
@@ -440,3 +441,55 @@ def test_parallel_matches_single(work):
     a, b = _mp4_frames("single.mp4"), _mp4_frames("par.mp4")
     assert len(a) == len(b) == 30
     assert max(max(abs(x - y) for x, y in zip(fa, fb)) for fa, fb in zip(a, b)) <= 2
+
+
+# --- scene M2: 動きの Cue と語への着地（実エンジンの見本）---------------------------
+
+def _word_sample_layer(tmp_path, text, tag):
+    """語の 0.7 秒前に寄り終え、寄り終えた所に札を出す見本（語りは VOICEVOX）"""
+    path = tmp_path / f"word_{tag}.py"
+    badge = os.path.abspath("assets/images/shape_badge.png").replace("\\", "/")
+    dots = os.path.abspath("assets/images/shape_dots.png").replace("\\", "/")
+    path.write_text(
+        "from scriptvedit import *\n"
+        "with scene('資料', 6, size=(640, 360)) as sc:\n"
+        f"    paper = Object({badge!r}).show(6) @ 0 <= move(x=0.7, y=0.6)\n"
+        "    pause.time(1.5)\n"
+        f"    say = narrate({text!r}, backend='voicevox', subtitle=False)\n"
+        "    mv = sc.zoom(paper, land=say.at('十二倍') - 0.7, dur=0.8, margin=20)\n"
+        f"    lab = Object({dots!r}).show(1.5) @ mv.end\n",
+        encoding="utf-8")
+    return str(path)
+
+
+def test_zoom_lands_before_word_with_voicevox(tmp_path):
+    """見本: 語の 0.7 秒前に寄り終える。文を変えると着地のコマと @ mv.end の札が同じだけ動く。
+
+    VOICEVOX（127.0.0.1:50021）で合成する。エンジンが止まっていても、__cache__/tts に
+    wav と marks.json の控えがあれば通る（無ければ skip）。
+    """
+    _need_ffmpeg()
+    from scriptvedit import tts as svtts
+    got = []
+    for tag, text in (("1", "売上は十二倍になった。"), ("2", "去年の売上は、十二倍になった。")):
+        p = Project()
+        p.configure(width=W, height=H, fps=30, background_color="black")
+        p.layer(_word_sample_layer(tmp_path, text, tag))
+        try:
+            out = p.render(str(tmp_path / f"o{tag}.mp4"), dry_run=True)
+        except ConnectionError:
+            pytest.skip("VOICEVOX が無い環境（エンジンにも控え（__cache__/tts）にも届かない）")
+        word = svtts.tts_marks(text, backend="voicevox").time_of("十二倍")
+        sc = next(s for s in p._scenes if s.name == "資料")
+        (z,) = sc._zooms
+        lab = next(o for o in p.objects
+                   if str(getattr(o, "source", "")).replace("\\", "/").endswith("shape_dots.png"))
+        assert lab.start_time == pytest.approx(1.5 + word - 0.7, abs=1e-9)
+        # 着地のコマ（場面は 0 秒から）＝ 札の最初のコマ（enable と同じ丸め）
+        from scriptvedit.filters.video import _tpad_first_frame
+        assert sc._head_frame + z.k1 == _tpad_first_frame(lab.start_time, 30)
+        assert z.k1 - z.k0 == 24
+        assert "perspective=" in " ".join(out["main"])
+        got.append((word, z.k1, _tpad_first_frame(lab.start_time, 30)))
+    assert got[1][0] > got[0][0]
+    assert got[1][1] - got[0][1] == got[1][2] - got[0][2] > 0

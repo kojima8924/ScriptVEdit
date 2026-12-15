@@ -12,7 +12,7 @@ from scriptvedit.context import current_project, current_scope, pop_scope, push_
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS, _suggest_hint
-from scriptvedit.validate import _require_span, _require_time
+from scriptvedit.validate import _require_span, _require_time, _span_diff
 from scriptvedit.camera import (Camera, _MAX_MOVES as _CAM_MAX_MOVES, _require_rect as _require_cam_rect,
                                 _require_world, _resolve_easing as _resolve_cam_easing)
 
@@ -662,10 +662,16 @@ class _ScenePad:
 # --- カメラ（scene の world・zoom。数値の計算とフィルタは camera.py）---------------
 
 class _ZoomSpec:
-    """sc.zoom(...) の控え（解くのは _resolve_camera_scenes。書いた値をそのまま持つ）"""
-    __slots__ = ("target", "at", "land", "dur", "easing", "ease", "margin", "k0", "k1")
+    """sc.zoom(...) の戻り値（動き）。書いた値をそのまま持つ（解くのは _resolve_camera_scenes）。
 
-    def __init__(self, target, at, land, dur, easing, ease, margin):
+    .start / .end は動きの始まり・終わり（着地）の Cue。持ち主の種類は増やさず、渡された Cue・
+    アンカー名か、数値なら cue("場面の ID.start") + 秒 から作る（T2）。カメラのコマ（k0・k1）も
+    同じ Cue を _abs_seconds で解いて決めるので、`obj @ mv.end` の物と着地のコマが食い違わない。
+    """
+    __slots__ = ("target", "at", "land", "dur", "easing", "ease", "margin", "k0", "k1",
+                 "scene", "prev")
+
+    def __init__(self, target, at, land, dur, easing, ease, margin, scene, prev):
         self.target = target
         self.at = at
         self.land = land
@@ -673,9 +679,60 @@ class _ZoomSpec:
         self.easing = easing
         self.ease = ease
         self.margin = margin
+        # 動きの場面と、同じ場面で直前に呼んだ動き（at・land の両方を省いた動きの始まり）
+        self.scene = scene
+        self.prev = prev
         # 解いた後の場面の頭からのコマ（_resolve_camera_scenes が置く）
         self.k0 = None
         self.k1 = None
+
+    def _span_cues(self):
+        """(始まりの Cue, 終わりの Cue)。
+
+        at だけ → (at, at + dur)、land だけ → (land − dur, land)、両方 → (at, land)、
+        両方なし → 直前の動きの終わり（最初の動きなら場面の頭）から dur。数値は場面の頭からの秒
+        （cue("場面.start") + 秒）、アンカー名は cue(名前)、Cue はそのまま。数値の land から引いた
+        始まりは _require_span と同じ丸め（validate._span_diff。land=3.3, dur=1.1 → 2.2）。
+        dur と at・land の食い違いなどの検査は解くとき（_resolve_camera_scenes）に行う。
+        """
+        head = Cue(f"{self.scene.id}.start")
+
+        def as_cue(v):
+            if isinstance(v, Cue):
+                return v
+            if isinstance(v, str):
+                return Cue(v)
+            return head + v
+
+        at, land, dur = self.at, self.land, self.dur
+        if at is None and land is None:
+            a = self.prev._span_cues()[1] if self.prev is not None else head
+            return a, a + dur
+        if land is None:
+            a = as_cue(at)
+            return a, a + dur
+        if at is None:
+            if isinstance(land, (int, float)):
+                return head + _span_diff(land, dur), head + land
+            e = as_cue(land)
+            return e - dur, e
+        return as_cue(at), as_cue(land)
+
+    def _uses_cue(self):
+        """at・land を名前か Cue で書いた動きか（両方なしは直前の動きに従う）"""
+        if self.at is None and self.land is None:
+            return self.prev is not None and self.prev._uses_cue()
+        return any(isinstance(v, (str, Cue)) for v in (self.at, self.land))
+
+    @property
+    def start(self):
+        """動きの始まりの時刻（Cue）"""
+        return self._span_cues()[0]
+
+    @property
+    def end(self):
+        """動きの終わり（着地）の時刻（Cue。`obj @ mv.end`・`until(mv.end)`・`anchor(名前, at=mv.end)`）"""
+        return self._span_cues()[1]
 
     def __repr__(self):
         return f"<zoom at={self.at!r} land={self.land!r} dur={self.dur!r}>"
@@ -757,7 +814,10 @@ class Scene:
           時刻は最も近いコマへ丸める。
         easing: イージングの名前・関数・Expr（None は線形）。
         幅は等比、中心は幅の変化に比例して動く（幅が同じ流しは線形）。最初の画は world 全体。
-        with を出た後も呼べる。1場面 32 個まで。戻り値は動きの控え（M2 で .start / .end を持つ）。
+        with を出た後も呼べる。1場面 32 個まで。
+        戻り値は動き（mv）。mv.start / mv.end は動きの始まり・着地の Cue で、`obj @ mv.end`・
+        `until(mv.end)`・`anchor(名前, at=mv.end)` に使える（数値の at・land は「場面の頭 + 秒」の
+        Cue、Cue・アンカー名はそのまま。語の 0.7 秒前に着地: land=say.at("語") - 0.7）。
         """
         fn = f"scene '{self.name}'.zoom"
         if len(self._zooms) >= _CAM_MAX_MOVES:
@@ -774,7 +834,8 @@ class Scene:
             raise TypeError(f"{fn}: margin は world の px（数値）で指定してください: {margin!r}")
         _require_time(fn, "margin", margin, lo=0)
         ease = _resolve_cam_easing(fn, easing)
-        spec = _ZoomSpec(target, at, land, dur, easing, ease, margin)
+        prev = self._zooms[-1] if self._zooms else None
+        spec = _ZoomSpec(target, at, land, dur, easing, ease, margin, self, prev)
         self._zooms.append(spec)
         return spec
 
@@ -1406,8 +1467,20 @@ def _resolve_camera_scenes(project):
                 at = prev_end
             at_r, dur_r = _require_span(zf, at, land, None if z.dur == 1.0 else z.dur, 1.0)
             prev_end = at_r + dur_r
-            k0 = _tpad_first_frame(start + at_r, fps) - head
-            k1 = _tpad_first_frame(start + at_r + dur_r, fps) - head
+            if z._uses_cue():
+                # 名前・Cue で書いた動きのコマは mv.start / mv.end と同じ Cue を解いて決める
+                # （`obj @ mv.end` の物と着地のコマが同じ秒になる）。浮動小数の誤差で場面の頭より
+                # 前のコマにならないよう 0 で止める
+                c0, c1 = z._span_cues()
+                k0 = max(_tpad_first_frame(_abs_seconds(project, c0, what=f"{zf} の始まり"), fps)
+                         - head, 0)
+                k1 = max(_tpad_first_frame(_abs_seconds(project, c1, what=f"{zf} の終わり"), fps)
+                         - head, 0)
+            else:
+                # 数値だけで書いた動きは M1 と同じ式（数値だけの Project の出力を変えない。名前・Cue の
+                # 動きは mv の Cue を使わなくても上の式になり、1ulp が半コマの境に当たるときだけ M1 と違いうる）
+                k0 = _tpad_first_frame(start + at_r, fps) - head
+                k1 = _tpad_first_frame(start + at_r + dur_r, fps) - head
             rect = _zoom_rect(zf, z.target, world, members, _member_box)
             z.k0, z.k1 = k0, k1
             planned.append((k0, k1, rect, z))

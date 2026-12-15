@@ -1187,6 +1187,9 @@ _MANIFEST_NOTES = {
         "at だけ → [at, at+dur]・land だけ → [land−dur, land]・両方 → dur = land − at。数値は場面の頭からの"
         "秒、アンカー名・Cue も受ける。省略は直前の動きの終わりから。dur=0 はカット。重なりは ValueError。"
         "幅は等比・中心は幅の変化に比例して動く。最初の画は world 全体",
+        "sc.zoom の戻り値（動き mv）の mv.start / mv.end は動きの始まり・着地の Cue（obj @ mv.end・"
+        "until(mv.end)・anchor(名前, at=mv.end)）。数値の at・land は「場面の頭 + 秒」、Cue・アンカー名は"
+        "そのまま。カメラのコマも同じ Cue から決める（語へ着地: land=say.at('語') - 0.7）",
         "カメラつきの場面の入れ子・blend_mode のメンバー・with の外の物がメンバーの重なり順の間に入る・"
         "カメラつきの場面を含むレイヤーの cache= は ValueError",
     ],
@@ -1829,7 +1832,8 @@ _MANIFEST_EXAMPLES = {
               "with scene('資料', 12, size=(3840, 2160)) as sc:   # カメラつきの場面（world は 2倍）\n"
               "    paper = Object(asset('images/paper.png')).show(12) <= move(x=0.3, y=0.5)\n"
               "    sc.zoom((paper, (200, 300, 1100, 520)), at=1.5, dur=3)   # 止め → 3秒で寄る → 止め\n"
-              "    sc.zoom(None, at=8, dur=1.2)                            # 全体へ引く"),
+              "    mv = sc.zoom(None, at=8, dur=1.2)                       # 全体へ引く\n"
+              "    lab = text_image('全体', size=44).show(3) @ mv.end      # 引き終えた所に札"),
     "tag": ("with scene('sales', 10):\n"
             "    with tag('図', block='A'):\n"
             "        doc = Object(asset('images/report.png')).time(3).tag('報告書')   # ID 'sales/図/報告書'\n"
