@@ -6895,6 +6895,210 @@ ALL_TESTS += [
 ]
 
 
+# --- Cue（後で解ける時刻。base M1）のエラー ---------------------------------
+
+_CUE_IMG = "images/shape_badge.png"
+_CUE_DOTS = "images/shape_dots.png"
+
+
+def _cue_render(body):
+    """Cue を使う1レイヤーを dry_run でレンダする（例外はそのまま上へ）"""
+    temp_path = _tmp_file("_tmp_cue.py")
+    try:
+        with open(temp_path, "w", encoding="utf-8") as f:
+            f.write("from scriptvedit import *\n" + body)
+        p = Project()
+        p.configure(width=320, height=180, fps=30, background_color="black")
+        p.layer(temp_path, priority=0)
+        p.render("_tmp_cue.mp4", dry_run=True)
+        return p
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+        activate(None)
+
+
+def _cue_expect(fn, exc, words):
+    """fn() が exc を投げ、メッセージに words が全部入っていれば (True, 1行目)"""
+    try:
+        fn()
+    except exc as e:
+        msg = str(e)
+        missing = [w for w in words if w not in msg]
+        if missing:
+            return False, f"メッセージに {missing} がありません: {msg}"
+        return True, msg.splitlines()[0]
+    return False, f"{exc.__name__} が発生しませんでした"
+
+
+class _CueFakeTts:
+    """narrate の tts / tts_duration / tts_marks を差し替える（VOICEVOX 不要）。
+
+    wav は同梱の BGM、語の時刻は「あいう、えお。」の控え（仮名1字 10 フレーム・間 20 フレーム）。
+    """
+
+    def __enter__(self):
+        from scriptvedit import tts as svtts
+        self._mod = svtts
+        self._orig = (svtts.tts, svtts.tts_duration, svtts.tts_marks)
+        f = 1 / 93.75
+
+        def mora(k):
+            return {"text": k, "consonant": None, "consonant_length": None,
+                    "vowel": "a", "vowel_length": 10 * f, "pitch": 5.0}
+
+        query = {"accent_phrases": [
+                     {"moras": [mora("ア"), mora("イ"), mora("ウ")], "accent": 1,
+                      "pause_mora": {"text": "、", "vowel": "pau", "vowel_length": 20 * f,
+                                     "consonant_length": None, "pitch": 0.0}},
+                     {"moras": [mora("エ"), mora("オ")], "accent": 1, "pause_mora": None}],
+                 "speedScale": 1.0, "prePhonemeLength": 0.1, "postPhonemeLength": 0.1}
+        svtts.tts = lambda text, **kw: asset("audio/bgm_loop.mp3")
+        svtts.tts_duration = lambda path: 2.5
+        svtts.tts_marks = lambda text, **kw: svtts.TtsMarks(text, query)
+        return self
+
+    def __exit__(self, *exc):
+        self._mod.tts, self._mod.tts_duration, self._mod.tts_marks = self._orig
+        return False
+
+
+def check_cue_difference_needs_same_owner_and_edge():
+    """Cue − Cue は同じ持ち主・同じ端だけ秒。違えば ValueError（X.duration を案内）"""
+    try:
+        Project()
+        a = Object(asset(_CUE_IMG)).time(2)
+        b = Object(asset(_CUE_DOTS)).time(1)
+        if a.at(1.5) - a.start != 1.5:
+            return False, "同じ持ち主・同じ端の Cue − Cue が 1.5 秒になりません"
+        ok, msg = _cue_expect(lambda: a.end - a.start, ValueError, ("端", "duration"))
+        if not ok:
+            return ok, msg
+        return _cue_expect(lambda: b.start - a.start, ValueError, ("持ち主", "duration"))
+    finally:
+        activate(None)
+
+
+def check_cue_float_and_compare_are_typeerror():
+    """float(cue)・大小や等しさの比較は TypeError（秒はタイムラインを解いた後に決まる）"""
+    try:
+        Project()
+        a = Object(asset(_CUE_IMG)).time(2)
+        for fn in (lambda: float(a.start), lambda: a.start < 1, lambda: a.end == 2.0):
+            ok, msg = _cue_expect(fn, TypeError, ("Cue",))
+            if not ok:
+                return ok, msg
+        return True, "float(cue)・比較は TypeError"
+    finally:
+        activate(None)
+
+
+def check_cue_receivers_check_types():
+    """@・until・marker・anchor(at=) は数値・アンカー名・Cue だけ（型違いは TypeError）"""
+    try:
+        p = Project()
+        o = Object(asset(_CUE_IMG))
+        for fn in (lambda: o @ [1], lambda: o.until(None), lambda: p.marker(True, "x"),
+                   lambda: anchor("t", at=object())):
+            ok, msg = _cue_expect(fn, TypeError, ("秒（数値）・アンカー名（文字列）・Cue",))
+            if not ok:
+                return ok, msg
+        return _cue_expect(lambda: o @ -1, ValueError, ("@",))
+    finally:
+        activate(None)
+
+
+def check_cue_undefined_name_is_runtimeerror():
+    """cue('名前') の未定義は、解くときに候補つきの RuntimeError"""
+    body = (f"Object(asset({_CUE_IMG!r})).time(1, name='intro')\n"
+            f"Object(asset({_CUE_DOTS!r})).show(1) @ (cue('intro.edn') + 0.5)\n")
+    return _cue_expect(lambda: _cue_render(body), RuntimeError,
+                       ("intro.edn", "もしかして: intro.end"))
+
+
+def check_cue_marker_undefined_is_runtimeerror():
+    """p.marker の未定義のアンカー名は RuntimeError（base M1 で ValueError から変えた）"""
+    temp_path = _tmp_file("_tmp_cue_marker.py")
+    try:
+        with open(temp_path, "w", encoding="utf-8") as f:
+            f.write("from scriptvedit import *\n"
+                    f"Object(asset({_CUE_IMG!r})).time(1, name='q2')\n")
+        p = Project()
+        p.configure(width=320, height=180, fps=30)
+        p.layer(temp_path)
+        p.marker("q2.strat", "問題2")
+        return _cue_expect(lambda: p.render("_tmp_cue.mp4", dry_run=True), RuntimeError,
+                           ("q2.strat", "もしかして: q2.start"))
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+        activate(None)
+
+
+def check_cue_before_zero_is_runtimeerror():
+    """Cue が 0 秒より前に解けたら RuntimeError"""
+    body = (f"a = Object(asset({_CUE_IMG!r})).time(1)\n"
+            f"Object(asset({_CUE_DOTS!r})).show(1) @ (a.start - 0.5)\n")
+    return _cue_expect(lambda: _cue_render(body), RuntimeError, ("0 秒より前",))
+
+
+def check_cue_cycle_is_runtimeerror():
+    """@ Cue の持ち主をたどって循環していたら RuntimeError"""
+    body = (f"a = Object(asset({_CUE_IMG!r})).show(1)\n"
+            f"b = Object(asset({_CUE_DOTS!r})).show(1)\n"
+            "a @ b.end\n"
+            "b @ a.end\n")
+    return _cue_expect(lambda: _cue_render(body), RuntimeError, ("循環",))
+
+
+def check_cue_cycle_through_name_is_runtimeerror():
+    """名前（cue('x')・anchor(名前, at=)）を通る循環も RuntimeError（値が動かない形でも止める）"""
+    body = (f"a = Object(asset({_CUE_IMG!r})).time(1)\n"
+            "a @ cue('x')\n"
+            "anchor('x', at=a.start)\n")
+    return _cue_expect(lambda: _cue_render(body), RuntimeError, ("循環", "anchor('x')"))
+
+
+def check_cue_word_needs_explicit_voicevox():
+    """say.at('語') は narrate(backend='voicevox') を明示した語りだけ（無ければ ValueError）"""
+    with _CueFakeTts():
+        try:
+            Project()
+            say = narrate("あいう、えお。", speaker=3, subtitle=False)
+            ok, msg = _cue_expect(lambda: say.at("え"), ValueError, ("backend", "voicevox"))
+            if not ok:
+                return ok, msg
+            say2 = narrate("あいう、えお。", backend="voicevox", speaker=3, subtitle=False)
+            if abs((say2.at("え") - say2.start) - 59 / 93.75) > 1e-12:
+                return False, "明示した語りの語の秒が控えと違います"
+            return True, msg
+        finally:
+            activate(None)
+
+
+def check_cue_word_rejects_time_shift_ops():
+    """語の Cue は、時間を変える op（atempo・スライス・loop）の付いた音声では解くときに ValueError"""
+    body = ("say = narrate('あいう、えお。', backend='voicevox', speaker=3, subtitle=False)\n"
+            "say.audio <= atempo(1.25)\n"
+            f"Object(asset({_CUE_IMG!r})).show(0.5) @ say.at('え')\n")
+    with _CueFakeTts():
+        return _cue_expect(lambda: _cue_render(body), ValueError, ("時間を変える op", "atempo"))
+
+
+ALL_TESTS += [
+    ("Cue − Cue は同じ持ち主・同じ端だけ", check_cue_difference_needs_same_owner_and_edge),
+    ("Cue の float・比較は TypeError", check_cue_float_and_compare_are_typeerror),
+    ("時刻の口の型違いは TypeError", check_cue_receivers_check_types),
+    ("cue の未定義の名前は RuntimeError", check_cue_undefined_name_is_runtimeerror),
+    ("marker の未定義の名前は RuntimeError", check_cue_marker_undefined_is_runtimeerror),
+    ("Cue の 0 秒より前は RuntimeError", check_cue_before_zero_is_runtimeerror),
+    ("@ Cue の循環は RuntimeError", check_cue_cycle_is_runtimeerror),
+    ("名前を通る循環は RuntimeError", check_cue_cycle_through_name_is_runtimeerror),
+    ("say.at の語は voicevox の明示が要る", check_cue_word_needs_explicit_voicevox),
+    ("語の Cue と時間を変える op", check_cue_word_rejects_time_shift_ops),
+]
+
+
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):
     """各エラーケースを pytest 経由で検証する（失敗時はメッセージを表示）

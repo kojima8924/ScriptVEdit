@@ -11,61 +11,97 @@ import json
 import hashlib
 
 from scriptvedit.ffmpeg import _atomic_write_text
-from scriptvedit.state import _ARTIFACT_DIR, _ENGINE_VER, _suggest_hint
-from scriptvedit.validate import _require_number
+from scriptvedit.state import _ARTIFACT_DIR, _ENGINE_VER
+from scriptvedit.timeline import Cue, _abs_seconds, _require_when
 
 
 def marker(project, time, label):
     """タイムライン上のマーカーを記録（mp4チャプター/YouTube目次用）
 
-    time は秒（数値）か、アンカー名の文字列（例 "q2.start" / "scene:導入"）。
-    アンカー名はレンダ時（タイムライン解決の後）に時刻へ解決する。
-    存在しない名前は、そのレンダで近い候補つきの ValueError になる。"""
-    if isinstance(time, str):
-        if not time.strip():
-            raise ValueError(
-                "marker: time にアンカー名を渡すときは空でない文字列にしてください")
-        project._markers.append((time, str(label)))
-        return project
-    _require_number("marker", "time", time, 0)
-    project._markers.append((float(time), str(label)))
+    time は秒（数値）・アンカー名の文字列（例 "q2.start" / "scene:導入"）・Cue
+    （例 cue("答え") - 1.0）。アンカー名と Cue はレンダ時（タイムライン解決の後）に
+    時刻へ解決する。存在しない名前は、そのレンダで近い候補つきの RuntimeError になる。
+
+    レイヤーの実行中に打った marker（Object の Cue も使える）は、そのレイヤーの実行ごとに
+    打ち直す（_forget_layer_markers。Plan / Render の2回の実行で重ならず、前の回の
+    Object を持ち主にした Cue が残らない）。"""
+    _require_when("marker", "time", time)
+    if isinstance(time, (int, float)):
+        time = float(time)
+    entry = (time, str(label))
+    project._markers.append(entry)
+    layer = getattr(project, "_current_layer_file", None)
+    if layer is not None:
+        project._layer_markers.setdefault(layer, []).append(entry)
     return project
 
 
+def _forget_layer_markers(project, filename):
+    """レイヤーの実行の頭で、そのレイヤーが前の実行で打った marker を外す（打ち直すため）。
+
+    project._markers の並び（main.py の分・ほかのレイヤーの分）は変えない。
+    キャッシュ再生したレイヤーは実行し直さないので、Plan pass で打った分が残る
+    （Object の Cue は _settle_layer_marker_cues が秒にしてある）。
+    """
+    old = project._layer_markers.pop(filename, None)
+    if old:
+        drop = {id(entry) for entry in old}
+        project._markers[:] = [m for m in project._markers if id(m) not in drop]
+
+
+def _settle_layer_marker_cues(project):
+    """レイヤーで打った marker の Object の Cue を秒（float）にする。
+
+    呼ぶのは2か所で、どちらもタイムラインを解いた直後:
+    - Plan pass の終わり: キャッシュ再生したレイヤーは Render pass で実行し直さないので、
+      Plan pass の Object（Cue の持ち主）がタイムラインに残らず、Render pass では解けない。
+      Plan と Render のタイムラインは同じ（構造の検査が見張る）なので、Plan の秒で控える。
+    - Render pass の _check_marker_anchors の後: 部分レンダは、この後で窓の外の web Object を
+      objects から外す（project.py の _prune_window_invisible_web_objects）。外した後では
+      持ち主が見つからず、チャプターを作る所・後の export_chapters で解けない。
+    実行し直したレイヤーは、次の実行の頭で _forget_layer_markers が外して打ち直す
+    （その回の Object の Cue になる）ので、秒で控えても次のレンダの動きは変わらない。
+    名前・アンカー名の Cue はキャッシュ再生でもアンカーが戻るのでそのまま持つ。
+    """
+    for entries in project._layer_markers.values():
+        for i, entry in enumerate(entries):
+            t, label = entry
+            if not isinstance(t, Cue) or isinstance(t._owner, str):
+                continue
+            settled = (_resolve_marker_time(project, t, label), label)
+            entries[i] = settled
+            for j, m in enumerate(project._markers):
+                if m is entry:
+                    project._markers[j] = settled
+                    break
+
+
 def _resolve_marker_time(project, t, label):
-    """マーカーの time を秒へ解決する（数値はそのまま、文字列はアンカー名）"""
-    if not isinstance(t, str):
+    """マーカーの time を秒（float）へ解決する（数値はそのまま、アンカー名・Cue は
+    timeline._abs_seconds。未定義の名前は候補つきの RuntimeError）"""
+    if isinstance(t, float):
         return t
-    anchors = getattr(project, "_anchors", None) or {}
-    if t in anchors:
-        return float(anchors[t])
-    defined = ", ".join(f"'{n}'" for n in sorted(anchors)) or "(なし)"
-    raise ValueError(
-        f"marker('{t}', '{label}'): アンカー '{t}' が定義されていません。"
-        f"{_suggest_hint(t, anchors)}\n"
-        f"定義済みアンカー: {defined}\n"
-        f"anchor('名前') か time(秒, name='名前') で定義した名前"
-        f"（time(name=) は '名前.start' / '名前.end'）を指定してください。")
+    return float(_abs_seconds(project, t, what=f"marker({t!r}, {label!r})"))
 
 
 def _check_marker_anchors(project):
-    """アンカー名で指定したマーカーがすべて解決できることを検証する。
+    """アンカー名・Cue で指定したマーカーがすべて解決できることを検証する。
 
     レンダパスのタイムライン解決（_resolve_anchors）の直後に呼ぶ。
-    チャプターの書き出しより前に、候補つきの ValueError で止めるため。
+    チャプターの書き出しより前に、候補つきの RuntimeError で止めるため。
     """
     for t, label in project._markers:
         _resolve_marker_time(project, t, label)
 
 
 def _ensure_marker_anchors_resolved(project):
-    """レンダ前に export_* が呼ばれたとき、アンカー名のマーカーを解決できるようにする。
+    """レンダ前に export_* が呼ばれたとき、アンカー名・Cue のマーカーを解決できるようにする。
 
     アンカーはレンダ時にしか解決されないため、まだ一度もレンダしていない
     （objects 未解決で layer 登録だけがある）ときは audit() と同じく
     dry_run でタイムラインを解決してから読む。
     """
-    if not any(isinstance(t, str) for t, _ in project._markers):
+    if all(isinstance(t, float) for t, _ in project._markers):
         return
     if not project.objects and getattr(project, "_layer_specs", None):
         project.render("__chapters__.mp4", dry_run=True)

@@ -207,7 +207,8 @@ class TestTimeValidation:
         """until の負 offset（アンカー手前まで）は正当なので拒否しない"""
         o = sv.Object(IMG)
         o.until("a", -0.5)
-        assert o._until_offset == -0.5
+        # until の目標は Cue(アンカー名, offset) で持つ（timeline._until_target）
+        assert o._until._owner == "a" and o._until._offset == -0.5
 
 
 # --- 4. time(name=...) の同名アンカー重複管理 ------------------------------

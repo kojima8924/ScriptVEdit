@@ -32,6 +32,8 @@
   web-content-uninspected (info) … Canvas/DOM内部は静的lint対象外。storyboard確認を促す
   morph-sdf-crossfade (warning)  … morph_to（sdf）の2枚が重ならない／輪郭が取れない
                                    （形が動かず、実質クロスフェードになる）
+  cue-approx (info)              … say.at("語") の語の時刻が近似（漢字・英数字の途中など。
+                                   tts_marks の精度 approx）
 
 severity の使い分け: warning=過去に人間レビューで実際に差し戻された類、
 info=判断が分かれる・意図的な場合もある注意喚起。
@@ -49,6 +51,8 @@ import unicodedata
 
 from scriptvedit.audio import _duck_targets
 from scriptvedit.cache import _respects_fast_hint
+from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS
+from scriptvedit.timeline import _abs_seconds
 from scriptvedit.validate import _parse_color_rgb
 
 
@@ -62,10 +66,9 @@ _OVERLAP_MIN_SEC = 1.0
 # audio-overlap-no-duck のメッセージに列挙する組の上限（件数は全体を数える）
 _OVERLAP_SHOW_MAX = 3
 
-# sfx() の発音区間の時刻をずらす op。これが付いた sfx は各発音区間ではなく
-# 再生区間1つで重なりを判定する（区間の計算を op ごとに再実装しないため）
-_TIME_SHIFT_EFFECTS = frozenset({"trim", "speed", "reverse", "freeze_frame", "repeat"})
-_TIME_SHIFT_AUDIO_EFFECTS = frozenset({"atrim", "atempo", "arepeat", "loop"})
+# sfx() の発音区間の時刻をずらす op（state.py の _TIME_SHIFT_EFFECTS /
+# _TIME_SHIFT_AUDIO_EFFECTS）が付いた sfx は、各発音区間ではなく再生区間1つで
+# 重なりを判定する（区間の計算を op ごとに再実装しないため）
 
 # 位置アニメーションのサンプル点（u=0,0.2,…,1 の6点）。
 # 全点が範囲外のときだけ offscreen-placement を報告する
@@ -938,6 +941,36 @@ def _audit_morph(objects, findings):
                 f"{os.path.basename(str(target))}）: {reason}"))
 
 
+def _audit_cues(project, findings):
+    """say.at("語") の語のうち、時刻の精度が近似（approx）のものを知らせる。
+
+    語の Cue は narrate の語り（Narration._word_cue）が Project._word_cues に控える。
+    同じ語りの同じ語（nth も同じ）は1件にまとめる。秒はタイムラインを解いた値
+    （解けなければ出さない）。キャッシュ再生したレイヤー（Render pass で実行しない）の語は
+    控えに無いので出ない（base M2 でレイヤーキャッシュのメタに語の Cue を控える）。
+    """
+    seen = set()
+    for c in getattr(project, "_word_cues", None) or ():
+        word, nth, precision, text = c._word
+        key = (id(c._owner), word, nth)
+        if precision != "approx" or key in seen:
+            continue
+        seen.add(key)
+        try:
+            t = _abs_seconds(project, c)
+            when = f"（{t:.2f} 秒）"
+        except Exception:
+            when = ""
+        which = f"（{nth + 1} 個目）" if nth else ""
+        short = text[:20] + ("…" if len(text) > 20 else "")
+        findings.append(_finding(
+            "info", "cue-approx",
+            f"narrate('{short}') の語 '{word}'{which}{when}: 語の時刻は近似です"
+            f"（漢字・英数字はカナとの対応が取れないので、前後の対応点の間のモーラへ"
+            f"文字数で按分しています。誤差は最大でその区間の長さ）。句読点の直後の語に"
+            f"着けるか、readings={{'語': 'よみ'}} で読みを仮名にすると確実になります"))
+
+
 def audit_project(project, *, transparent=False):
     """Project を検査して findings のリストを返す（本体実装）。
 
@@ -962,6 +995,7 @@ def audit_project(project, *, transparent=False):
     _audit_audio(project, objects, findings)
     _audit_web(objects, findings)
     _audit_morph(objects, findings)
+    _audit_cues(project, findings)
     return findings
 
 

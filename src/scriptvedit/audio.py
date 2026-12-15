@@ -24,6 +24,7 @@ from scriptvedit.state import (
     _ARTIFACT_DIR, _AUDIO_VIZ_KINDS, _ENGINE_VER, _detect_media_type,
     _suggest_hint)
 from scriptvedit.text import _text_synthetic_source, text
+from scriptvedit.timeline import Cue
 from scriptvedit.validate import _require_number, _validate_ffmpeg_color
 
 
@@ -264,6 +265,7 @@ def audio_sequence(*objs, crossfade=1.0):
     sources = []
     input_volumes = []
     linked_subtitles = []
+    linked_audio = []  # 入力ごとの音声 Object（パス文字列の入力は None）
     consumed = []  # 全検証を通過してからまとめて消費する（途中失敗で Project を壊さない）
     for o in objs:
         narration = o if isinstance(o, Narration) else None
@@ -313,6 +315,7 @@ def audio_sequence(*objs, crossfade=1.0):
             input_volumes.append(input_volume)
             linked_subtitles.append(
                 narration.subtitle if narration is not None else None)
+            linked_audio.append(o)
             if proj is not None and o in proj.objects:
                 consumed.append(o)
         elif isinstance(o, str):
@@ -320,6 +323,7 @@ def audio_sequence(*objs, crossfade=1.0):
             sources.append(o)
             input_volumes.append(1.0)
             linked_subtitles.append(None)
+            linked_audio.append(None)
         else:
             raise TypeError(
                 "audio_sequence: Narration、音声Object、またはパス文字列のみ: "
@@ -382,7 +386,7 @@ def audio_sequence(*objs, crossfade=1.0):
     # Narration字幕は入力audioがタイムラインから消費されても順次時刻を
     # 失わないよう、連結後Objectからの相対offsetへ固定する。
     offset = 0.0
-    for subtitle, length in zip(linked_subtitles, lengths):
+    for subtitle, audio_in, length in zip(linked_subtitles, linked_audio, lengths):
         if subtitle is not None:
             # 絶対時刻へ固定せず、sequenceの実開始（順次/@/アンカー解決後）
             # からの相対配置としてProject resolverへ渡す。
@@ -394,6 +398,13 @@ def audio_sequence(*objs, crossfade=1.0):
             subtitle._fixed_start = None
             subtitle._start_after = None
             subtitle._advance = False
+        if audio_in is not None and any(c is audio_in for c in consumed):
+            # 消費した音声には、連結の中の位置を Cue 専用の控え（_sequence_slot）に置く。
+            # タイムラインには載らない（尺の計算・フィルタには出ない）が、その音声を持ち主に
+            # する Cue（say.start・say.at("語")）を timeline._abs_seconds が連結の開始 +
+            # offset で解く。配置の控え（字幕の _timeline_owner）とは分ける: 消費した音声を
+            # time()・@ でタイムラインへ戻したとき、戻した位置に置く（_ensure_registered が外す）
+            audio_in._sequence_slot = (obj, offset)
         offset += length - crossfade
     return obj
 
@@ -495,12 +506,70 @@ class Narration:
     audio:    音声Object（voice()相当。durationはTTS実長）
     subtitle: 字幕Object（subtitle=False指定時はNone）
     duration: 音声の実長（秒）のショートカットプロパティ
+    start / end / at(秒) / at("語"): 語りの時刻（Cue。持ち主はどれも audio）
     """
-    __slots__ = ("audio", "subtitle")
+    __slots__ = ("audio", "subtitle", "_tts", "_marks")
 
     def __init__(self, audio, subtitle):
         self.audio = audio
         self.subtitle = subtitle
+        # narrate() が置く合成の控え {"text": 文, "backend": 明示の backend,
+        # "kwargs": speaker・speed・pitch と **tts_kwargs}。say.at("語") が tts_marks() へ渡す
+        self._tts = None
+        self._marks = None   # tts_marks() の結果（同じ語りで何度引いても1回だけ計算する）
+
+    @property
+    def start(self):
+        """語りの頭の時刻（Cue。持ち主は audio）"""
+        return self.audio.start
+
+    @property
+    def end(self):
+        """語りの終わりの時刻（Cue。持ち主は audio。頭 + 音声の尺）"""
+        return self.audio.end
+
+    def at(self, when, nth=0):
+        """語りの頭から when 秒（数値）、または語 when（文字列）が読まれ始める時刻（Cue）。
+
+        語は narrate() の文の中の語（readings で読み替える前の文で引く）。nth は同じ語の
+        何個目か（0 が最初）。say.at("語") は say.audio.at(tts_marks(同じ引数).time_of("語"))
+        の糖衣で、narrate(..., backend="voicevox") と明示したときだけ使える（明示が無いと
+        自動選択がエンジンの有無で変わり、同じ台本でも語の時刻が変わりうるため ValueError）。
+        語の時刻は wav と同じ鍵の控え（marks.json）から読み、控えが無くエンジンにも
+        届かなければ tts() と同じ ConnectionError。切り出し・速度・ループなど時間を変える op を
+        付けた音声では、タイムラインを解くときに ValueError。精度が近似（漢字の途中など）の語は
+        p.audit() の info cue-approx で知らせる。
+        """
+        if not isinstance(when, str):
+            if nth != 0:
+                raise ValueError(
+                    f"say.at: nth は語（文字列）を引くときだけ指定できます: nth={nth!r}")
+            return self.audio.at(when)
+        return self._word_cue(when, nth)
+
+    def _word_cue(self, word, nth):
+        """say.at("語") の本体（語の Cue を作り、Project の一覧に控える）"""
+        info = self._tts
+        backend = None if info is None else info.get("backend")
+        if backend is None or str(backend).lower() != "voicevox":
+            raise ValueError(
+                f"say.at({word!r}): 語の時刻を引けるのは narrate(..., backend=\"voicevox\") と"
+                f"明示した語りだけです（backend={backend!r}）。backend を省くと自動選択が"
+                f"エンジンの有無で変わり、同じ台本でも語の時刻が変わりうるためです。"
+                f"backend=\"voicevox\" を明示するか、say.at(秒) で秒を書いてください")
+        marks = self._marks
+        if marks is None:
+            # 属性参照ではなくモジュール直接 import（名前空間注入の影響を受けない）
+            _tts_mod = _import_module("scriptvedit.tts")
+            marks = _tts_mod.tts_marks(info["text"], backend=backend, **info["kwargs"])
+            self._marks = marks
+        t = marks.time_of(word, nth)
+        c = Cue(self.audio, "start", t)
+        c._word = (word, nth, marks.precision_of(word, nth), str(info["text"]))
+        proj = current_project()
+        if proj is not None and getattr(proj, "_word_cues", None) is not None:
+            proj._word_cues.append(c)
+        return c
 
     def __iter__(self):
         yield self.audio
@@ -695,6 +764,8 @@ def narrate(text_content, *, backend=None, speaker=None, speed=1.0, pitch=0.0,
     （backend: "voicevox"/"edge"/"sapi"。None で自動選択）。
 
     戻り値: Narration(audio, subtitle) （タプルとして (a, t) = narrate(...) も可）。
+    n.start / n.end / n.at(秒) / n.at("語", nth=0) は語りの時刻（Cue。@・until・
+    anchor(名前, at=) などに渡す）。語は backend="voicevox" を明示したときだけ引ける。
     scriptvedit.tts が使えない/バックエンド未使用可時のエラーはvoice()同様に透過する。
 
     使用例:
@@ -767,7 +838,12 @@ def narrate(text_content, *, backend=None, speaker=None, speed=1.0, pitch=0.0,
         _require_number("narrate", "volume", volume, 0, None)
         audio_obj.audio_effects.append(avolume(volume))
 
-    return Narration(audio_obj, text_obj)
+    narration = Narration(audio_obj, text_obj)
+    # 語の時刻（say.at("語")）を tts_marks() で引くための控え（合成と同じ引数）
+    narration._tts = {"text": text_content, "backend": backend,
+                      "kwargs": dict(speaker=speaker, speed=speed, pitch=pitch,
+                                     **tts_kwargs)}
+    return narration
 
 
 def audio_viz(source, *, kind="waves", color="white", size=None, duration=None):

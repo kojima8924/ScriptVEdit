@@ -10,6 +10,7 @@
   `a >> b`（直後に連結）/ `clip * 3`（リピート）/ `-clip`（逆再生）といった糖衣を持つ（→「リファレンス」の「演算子によるDSL」「タイムライン演算子」節）
 - **素材キャッシュ** — 中間結果を**内容ハッシュ**の鍵で自動保存・復元し、変えていない部分は再レンダしない（→「チェックポイントキャッシュ」節）
 - **アンカーによる同期** — 「あの表示が終わってから」をレイヤーをまたいだ名前で参照でき、尺の変更が後続へ自動で波及する（→「anchor / pause / until」節）
+- **語への着地（Cue）** — 印・図・音を「語りのこの語の 0.7 秒前」に置ける。語りの文を直すと、語に着いた物が付いて動く（→「語への着地（Cue）」節）
 - **時間分割並列レンダ** — 総尺をフレーム境界で N 分割し、別プロセスで並列レンダして無劣化 concat。
   実測（2分56秒・87オブジェクトの実プロジェクトを20コアPCで計測）で**逐次 1012 秒 → 並列8 で 106 秒**（→「時間分割並列レンダ」節）
 - **AI が読める機能マニフェスト** — `python -m scriptvedit describe` で全機能のシグネチャ・引数レンジを JSON / Markdown 出力（→「ケイパビリティ・マニフェスト」節）
@@ -195,6 +196,7 @@ img.time()                            # TypeError（画像は「素材の長さ�
 | `-効果` | キャッシュ対象から除外（Object に付けると下の `-obj`＝逆再生） | 〃 |
 | `obj[2:5]` | 素材の 2〜5 秒を切り出し（**素材時間**） | タイムライン演算子 |
 | `obj @ 12` | タイムライン 12 秒の位置に配置（**タイムライン時間**・非進行） | 〃 |
+| `obj @ (say.at("語") - 0.7)` | 語りの語の 0.7 秒前に置く（Cue＝後で解ける時刻。文を直すと付いて動く） | 語への着地（Cue） |
 | `a >> b` | b を a の終了直後に開始（同じレイヤーの中だけ） | 〃 |
 | `obj * 3` | 3回連続再生 | 〃 |
 | `-obj` | 逆再生 | 〃 |
@@ -306,7 +308,8 @@ obj.time(6) <= move(x=0.5, y=0.5, anchor="center") \
   probe可能な素材のみ）。step（`obj[::2]`）は「2倍速」と曖昧なため不可（`speed(2)` を使う）
 - `obj @ 12` ... タイムライン12秒に絶対配置。順次配置のカーソルは進めない
   （`show()` と同じ非進行＝周囲のレイアウトを乱さない）。
-  `obj @ "intro.end"` でアンカー名も指定できる
+  `obj @ "intro.end"` でアンカー名も、`obj @ (other.end + 0.5)` / `obj @ say.at("語")` で
+  Cue（後で解ける時刻。→「語への着地（Cue）」節）も指定できる
 - `a >> b` ... b を a の終了直後に開始。`a >> pause.time(0.5) >> b` で間も置ける。
   先行アイテムの尺は `time()`・スライス・`until()` のいずれかで確定している必要がある。
   a は変数で参照するので**同じレイヤーの中だけ**で使える（別レイヤーの後ろへ置くなら
@@ -804,11 +807,14 @@ oni.time(3) <= move(x=0.5, y=0.5, anchor="center")
 ```
 
 - `anchor(name)` ... 現在のタイムライン位置に名前付きマーカーを登録
+- `anchor(name, at=時刻)` ... その時刻（秒・アンカー名・Cue）に名前付きマーカーを登録（語の時刻を別のレイヤーへ渡す）
 - `pause.time(N)` ... N秒間の非描画待機
 - `pause.until(name)` ... アンカー時刻まで非描画待機
 - `pause.until(name, offset=N)` ... アンカー時刻+offset秒まで待機
 - `obj.until(name)` ... durationをアンカー時刻まで伸長
 - `obj.until(name, offset=N)` ... durationをアンカー時刻+offset秒まで伸長
+- until・show_until・pause.until の時刻はアンカー名のほか、秒（数値）と Cue（`say.end + 0.8` 等）も受ける
+- `pause.until` の目標がカーソルより前なら間を空けない（0 尺。目標が 0 秒より前でも止めない）
 
 ```python
 # offset例: アンカーから0.5秒後まで待機
@@ -851,6 +857,56 @@ overlay_c.show(3, priority=10) <= move(x=0.5, y=0.5)       # priority指定可
 - `obj.show(duration, priority=N)` ... priority指定付き
 - `obj.show_until(name)` ... current_timeを進めずにアンカーまで表示
 - `obj.show_until(name, offset=N)` ... offset秒ずらし
+
+### 語への着地（Cue）
+
+「この Object の終わりの 0.5 秒後」「語りのこの語の 0.7 秒前」のような、**後で解ける時刻**を Cue と呼ぶ。
+`@`・`until`・`show_until`・`pause.until`・`p.marker`・`anchor(名前, at=)` は、秒（数値）・アンカー名と
+同じく Cue を受け、タイムラインを解くときに秒になる。語りの文を直すと、語に着いた物が付いて動く。
+
+```python
+pause.time(1.0)                                # 語りは 1 秒から（下の t0 = 語りの 1 秒前 が 0 秒より前にならない）
+say = narrate("売上は三年で十二倍になった。", backend="voicevox", speaker=3)
+mark = Object(asset("images/arrow.png"))
+mark.show(1.5) @ (say.at("十二倍") - 0.7)     # 「十二倍」が読まれる 0.7 秒前に出す
+note = text("前年比", x=0.5, y=0.2)
+note.show_until(say.end + 0.8) @ say.start     # 語りの頭から、終わりの 0.8 秒後まで
+
+# 図の中の秒は float だけ。図を置く時刻 t0 を Cue で決め、Cue − Cue で秒にして渡す
+t0 = say.start - 1.0                           # 語りの 1 秒前（0 秒より前に解けると RuntimeError）
+a = annotate(asset("images/report.png"))
+a.box((120, 200, 900, 640), at=say.at("十二倍") - t0)   # Cue − Cue = 秒
+a.build().show(6) @ t0
+
+anchor("十二倍", at=say.at("十二倍"))   # 別のレイヤーへは名前で渡す
+# 別のレイヤーで: bgm2 @ (cue("十二倍") - 0.8)
+```
+
+- 作り方: `obj.start` / `obj.end` / `obj.at(秒)`、`say.start` / `say.end` / `say.at(秒)` / `say.at("語", nth=0)`
+  （narrate の語り。持ち主は `say.audio`）、`scene.start` / `scene.end` / `scene.at(秒)`（場面の名前で持つ）、
+  `cue("アンカー名")`
+- `Cue ± 秒` は Cue。同じ持ち主・同じ端の `Cue − Cue` は秒（float。`say.start` と `say.at(…)` は同じ端）。
+  端や持ち主が違う引き算は `ValueError`（尺は `X.duration`）。`float(cue)`・比較は `TypeError`
+- 図の中の秒（annotate・timeline・chart などの `at=`、`sfx(at=)`）は float だけを受ける（Cue は渡せない）
+- `say.at("語")` は `say.audio.at(tts_marks(同じ引数).time_of("語"))` の糖衣。`narrate(..., backend="voicevox")` と
+  **明示した語りだけ**で使える（明示が無いと自動選択がエンジンの有無で変わるため `ValueError`）。語の秒は wav と
+  同じ鍵の控え（marks.json）から読むので、エンジンが止まっていても控えがあれば dry_run も通る。控えが無く
+  エンジンにも届かなければ `tts()` と同じ `ConnectionError`。切り出し・速度・ループなど時間を変える op を付けた
+  音声では、タイムラインを解くときに `ValueError`。精度が近似（漢字の途中など）の語は `p.audit()` の
+  info `cue-approx` で知らせる（`p.layer(..., cache="use")` / `"auto"` でキャッシュから再生したレイヤーの
+  語は、いまは対象外）
+- `audio_sequence` に入れた語りも、語の時刻は「連結の開始 + その語りの位置 + 語の秒」に解ける
+  （連結に入れた音声を `time()`・`@` でタイムラインへ戻したら、戻した位置で解ける）
+- 未定義の名前（近い名前の候補つき）・0 秒より前・循環（`>>`・`@`・`anchor(名前, at=)`・`time(name=)` の
+  名前を通るものも）は、タイムラインを解くときに `RuntimeError`。`pause.until` だけは、目標がカーソルより前
+  （0 秒より前を含む）なら間を空けない
+- 同じ時刻は、数値・名前・Cue のどれで書いても同じ秒に解ける。名前とずらしを書かない Cue
+  （`@ "a.end"`・`@ cue("a.end")`・`@ a.end`）、数値とずらしを足した Cue（`@ 3`・`@ (a.end + 1)`）は、
+  それぞれ同じコマンドになる。until 系もどの書き方でも同じコマンド（名前と offset の形で、アンカーの値も
+  offset も整数のとき（`until("a.end", 1)` など）だけ、整数の秒になる）
+- Cue の repr は、Object の Cue が `#0.start+1.250000`（`time(name=)` の名前があれば `intro.end-0.500000`）、
+  アンカー名の Cue が `q2.end+1.000000`（名前±秒。端は名前に含まれる）で、アドレスを出さない
+  （Plan / Render の構造の比較を通る。`#n` はレイヤーの1回の実行の中で Cue の持ち主になった順）
 
 ### compute（タイムライン外素材生成）
 
@@ -1776,7 +1832,7 @@ p.export_chapters("chapters.txt")
 title_text = p.param("title", "デフォルト")   # --param title=... / SCRIPTVEDIT_PARAM_title
 ```
 
-- `grid(cols, rows, *, gap=0)` は画像素材のみ。`marker` は `render()` 時にチャプターとして埋め込まれる。`marker` の time にはアンカー名（`"q2.start"` / `"scene:導入"` 等）も渡せ、レンダ時（タイムライン解決の後）に解決される。存在しない名前は候補つきの ValueError
+- `grid(cols, rows, *, gap=0)` は画像素材のみ。`marker` は `render()` 時にチャプターとして埋め込まれる。`marker` の time にはアンカー名（`"q2.start"` / `"scene:導入"` 等）や Cue（`cue("答え") - 1.0` 等）も渡せ、レンダ時（タイムライン解決の後）に解決される。存在しない名前は候補つきの RuntimeError（アンカーの解決と同じ）
 - `param` は `default` の型（int/float/bool）に合わせて文字列値を変換する（バッチ生成用）。`from_project` の親子で読んだ名前はまとめて使用済みとし、未使用のCLI上書きは一番外側の `render()` で検査する
 
 ### パスアニメーション・Expr拡張
@@ -1925,6 +1981,7 @@ p.audit(strict=True)              # warningが1件でもあればRuntimeError（
 | `quality-hint-ignored` | info | `~` 品質ヒントを付けたが、その op に軽い代替処理が無い（通常と同じ処理になる） |
 | `web-content-uninspected` | info | Web/Canvas の内部は静的検査の対象外（`storyboard()` での目視を促す） |
 | `morph-sdf-crossfade` | warning | `morph_to`（sdf）の2枚の不透明部が重ならない、または輪郭が取れない（形が動かず、実質クロスフェードになる） |
+| `cue-approx` | info | `say.at("語")` の語の時刻が近似（漢字・英数字の途中など。`readings={"語": "よみ"}` で読みを仮名にすると確実）。同じ語りの同じ語は1件にまとめる。キャッシュから再生したレイヤー（`cache="use"` / `"auto"`）の語は、いまは対象外 |
 
 文字の4項目（`text-too-small` / `text-no-decoration` / `text-overflow` / `font-missing-glyph`）は `text()` 系に加えて
 `text_image()` の画像にも効く（`resize` / `scale` の倍率を掛けた画面上の実寸で見る）。自前の PNG・動画・HTML の中の文字は検査されない。
@@ -2067,6 +2124,7 @@ sub.time(5)
 
 - `narrate(..., subtitle_text=None, subtitle_formatter=None, subtitle_max_chars=None, subtitle_max_lines=None, subtitle_safe_area=None)`: 読み上げ文と表示文を分離し、formatter→日本語禁則折り返しの順で整形する。行数超過は切り捨てずエラー。safe areaは数値、`(horizontal, vertical)`、`(left, top, right, bottom)`の画面比率で指定する
 - 字幕窓は音声実長に一致し、音声と字幕は同じ開始時刻に配置される。x/y/size/color/font/box/... は text() と同じ字幕スタイル引数（既定は下部中央+半透明ボックス）。`backend`/`speaker` は `voice()` と同じ
+- 戻り値の `n.start` / `n.end` / `n.at(秒)` / `n.at("語", nth=0)` は語りの時刻（Cue。持ち主は `n.audio`）。語は `backend="voicevox"` を明示したときだけ（→「語への着地（Cue）」節）
 - `karaoke(lines, *, style=None, fontsdir=None)`: `lines` は `(start, end, "歌詞")` または `(start, end, "歌詞", [語ごとの秒数])`。`word_durations` 省略時は行内の語へ `(end-start)` を均等割り。`style` で font/size/primary(発音済み色)/secondary(未発音色)/outline/alignment/margin_v 等を上書き。**フォント描画は libass 依存**（環境のフォント有無で見た目が変わる）
 
 ### ビート同期（beat_sync / scriptvedit.beat）

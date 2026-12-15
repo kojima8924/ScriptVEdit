@@ -29,7 +29,7 @@ import contextlib
 import json
 import os
 
-from scriptvedit import Project, asset, load_plugins
+from scriptvedit import Project, asset, cue, load_plugins
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
@@ -126,6 +126,54 @@ def _mock_tts():
     finally:
         svtts.tts = orig_tts
         svtts.tts_duration = orig_dur
+
+
+def _marks_query(text):
+    """_mock_tts_with_marks の語の時刻の控え（VOICEVOX の audio_query の形）。
+
+    仮名1字＝1モーラ（10 フレーム）、「、」「。」で句を切り、文中の切れ目には間（20 フレーム）、
+    前後の無音は 0.1 秒（9 フレーム）。フレームは 24000 / 256 = 93.75 フレーム/秒。
+    """
+    f = 1 / 93.75
+    phrases, cur = [], []
+
+    def flush():
+        if cur:
+            phrases.append({"moras": list(cur), "accent": 1, "is_interrogative": False,
+                            "pause_mora": {"text": "、", "consonant": None,
+                                           "consonant_length": None, "vowel": "pau",
+                                           "vowel_length": 20 * f, "pitch": 0.0}})
+            cur.clear()
+
+    for ch in text:
+        k = chr(ord(ch) + 0x60) if "ぁ" <= ch <= "ゖ" else ch
+        if "ァ" <= k <= "ヺ":
+            cur.append({"text": k, "consonant": None, "consonant_length": None,
+                        "vowel": "a", "vowel_length": 10 * f, "pitch": 5.0})
+        elif ch in "、。":
+            flush()
+    flush()
+    phrases[-1]["pause_mora"] = None
+    return {"accent_phrases": phrases, "speedScale": 1.0, "pitchScale": 0.0,
+            "prePhonemeLength": 0.1, "postPhonemeLength": 0.1,
+            "pauseLength": None, "pauseLengthScale": 1.0}
+
+
+@contextlib.contextmanager
+def _mock_tts_with_marks():
+    """_mock_tts に加えて tts_marks（語の時刻）も控えで代役する（say.at("語") 用。VOICEVOX 不要）"""
+    from scriptvedit import tts as svtts
+    orig_marks = svtts.tts_marks
+
+    def _fake_marks(text, **kw):
+        return svtts.TtsMarks(text, _marks_query(text))
+
+    svtts.tts_marks = _fake_marks
+    try:
+        with _mock_tts():
+            yield
+    finally:
+        svtts.tts_marks = orig_marks
 
 
 @contextlib.contextmanager
@@ -507,6 +555,12 @@ _SPECS = [
                 doc="動画と字（text 系）: 字は全編、素材の mp4 は 0.5 秒から（start>0 の settb + "
                     "tpad）、2つ目の字は 2.5 秒から。並列レンダのチャンクの控え"
                     "（tests/test_parallel_cmds.py）にも使う"),
+    ProjectSpec("test139", ["test139_cue_place.py", "test139_cue_other.py"],
+                prepare=_mock_tts_with_marks, configure=_cfg(width=640, height=360),
+                setup=lambda p: (p.marker(0, "頭"), p.marker(cue("mid") + 0.5, "中間")),
+                doc="Cue（後で解ける時刻）: obj.at(秒)・obj.end ± 秒で @ と show_until・"
+                    "anchor(名前, at=)・別レイヤーの cue('名前') と pause.until(Cue)・marker(Cue)・"
+                    "語の Cue（say.at('え')。tts と tts_marks は控えで代役）"),
     # --- 以下は実レンダ専用（dry_run では踏めない経路） ---
     ProjectSpec("test92", ["test92_formula_scale.py"], snapshot=False,
                 configure=_cfg(width=640, height=360, fps=15), needs=("web",),

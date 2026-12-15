@@ -152,6 +152,12 @@ _TERMINAL_TIMING_ARGS = {"at": "delay", "dur": "duration"}
 # （ベイク済みソースに対して毎レンダ live で適用する）。
 _TIME_LIVE_EFFECTS = {"speed", "reverse", "freeze_frame", "repeat"}
 
+# 素材の中の秒とタイムラインの秒の対応をずらす op（切り出し・速度・逆再生・静止・繰り返し・
+# ループ）。p.audit() は sfx() の発音区間を、語の Cue（timeline.py の _abs_seconds）は
+# 合成した wav の中の語の秒を、これが付いた音声では使わない（どちらもここが正）
+_TIME_SHIFT_EFFECTS = frozenset({"trim", "speed", "reverse", "freeze_frame", "repeat"})
+_TIME_SHIFT_AUDIO_EFFECTS = frozenset({"atrim", "atempo", "arepeat", "loop"})
+
 # reverse Effect の実効尺上限（全フレームをメモリに保持するため長尺は危険）
 _REVERSE_MAX_SEC = 30.0
 

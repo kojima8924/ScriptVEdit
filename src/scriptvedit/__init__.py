@@ -66,6 +66,8 @@ __all__ = [
     # Pause / Scene は pause.time() / p.scene() が返す型。利用者が isinstance で
     # タイムライン項目を振り分けられるよう型も公開する
     "anchor", "pause", "scene", "Pause", "Scene",
+    # 後で解ける時刻（obj.start・say.at("語")・cue("名前") が返す型と、名前から作る口）
+    "cue", "Cue",
     # Expr
     "Expr", "Const", "Var",
     # 数学関数
@@ -205,7 +207,7 @@ from scriptvedit.objects import (  # noqa: F401
     TransformChain, VideoView, group, tile
 )
 from scriptvedit.timeline import (  # noqa: F401
-    Pause, Scene, anchor, pause, scene
+    Cue, Pause, Scene, anchor, cue, pause, scene
 )
 from scriptvedit.project import (  # noqa: F401
     Project

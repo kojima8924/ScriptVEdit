@@ -4,7 +4,8 @@
 アンカーはレンダ時（_resolve_anchors の後）にしか時刻が決まらないので、
 マーカーも文字列のまま保持してレンダ時に解決する。
 - 解決済みの時刻がチャプター（FFMETADATA / mp4 のチャプター / YouTube 目次）に使われる
-- 存在しない名前は、レンダで候補（もしかして）つきの ValueError
+- 存在しない名前は、レンダで候補（もしかして）つきの RuntimeError（アンカーの解決と同じ。
+  base M1 で ValueError から変えた）
 - 数値の挙動は変えない
 """
 import json
@@ -105,10 +106,10 @@ def test_export_before_render_resolves_timeline(tmp_path):
                                 {"time": 5.0, "label": "まとめ"}]
 
 
-def test_unknown_anchor_name_is_valueerror_with_candidates(tmp_path):
+def test_unknown_anchor_name_is_runtimeerror_with_candidates(tmp_path):
     p = _project(tmp_path)
     p.marker("q2.strat", "問題2")          # 綴り間違い
-    with pytest.raises(ValueError) as ei:
+    with pytest.raises(RuntimeError) as ei:
         p.render(str(tmp_path / "o.mp4"), dry_run=True)
     msg = str(ei.value)
     assert "q2.strat" in msg
@@ -119,7 +120,7 @@ def test_unknown_anchor_name_is_valueerror_with_candidates(tmp_path):
 def test_unknown_anchor_name_in_export_before_render(tmp_path):
     p = _project(tmp_path)
     p.marker("nope", "X")
-    with pytest.raises(ValueError, match="nope"):
+    with pytest.raises(RuntimeError, match="nope"):
         p.export_chapters(str(tmp_path / "chapters.txt"))
 
 

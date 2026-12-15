@@ -27,7 +27,7 @@ p.render("out.mp4", incremental=True)
 - 作り方: `X.start`・`X.end`・`X.at(秒)`（X は Object・Narration・Scene。Narration の Cue の持ち主は `say.audio`、T26）、`say.at("語", nth=0)`、`cue("アンカー名")`。別のレイヤーへは名前（`anchor(名前, at=cue)`）でだけ渡る。
 - `Cue ± 秒 → Cue`。`Cue − Cue → float` は同じ持ち主・同じ端だけ（違えば ValueError。`X.duration` を案内）。`float(cue)`・比較は TypeError。
 - 受ける口は T2 の一覧と `show_until`（数値・アンカー名・Cue）。図の中の秒（図の `at=`・`sfx(at=)`）は float だけ。
-- 解くのは `timeline._abs_seconds` だけ。未定義（近い名前の候補つき）・0 秒より前・循環は RuntimeError、型違いは TypeError。
+- 解くのは `timeline._abs_seconds` だけ。未定義（近い名前の候補つき）・0 秒より前・循環は RuntimeError、型違いは TypeError。例外は `pause.until` の目標で、カーソルより前（0 秒より前を含む）なら間を空けないだけ（前からの決まり。M3 で offset を `cue(名前) + 秒` に直しても挙動を変えない）。循環の検査は名前（`@ '名前'`・`cue()`・`anchor(名前, at=)`・`time(name=)`）の先の定義までたどる。
 - `say.at("語")` は `say.audio.at(tts_marks(同じ引数).time_of("語"))` の糖衣（自前の合成音声は後者）。narrate に `backend="voicevox"` を明示したときだけ（自動選択はエンジンの有無で変わる）。時間を変える AudioEffect・スライスつきの音声は、解くときに ValueError。精度 approx の語は audit の info `cue-approx`。
 
 **名前の整理（M3）**
@@ -52,11 +52,12 @@ p.render("out.mp4", incremental=True)
 ## 4. 中の作り
 - `context.py`: 文脈のスタック（import は足さない。場面の領域と共用）。レイヤーと from_project の子の実行の頭で退避して空にする。
 - `timeline.py`:
-  - `Cue(owner, edge, offset)`（owner は Object かアンカー名。Scene は名前で持つ）・`cue()`・`tag()`。`Cue._sig()`＝`__repr__` は `<名札の ID／アンカー名／#作った順>.<端>±<offset 小数6桁>`（アドレスを出さず、Effect の params の中でも Plan / Render の比較を通る）。
+  - `Cue(owner, edge, offset)`（owner は Object かアンカー名。Scene は名前で持つ）・`cue()`・`tag()`。`Cue._sig()`＝`__repr__` は `<名札の ID／アンカー名／#作った順>.<端>±<offset 小数6桁>`（アドレスを出さず、Effect の params の中でも Plan / Render の比較を通る）。アンカー名の Cue は点の時刻なので端を付けず `<アンカー名>±<offset>`（`q2.end` のように名前が端を含む）。M1 の `#n` は「レイヤーの1回の実行の中で Cue の持ち主になった順」。
+  - offset の既定は int の 0。`@`・`anchor(名前, at=)` の秒の型は `_placement_value`（数値とずらしのある Cue は float、名前とずらしの無い Cue は値そのまま）、until は Cue にも offset（既定 0.0）を足す。同じ時刻を名前・Cue で書いて同じコマンドにするため（同一出力なら同一鍵）。
   - `_abs_seconds(project, v, *, what="時刻", partial=False)`: 数値はそのまま、名前は `project._anchors`、Cue は持ち主の端＋offset。`_resolve_anchors` は `partial=True`（未確定は None。前の値を据え置く）、収束後の読み手（marker・カメラ・mute）は `partial=False`。受け口の検証は `_require_when(fn, name, v)`（数値は 0 以上の有限、名前は空でない str）。
   - `Scene` は duration 省略・`start` / `end` / `at`・`info=`（M2）。`__enter__` が `proj._scenes` に登録する（T27）。`__exit__` は例外でも文脈を戻す。`_AnchorMarker` に `at`。`_ScenePad` は目標が None なら格子へ詰める。
 - `objects.py`: 属性 `_tag`・`_scope`（文脈の列）・`_scene`（一番内側の Scene か None。T27）・`_info`・`_site`・`_parts`・`_serial`（M2。`_init_fields` に足し、`__init__` が文脈のスタックから置く。`_serial` は Project へ登録するときの連番。`_bare` の一時 Object には振らない）。`_fixed_start` は Cue も持ち、`_until_anchor`・`_until_offset` は1つの `_until` にする。
-- `audio.py`: `Narration` に枠 `_tts`（文・明示の backend・引数）。`audio_sequence` は消費した音声にも、字幕と同じ `_timeline_owner`・`_timeline_offset` を控える（`_abs_seconds` がたどる）。
+- `audio.py`: `Narration` に枠 `_tts`（文・明示の backend・引数）。`audio_sequence` は消費した音声に、字幕と同じ値（連結の Object と頭からの秒）を Cue 専用の控え `_sequence_slot` に置く（`_abs_seconds` と循環の検出だけがたどる）。配置の控え `_timeline_owner` には置かない（消費した音声を `time()`・`@` でタイムラインへ戻したとき、戻した位置に置くため。戻したら `_ensure_registered` が外す）。
 - `project.py`: `_resolve_anchors` の `@`・until・`_AnchorMarker` と `chapters._resolve_marker_time` を `_abs_seconds` に通す。`_detect_start_after_cycles` に「`@ Cue` の持ち主」の辺。`_layer_structure_signature` は `_until` を `_sig()` で比べる。
 - 新 `nametags.py`（M2。project を第1引数の自由関数。SCC の外）: `rows(project)` が名札の行を返す。sig = `_sig_key([種類, 素材の _src_signature（text 系は合成 source）, op の _op_fingerprint_str])`。焼く前の値（`_audio_source`・`_pre_checkpoint_ops`）を使う。時刻表・viz・レイヤーキャッシュはこれを呼ぶ。
 - `layercache.py`: メタに名札の行（開始秒と尺つき）と語の Cue を控え、再生時はそこから行を出す。外部アンカーの控えは Cue の名前も拾う。

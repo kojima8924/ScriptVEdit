@@ -380,12 +380,18 @@ class Object:
         self._duration_auto = False
         self.start_time = 0
         self.priority = 0
-        self._until_anchor = None
-        self._until_offset = 0.0
+        # until() / show_until() の目標（アンカー名の Cue・秒・Cue。timeline._until_target）
+        self._until = None
         self._anchor_name = None
         self._advance = True
-        self._fixed_start = None   # `obj @ t` の絶対配置（秒 or アンカー名）
+        self._fixed_start = None   # `obj @ t` の絶対配置（秒・アンカー名・Cue）
         self._start_after = None   # `a >> b` の直後連結（先行アイテム参照）
+        # Cue の repr の「#n」（Cue の持ち主になったときに timeline._cue_number が振る）
+        self._cue_no = None
+        # audio_sequence に消費された音声の、連結の中の位置（連結の Object, 頭からの秒）。
+        # Cue（timeline._abs_seconds）と開始時刻の循環の検出だけが読む（配置は読まない）。
+        # タイムラインへ戻したら外す（_ensure_registered）
+        self._sequence_slot = None
         self._priority_override = None
         self._video_deleted = False
         self._audio_deleted = False
@@ -521,12 +527,15 @@ class Object:
         除外する。その後 time()/show()/until()/@ で再配置されたら、呼び出し
         時点のタイムライン位置へ戻す（監査 issue #14 P1: README の
         compute()→time() の例が空タイムラインになる問題の修正）。
+        audio_sequence に消費された音声を戻したときは、連結の中の位置（_sequence_slot）を
+        外す（戻した音声の Cue は、連結ではなく戻した位置で解く）。
         """
         proj = current_project()
         if proj is None:
             return
         if not any(o is self for o in proj.objects):
             proj.objects.append(self)
+            self._sequence_slot = None
 
     def time(self, duration=None, *, name=None):
         """表示時間を設定。省略時は加工後長(length())で自動決定（layer exec後に確定）"""
@@ -562,10 +571,10 @@ class Object:
         return self
 
     def until(self, name, offset=0.0):
-        """durationをアンカー時刻まで伸長"""
+        """durationを時刻（アンカー名・秒・Cue）+ offset 秒まで伸長"""
         _require_time("until", "offset", offset)
-        self._until_anchor = name
-        self._until_offset = offset
+        _require_when("until", "name", name)
+        self._until = _until_target(name, offset)
         self._ensure_registered()
         return self
 
@@ -581,10 +590,10 @@ class Object:
         return self
 
     def show_until(self, name, offset=0.0, *, priority=None):
-        """current_timeを進めずにアンカーまで表示"""
+        """current_timeを進めずに時刻（アンカー名・秒・Cue）+ offset 秒まで表示"""
         _require_time("show_until", "offset", offset)
-        self._until_anchor = name
-        self._until_offset = offset
+        _require_when("show_until", "name", name)
+        self._until = _until_target(name, offset)
         self._advance = False
         if priority is not None:
             self._priority_override = priority
@@ -665,16 +674,13 @@ class Object:
         return self
 
     def __matmul__(self, at):
-        """`obj @ 12` / `obj @ "intro.end"`: タイムライン上の絶対配置（浮動）。
+        """`obj @ 12` / `obj @ "intro.end"` / `obj @ say.at("語")`: タイムライン上の絶対配置（浮動）。
 
         順次配置のカーソルは進めない（show() と同じ非進行）。数値は秒、
-        文字列はアンカー名（`"名前.start"` / `"名前.end"` / `"scene:名前"` 等）。
+        文字列はアンカー名（`"名前.start"` / `"名前.end"` / `"scene:名前"` 等）、
+        Cue は後で解ける時刻（`other.end + 0.5`・`say.at("語") - 0.7`・`cue("名前")`）。
         """
-        if isinstance(at, bool) or not isinstance(at, (int, float, str)):
-            raise TypeError(
-                f"@ の右辺は秒（数値）かアンカー名（文字列）です: {at!r}")
-        if isinstance(at, (int, float)):
-            _require_time("@", "時刻", at, lo=0)
+        _require_when("@", "時刻", at)
         self._fixed_start = at
         self._start_after = None
         self._advance = False
@@ -684,6 +690,27 @@ class Object:
     def __rshift__(self, other):
         """`a >> b`: b を a の終了直後に開始する（`a >> pause.time(0.5) >> b` 可）"""
         return _link_after(self, other)
+
+    # --- 後で解ける時刻（Cue）-------------------------------------------------
+
+    @property
+    def start(self):
+        """この Object の頭の時刻（Cue。`other @ obj.start`・`until(obj.start + 2)`）"""
+        return Cue(self, "start")
+
+    @property
+    def end(self):
+        """この Object の終わり（頭 + 尺）の時刻（Cue。尺は解くときに読む）"""
+        return Cue(self, "end")
+
+    def at(self, sec):
+        """この Object の頭から sec 秒の時刻（Cue）を返す。obj.start + sec と同じ。
+
+        sec は秒（負なら頭より前）。返った Cue は @・until・show_until・pause.until・
+        p.marker・anchor(名前, at=) に渡せる。同じ持ち主・同じ端の Cue − Cue は秒になる
+        （obj.at(2.5) - obj.start == 2.5）。
+        """
+        return Cue(self, "start", _cue_seconds("at", "sec", sec))
 
     def __mul__(self, count):
         """`obj * 3`: 3回連続再生（映像はloopフィルタ、音声はaloop）。
@@ -1555,4 +1582,4 @@ from scriptvedit.cache import _alpha_cmd_sigs, _build_unified_ops, _fold_time_ef
 from scriptvedit.ffmpeg import _decoder_input_args, _run_ffmpeg_to_cache, _unique_tmp_path
 from scriptvedit.filters.video import _build_effect_filters, _build_transform_filters, _build_video_pre_filters, _get_base_dimensions, _hold_source_filters
 from scriptvedit.plugins import _EFFECT_PLUGINS
-from scriptvedit.timeline import _link_after, _register_anchor_owner, _unregister_anchor_site, pause
+from scriptvedit.timeline import Cue, _cue_seconds, _link_after, _register_anchor_owner, _require_when, _unregister_anchor_site, _until_target, pause

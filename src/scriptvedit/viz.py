@@ -28,7 +28,7 @@ import unicodedata
 import warnings
 
 from scriptvedit.cache import _is_cache_artifact_path
-from scriptvedit.timeline import Pause, _AnchorMarker, _ScenePad
+from scriptvedit.timeline import Pause, _AnchorMarker, _ScenePad, _when_label
 
 __all__ = ["render_timeline", "report_text"]
 
@@ -180,7 +180,7 @@ def _item_row(item, project):
             "save_ops": [], "cp_predictions": [],
             "from_cache": False,
             "anchor_name": None,
-            "until": getattr(item, "_until_anchor", None),
+            "until": _when_label(getattr(item, "_until", None)),
             "advance": True,
             "video_deleted": False, "audio_deleted": False,
             "web_name": None,
@@ -212,7 +212,7 @@ def _item_row(item, project):
         "cp_predictions": cp_preds,
         "from_cache": from_cache,
         "anchor_name": getattr(item, "_anchor_name", None),
-        "until": getattr(item, "_until_anchor", None),
+        "until": _when_label(getattr(item, "_until", None)),
         "advance": getattr(item, "_advance", True),
         "video_deleted": getattr(item, "_video_deleted", False),
         "audio_deleted": getattr(item, "_audio_deleted", False),

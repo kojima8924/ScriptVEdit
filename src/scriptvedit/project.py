@@ -15,6 +15,7 @@ from scriptvedit.context import (
     pop_exec as _pop_exec,
     push_exec as _push_exec,
     register_project_class as _register_project_class,
+    swap_scope as _swap_scope,
 )
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
@@ -30,13 +31,14 @@ from scriptvedit.assets import resolve_layer_path
 from scriptvedit.plugins import _autoload_plugins
 from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORMALIZE_AUDIO_MODES, _PRESETS, _TERMINAL_TIMING_KEYS, _detect_media_type, _suggest_hint
 from scriptvedit.timeline import (
-    Pause, Scene, _AnchorMarker, _ScenePad, _check_until_zero_duration)
+    Cue, Pause, Scene, _AnchorMarker, _ScenePad, _abs_seconds, _anchor_definers,
+    _check_until_zero_duration, _cue_sig, _placement_value, _start_dependency, _when_text)
 from scriptvedit.validate import _require_number, _require_time, _validate_ffmpeg_color
 from scriptvedit.warn import _warn
 # 分割サブシステム（audit.py と同じ「project を第1引数に受ける自由関数」方式）
 from scriptvedit.params import (
     check_unconsumed_params, param as _param_impl)
-from scriptvedit.chapters import _chapters_metadata_path, _check_marker_anchors, _write_chapters_metadata, export_chapters as _export_chapters_impl, export_metadata as _export_metadata_impl, marker as _marker_impl
+from scriptvedit.chapters import _chapters_metadata_path, _check_marker_anchors, _forget_layer_markers, _settle_layer_marker_cues, _write_chapters_metadata, export_chapters as _export_chapters_impl, export_metadata as _export_metadata_impl, marker as _marker_impl
 from scriptvedit.preview import storyboard as _storyboard_impl, thumbnail as _thumbnail_impl
 from scriptvedit.parallel import _parallel_chunk_bounds, _parallel_chunk_count, _render_parallel
 from scriptvedit.loudness import _LINEAR_GAIN_PLACEHOLDER, _LOUDNESS_MEASURE_FILTER, _collect_loudness_cmds, _ensure_linear_gain, _format_gain_db, _processing_peak
@@ -96,6 +98,13 @@ class Project:
         # 同じレイヤー内の重複定義を行番号つきで拒否する（timeline.py の
         # _register_anchor_owner）。レイヤー exec の開始ごとに空へ戻す
         self._layer_anchor_sites = {}
+        # Cue の持ち主の番号（repr の「#n」）の次の値。レイヤーの1回の実行ごとに 0 へ戻す
+        # （timeline._cue_number。Plan と Render で同じ番号になる）
+        self._cue_no_next = 0
+        # このレンダパスの場面（Scene.__enter__ が登録する）と、say.at("語") が作った語の Cue
+        # （p.audit() の cue-approx が読む）。どちらもレイヤーを実行し直すたびに作り直す
+        self._scenes = []
+        self._word_cues = []
         self._layer_specs = []  # [{"filename": str, "priority": int, "cache": str}]
         self._mode = "render"  # "plan" or "render"
         self._current_layer_file = None  # 現在実行中のレイヤーファイル
@@ -113,7 +122,11 @@ class Project:
         self._layer_meta_cache = {}
         self._loudnorm_target = None  # normalize_audio() 設定時のLUFS目標
         self._loudnorm_options = None  # TP/LRA/limiter/sample_rate の実用出力設定
-        self._markers = []  # [(time, label)] チャプターマーカー（time は秒 or アンカー名。後者はレンダ時に解決）
+        self._markers = []  # [(time, label)] チャプターマーカー（time は秒・アンカー名・Cue。後の2つはレンダ時に解決）
+        # レイヤーの実行中に打った marker（_markers の要素そのもの）をレイヤーごとに控える。
+        # そのレイヤーを実行し直すときに外して打ち直す（chapters._forget_layer_markers）。
+        # レンダをまたいで持つ（_reset_runtime_state で空にすると _markers に残った分を外せなくなる）
+        self._layer_markers = {}
         self._param_overrides = None  # p.param() 用の遅延パース済み上書き値
         self._render_window = None  # 部分レンダの (start, end)
         self.encoder = "libx264"    # 映像エンコーダ（configure(encoder=...)で変更）
@@ -307,9 +320,9 @@ class Project:
     def marker(self, time, label):
         """タイムライン上のマーカーを記録（mp4チャプター/YouTube目次用）
 
-        time は秒（数値）か、アンカー名の文字列（例 "q2.start" / "scene:導入"）。
-        アンカー名はレンダ時（タイムライン解決の後）に時刻へ解決する。
-        存在しない名前は、そのレンダで近い候補つきの ValueError になる。
+        time は秒（数値）・アンカー名の文字列（例 "q2.start" / "scene:導入"）・Cue
+        （例 cue("答え") - 1.0）。アンカー名と Cue はレンダ時（タイムライン解決の後）に
+        時刻へ解決する。存在しない名前は、そのレンダで近い候補つきの RuntimeError になる。
         """
         return _marker_impl(self, time, label)
 
@@ -338,7 +351,7 @@ class Project:
 
         with 内で定義したObjectはシーン相対の時刻になり、シーンは時間軸上に
         順次配置される（既存の time anchor / pause 機構を土台に、シーン末尾を
-        duration までパディングする）。
+        duration までパディングする）。返す Scene の start / end / at(秒) は Cue。
         """
         return Scene(self, name, duration)
 
@@ -424,6 +437,8 @@ class Project:
         self._anchors = {}
         self._anchor_defined_in = {}
         self._layer_anchor_sites = {}
+        self._scenes = []
+        self._word_cues = []
         # probe失敗(None)エントリのみ破棄（renderをまたいだ再試行を許す）
         self._probe_cache = {k: v for k, v in self._probe_cache.items()
                              if v is not None}
@@ -551,6 +566,8 @@ class Project:
         _validate_cache_specs(self)
         self.objects = []
         self._layers = []
+        self._scenes = []
+        self._word_cues = []
         self._mode = "render"
         used_cache_files = set()
         for spec in self._layer_specs:
@@ -560,9 +577,15 @@ class Project:
             else:
                 self._exec_layer(spec["filename"], spec["priority"])
         self._resolve_anchors()
-        # アンカー名で打ったマーカーは解決済みタイムラインで検証する（書き出し前に
-        # 候補つきの ValueError で止める）
+        # アンカー名・Cue で打ったマーカーは解決済みタイムラインで検証する（書き出し前に
+        # 候補つきの RuntimeError で止める）
         _check_marker_anchors(self)
+        # レイヤーで打った marker の Object の Cue は、ここで Render pass の秒にしておく。
+        # 部分レンダは、この後で窓の外の web Object を objects から外す
+        # （_prune_window_invisible_web_objects）ので、外した後では持ち主が見つからず、
+        # チャプターを作る所・後の export_chapters で解けない。次のレンダでは Plan pass の
+        # _forget_layer_markers が外して打ち直す（これまでの動きは変わらない）
+        _settle_layer_marker_cues(self)
         self._verify_plan_structure(used_cache_files)
         # 全レイヤーの実行が終わった時点で、CLI/環境変数から渡されたのに
         # どのレイヤーからも参照されなかった param を報告する（綴り間違いの検出）
@@ -692,6 +715,11 @@ class Project:
         # 同名アンカーの重複検査は「このレイヤーの今回の実行」単位
         # （Plan/Render の再実行は別の実行なので重複ではない）
         self._layer_anchor_sites = {}
+        # Cue の持ち主の番号（repr の「#n」）もレイヤーの実行ごとに 0 から振る
+        # （キャッシュ再生で前のレイヤーを実行しなくても、後のレイヤーの番号が変わらない）
+        self._cue_no_next = 0
+        # このレイヤーが前の実行（Plan pass・前のレンダ）で打った marker を外して打ち直す
+        _forget_layer_markers(self, filename)
         try:
             self._exec_layer_body(filename, priority, start_idx)
         finally:
@@ -703,6 +731,9 @@ class Project:
         self._extra_layer_deps[filename] = []
         _activate(self)
         _push_exec(self)
+        # 文脈（with scene の入れ子）はレイヤーの頭で空にし、終わったら戻す
+        # （from_project の子のレイヤーへ親の文脈を持ち込まない）
+        saved_scope = _swap_scope([])
         try:
             # レイヤーファイルと同階層の plugins/ を自動読込（cwd と異なる場合の保険）
             _autoload_plugins(os.path.dirname(os.path.abspath(filename)))
@@ -711,6 +742,7 @@ class Project:
             namespace = {}
             exec(compile(code, filename, "exec"), namespace)
         finally:
+            _swap_scope(saved_scope)
             _pop_exec()
             # レイヤー内で sub = Project() された場合に現在の Project を奪還する
             _activate(self)
@@ -777,7 +809,7 @@ class Project:
             if (isinstance(obj, Object)
                     and obj._duration_auto
                     and (obj.duration is None or obj._duration_provisional)
-                    and obj._until_anchor is None):
+                    and obj._until is None):
                 obj.duration = obj.length()
                 obj._duration_provisional = False
 
@@ -814,7 +846,8 @@ class Project:
                     str(getattr(item, "source", getattr(item, "name", ""))),
                     getattr(item, "duration", None),
                     getattr(item, "_advance", True),
-                    getattr(item, "_until_anchor", None),
+                    # until の目標は Cue の repr（アドレスを出さない）で比べる
+                    _cue_sig(getattr(item, "_until", None)),
                     getattr(item, "_anchor_name", None),
                 ))
             sig[spec["filename"]] = items
@@ -853,28 +886,34 @@ class Project:
                 "してください。乱数が必要な場合は固定シードを使ってください。")
 
     def _detect_start_after_cycles(self):
-        """`>>` (_start_after) の依存に循環がないか検査する。
+        """開始時刻の依存（`>>` の _start_after・`@` と anchor(名前, at=) の時刻・audio_sequence の
+        連結）に循環がないか検査する。
 
-        循環があると固定点反復は収束せず、反復回数依存の開始時刻で
-        受理されてしまう(監査 issue #14)。各ノードから先行チェーンを
-        辿り、経路内で再訪したら関係Objectを列挙してエラーにする。
+        循環があると固定点反復は収束しないか、初期値（0 秒）のまま黙って収束して
+        反復回数依存の開始時刻で受理されてしまう(監査 issue #14)。各ノードから依存先の鎖
+        （timeline._start_dependency。時刻が Object の Cue なら持ち主、アンカー名なら
+        それを定義した anchor() のマーカー・time(name=) の Object）を辿り、経路内で
+        再訪したら関係アイテムを列挙してエラーにする。
         """
+        names = _anchor_definers(self.objects)
         done = set()
         for item in self.objects:
             node, path, path_ids = item, [], set()
             while node is not None and id(node) not in done:
                 if id(node) in path_ids:
                     start = next(i for i, n in enumerate(path) if n is node)
-                    names = " >> ".join(
-                        str(getattr(n, "source", type(n).__name__))
-                        for n in reversed(path[start:]))
+                    chain = " → ".join(
+                        self._describe_timeline_item(n) for n in path[start:] + [node])
                     raise RuntimeError(
-                        f">> の依存が循環しています: {names} >> …\n"
-                        f"連結の向きを見直してください（a >> b は"
-                        f"「b を a の直後に開始」の意味です）。")
+                        f"開始時刻の依存が循環しています: {chain}\n"
+                        f"（左のアイテムの開始が右のアイテムの時刻で決まります）。"
+                        f">>・@・anchor(名前, at=)・time(name=) の名前の参照の向きを"
+                        f"見直してください（a >> b は「b を a の直後に開始」、b @ a.end は"
+                        f"「b を a の終わりに置く」、anchor('x', at=a.start) は「a の頭に x を打つ」"
+                        f"の意味です）。")
                 path.append(node)
                 path_ids.add(id(node))
-                node = getattr(node, "_start_after", None)
+                node = _start_dependency(node, names)
             done.update(path_ids)
 
     def _resolve_anchors(self, check_unresolved=True):
@@ -892,9 +931,19 @@ class Project:
                 current_time = 0
                 for item in self.objects[start_idx:end_idx]:
                     if isinstance(item, _AnchorMarker):
+                        if item.at is None:
+                            new_val = current_time
+                        else:
+                            # anchor(名前, at=): 時刻を解く（型は @ と同じ決まり）。
+                            # 未確定なら前の値を据え置く
+                            new_val = _placement_value(item.at, _abs_seconds(
+                                self, item.at, partial=True,
+                                what=f"anchor('{item.name}', at=)"))
+                            if new_val is None:
+                                continue
                         old_val = self._anchors.get(item.name)
-                        self._anchors[item.name] = current_time
-                        if old_val != current_time:
+                        self._anchors[item.name] = new_val
+                        if old_val != new_val:
                             changed = True
                         continue
                     if isinstance(item, _ScenePad):
@@ -929,12 +978,12 @@ class Project:
                         else:
                             new_start = item.start_time  # 未確定: 据え置き
                     elif fixed is not None:
-                        if isinstance(fixed, str):
-                            at = self._anchors.get(fixed)
-                            new_start = (item.start_time if at is None
-                                         else at)  # 未定義アンカーは据え置き
-                        else:
-                            new_start = float(fixed)
+                        # 解くのは timeline._abs_seconds（Cue は持ち主の端 + offset）。
+                        # 型は _placement_value: 数値とずらしのある Cue は float、名前と
+                        # ずらしを書かない Cue は解決済みの値そのまま。未確定は据え置き
+                        at = _placement_value(fixed, _abs_seconds(
+                            self, fixed, partial=True, what="@"))
+                        new_start = item.start_time if at is None else at
                     if item.start_time != new_start:
                         item.start_time = new_start
                         changed = True
@@ -946,13 +995,13 @@ class Project:
                         self._anchors[start_key] = item.start_time
                         if old_val != item.start_time:
                             changed = True
-                    # until解決（offset対応。基準は実開始時刻＝浮動配置と整合）
-                    until_name = getattr(item, '_until_anchor', None)
-                    if until_name:
-                        anchor_time = self._anchors.get(until_name)
-                        if anchor_time is not None:
-                            offset = getattr(item, '_until_offset', 0.0)
-                            target_time = anchor_time + offset
+                    # until解決（基準は実開始時刻＝浮動配置と整合）。アンカー名の until は
+                    # Cue(名前, offset) で持つので「アンカーの時刻 + offset」になる
+                    until = getattr(item, '_until', None)
+                    if until is not None:
+                        target_time = _abs_seconds(
+                            self, until, partial=True, what="until")
+                        if target_time is not None:
                             new_dur = max(0, target_time - item.start_time)
                             if item.duration != new_dur:
                                 item.duration = new_dur
@@ -980,10 +1029,18 @@ class Project:
                 "タイムライン解決が収束しませんでした。"
                 "until・アンカー・>> の相互依存に矛盾がないか確認してください。")
         if check_unresolved:
+            # 収束後の読み手として、時刻（until・@・anchor(at=)）を partial=False で
+            # 解き直す（未定義・0 秒より前・持ち主がタイムラインに無い Cue・
+            # 時間を変える op の付いた語の Cue をここで止める）
             for item in self.objects:
-                until_name = getattr(item, '_until_anchor', None)
-                if until_name and until_name not in self._anchors:
-                    raise RuntimeError(f"未定義のアンカー: '{until_name}'")
+                until = getattr(item, '_until', None)
+                if until is not None:
+                    # pause.until は目標がカーソルより前なら間を空けないだけ（0 秒より前も
+                    # 同じ。前からの決まり）。Object の until は 0 秒より前を止める
+                    # （0 尺の検査より先に、原因の分かる文言で）
+                    _abs_seconds(self, until, allow_negative=isinstance(item, Pause), what=(
+                        f"{self._describe_timeline_item(item)}"
+                        f".until({_when_text(until)})"))
                 after = getattr(item, '_start_after', None)
                 if after is not None and after.duration is None:
                     src = getattr(after, 'source', type(after).__name__)
@@ -992,15 +1049,15 @@ class Project:
                         f"time(seconds)・スライス（obj[a:b]）・until() の"
                         f"いずれかで尺を確定させてください。")
                 fixed = getattr(item, '_fixed_start', None)
-                if isinstance(fixed, str) and fixed not in self._anchors:
-                    defined = ", ".join(f"'{n}'" for n in sorted(self._anchors)) \
-                        or "(なし)"
-                    raise RuntimeError(
-                        f"@ に指定されたアンカーが未定義です: '{fixed}'\n"
-                        f"定義済みアンカー: {defined}")
+                if fixed is not None:
+                    _abs_seconds(self, fixed, what=(
+                        f"{self._describe_timeline_item(item)} @ {_when_text(fixed)}"))
+                if isinstance(item, _AnchorMarker) and item.at is not None:
+                    _abs_seconds(self, item.at,
+                                 what=f"anchor('{item.name}', at={_when_text(item.at)})")
             # until() が尺0に解決されたものを検出する。**収束後にだけ**呼ぶこと
             # （固定点反復の途中は尺が一時的に0になりうるため、ループ内だと誤検出する）
-            _check_until_zero_duration(self.objects, self._anchors)
+            _check_until_zero_duration(self, self.objects)
 
     def render(self, output_path, *, dry_run=False, timeout=None,
                start=None, end=None, draft=False, alpha=False, strict=False,
@@ -1345,23 +1402,27 @@ class Project:
         """
         self.objects = []
         self._layers = []
+        self._scenes = []
+        self._word_cues = []
         self._mode = "plan"
         for spec in self._layer_specs:
             # Plan passではレイヤーキャッシュを使わず常に実行
             self._exec_layer(spec["filename"], spec["priority"])
         self._resolve_anchors(check_unresolved=False)
-        # 未解決のuntilチェック（診断付き）
+        # 未解決のuntilチェック（診断付き）。アンカー名の until は Cue(名前, offset) で持つ
+        # （timeline._until_target）。Cue の持ち主・数値の until の検査は Render pass の
+        # _resolve_anchors(check_unresolved=True) が _abs_seconds で行う
         unresolved = []
         for item in self.objects:
-            until_name = getattr(item, '_until_anchor', None)
-            if until_name and until_name not in self._anchors:
-                unresolved.append((until_name, item))
+            until = getattr(item, '_until', None)
+            if (isinstance(until, Cue) and isinstance(until._owner, str)
+                    and until._owner not in self._anchors):
+                unresolved.append((until._owner, until._offset, item))
         if unresolved:
-            names = ", ".join(f"'{n}'" for n in sorted(set(n for n, _ in unresolved)))
+            names = ", ".join(f"'{n}'" for n in sorted(set(n for n, _, _ in unresolved)))
             defined = ", ".join(f"'{n}'" for n in sorted(self._anchors.keys())) or "(なし)"
             details = []
-            for name, item in unresolved:
-                offset = getattr(item, '_until_offset', 0.0)
+            for name, offset, item in unresolved:
                 offset_str = f", offset={offset}" if offset != 0.0 else ""
                 if isinstance(item, Pause):
                     details.append(f"  pause.until('{name}'{offset_str})")
@@ -1369,11 +1430,23 @@ class Project:
                     details.append(f"  Object('{item.source}').until('{name}'{offset_str})")
                 else:
                     details.append(f"  {type(item).__name__}.until('{name}'{offset_str})")
+            # 定義はあるのに時刻が決まらない名前（anchor(名前, at=) の参照の循環など）
+            stuck = sorted({n for n, _, _ in unresolved
+                            if n in self._anchor_defined_in})
+            hint = ""
+            if stuck:
+                hint = ("\n定義はあるが時刻が決まらない名前: "
+                        + ", ".join(f"'{n}'" for n in stuck)
+                        + "（anchor(名前, at=)・@・until の参照が循環していないか"
+                          "確認してください）")
             raise RuntimeError(
                 f"未定義のアンカーが参照されています: {names}\n"
                 f"定義済みアンカー: {defined}\n"
-                f"参照元:\n" + "\n".join(details)
+                f"参照元:\n" + "\n".join(details) + hint
             )
+        # レイヤーで打った marker の Object の Cue を Plan の秒にしておく（キャッシュ再生した
+        # レイヤーは Render pass で実行し直さないので、持ち主の Object が残らない）
+        _settle_layer_marker_cues(self)
         # Plan確定時の構造署名を保存（Render passでの構造一致検証に使う）
         self._plan_structure = self._layer_structure_signature()
 

@@ -1,20 +1,513 @@
 # -*- coding: utf-8 -*-
 
+import itertools as _itertools
+import math as _math
 import os
 import sys as _sys
 import warnings
 
 # context は scriptvedit 内 import を持たない葉なので先頭で import できる。
-from scriptvedit.context import current_project
+from scriptvedit.context import current_project, pop_scope, push_scope
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
+from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS, _suggest_hint
 from scriptvedit.validate import _require_time
 
 
+# --- Cue（後で解ける時刻）----------------------------------------------------
+
+# Object を持ち主にする Cue の端（頭・終わり）。アンカー名の Cue は点なので端を持たない
+_CUE_EDGES = ("start", "end")
+
+# 0 秒より前とみなさない幅（秒）。引き算の浮動小数の誤差だけを 0 秒へそろえる
+_CUE_NEG_TOL = 1e-9
+
+# Project の無い所（レイヤーの外のテスト等）で Cue の持ち主になった Object の番号
+_CUE_NO_FALLBACK = _itertools.count()
+
+
+def _cue_number(owner):
+    """Cue の持ち主（Object）の番号 n（repr の「#n」）を返す。無ければ振る。
+
+    番号は「レイヤーの1回の実行の中で、Cue の持ち主になった順」（Project._exec_layer が
+    レイヤーの頭で 0 に戻す）。Plan と Render は同じレイヤーを同じ順に実行するので同じ番号に
+    なり、Cue を持つ until の構造の比較（_layer_structure_signature）を通る。
+    アドレス（id）は repr に出さない。名札（base M2）が入ると名札の ID に置き換わる。
+    """
+    n = getattr(owner, "_cue_no", None)
+    if n is None:
+        proj = current_project()
+        if proj is not None and hasattr(proj, "_cue_no_next"):
+            n = proj._cue_no_next
+            proj._cue_no_next = n + 1
+        else:
+            n = next(_CUE_NO_FALLBACK)
+        owner._cue_no = n
+    return n
+
+
+def _cue_seconds(fn, name, value):
+    """Cue の秒（offset・Cue ± 秒の秒・X.at(秒)）の検証。値はそのまま返す。
+
+    数でないもの（bool・Cue・Expr を含む）は TypeError、NaN / ±Infinity は ValueError。
+    負も受ける（X.at(-0.5) は X の頭の 0.5 秒前。0 秒より前かは解くときに見る）。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{fn}: {name} は秒（数値）で書いてください: {value!r}")
+    if not _math.isfinite(value):
+        raise ValueError(f"{fn}: {name} に NaN / Infinity は使えません: {value!r}")
+    return value
+
+
+class Cue:
+    """後で解ける時刻（Object・語り・場面・アンカーの頭か終わりから何秒）。
+
+    作り方: X.start・X.end・X.at(秒)（X は Object・Narration・Scene）、say.at("語", nth=0)、
+    cue("アンカー名")。語り（Narration）の Cue の持ち主は say.audio、場面は名前で持つ。
+    Cue ± 秒は Cue。同じ持ち主・同じ端の Cue − Cue は秒（float。say.start と say.at(…) は
+    同じ端）で、端や持ち主が違えば ValueError（尺は X.duration）。float(cue)・比較は TypeError
+    （秒が決まるのはタイムラインを解いた後）。
+    受ける口: obj @ ・until・show_until・pause.until・p.marker・anchor(名前, at=)。
+    図の中の秒（図の at=・sfx(at=)）は float だけなので、語へは Cue − Cue で渡す
+    （例: t0 = say.start; a.box(r, at=say.at("語") - t0); a.build().show(3) @ t0）。
+    別のレイヤーへは名前で渡す（anchor("語", at=say.at("語")) → 別のレイヤーで cue("語")）。
+    repr は、Object の Cue が「<time(name=) の名前 か #n>.<端>±<秒 小数6桁>」（#n はレイヤーの
+    1回の実行の中で Cue の持ち主になった順）、アンカー名の Cue が「<アンカー名>±<秒>」（点の時刻
+    なので端を付けない。"q2.end" のように名前が端を含む）。アドレスを出さないので Plan / Render の
+    比較を通る。
+    offset の既定は int の 0: ずらしを書かない Cue（obj.end・cue("名前")）を解いた秒は、端・アンカーの
+    値の型（int のこともある）のまま（名前で書いた @ "名前" と同じコマンドの文字列になる）。
+    """
+    __slots__ = ("_owner", "_edge", "_offset", "_word")
+
+    def __init__(self, owner, edge=None, offset=0):
+        offset = _cue_seconds("Cue", "offset", offset)
+        if isinstance(owner, str):
+            if not owner.strip():
+                raise ValueError("Cue: アンカー名は空でない文字列にしてください")
+            if edge is not None:
+                raise ValueError(
+                    f"Cue: アンカー名の Cue は点の時刻なので端を持ちません（edge={edge!r}）。"
+                    f"Object の頭・終わりは obj.start / obj.end で取ってください")
+        else:
+            if not hasattr(owner, "start_time") or isinstance(owner, (int, float)):
+                raise TypeError(
+                    f"Cue: 持ち主は Object かアンカー名（文字列）です: {owner!r}"
+                    f"（場面は scene.start / scene.end、語りは say.start / say.at('語')）")
+            if edge not in _CUE_EDGES:
+                raise ValueError(
+                    f"Cue: Object の端は 'start' か 'end' です: {edge!r}")
+            # 検証を通った後で番号を振る（失敗した呼び出しで番号を進めない）
+            _cue_number(owner)
+        self._owner = owner
+        self._edge = edge
+        self._offset = offset
+        # say.at("語") が作った Cue だけが持つ (語, nth, 精度, 文)。Cue ± 秒にも引き継ぐ
+        self._word = None
+
+    def _moved(self, delta):
+        """持ち主・端・語の情報が同じで、秒だけ delta ずらした Cue"""
+        c = Cue(self._owner, self._edge, self._offset + delta)
+        c._word = self._word
+        return c
+
+    def _same_point(self, other):
+        """(同じ持ち主か, 同じ持ち主・同じ端か) を返す（後者が Cue − Cue が秒になる条件）。
+
+        Object の持ち主は同一性で、アンカー名の持ち主は名前の一致で比べる。
+        """
+        a, b = self._owner, other._owner
+        if isinstance(a, str) or isinstance(b, str):
+            same = isinstance(a, str) and isinstance(b, str) and a == b
+        else:
+            same = a is b
+        return same, same and self._edge == other._edge
+
+    def __add__(self, other):
+        if isinstance(other, Cue):
+            raise TypeError(
+                f"Cue + Cue は書けません（{self!r} + {other!r}）。時刻どうしは足せません。"
+                f"Cue ± 秒、または同じ持ち主の Cue − Cue（秒）を使ってください")
+        return self._moved(_cue_seconds("Cue +", "秒", other))
+
+    __radd__ = __add__
+
+    def __sub__(self, other):
+        if not isinstance(other, Cue):
+            return self._moved(-_cue_seconds("Cue -", "秒", other))
+        same_owner, same_point = self._same_point(other)
+        if same_point:
+            return float(self._offset - other._offset)
+        if same_owner:
+            raise ValueError(
+                f"Cue − Cue: 端が違います（{self!r} − {other!r}）。頭と終わりの差は持ち主の尺で、"
+                f"後で尺が変わると古い秒が残るので秒にしません。尺は X.duration で取ってください")
+        raise ValueError(
+            f"Cue − Cue: 持ち主が違います（{self!r} − {other!r}）。違う持ち主どうしの差は"
+            f"タイムラインを解くまで決まりません。同じ持ち主・同じ端どうし"
+            f"（say.at('語') − say.start など）で引くか、尺なら X.duration を使ってください")
+
+    def __rsub__(self, other):
+        raise TypeError(
+            f"秒 − Cue は書けません（{other!r} − {self!r}）。Cue − 秒、または同じ持ち主の "
+            f"Cue − Cue を使ってください")
+
+    def __neg__(self):
+        raise TypeError(f"-Cue は書けません（{self!r}）。Cue − 秒 を使ってください")
+
+    def __float__(self):
+        raise TypeError(
+            f"Cue は秒（float）にできません（{self!r}）。秒が決まるのはタイムラインを解いた後です。"
+            f"図の at= などの秒には、同じ持ち主の Cue − Cue（say.at('語') − say.start など）で"
+            f"秒にして渡してください")
+
+    __int__ = __float__
+
+    def _no_compare(self, other):
+        raise TypeError(
+            f"Cue は比べられません（{self!r} と {other!r}）。秒が決まるのはタイムラインを"
+            f"解いた後です。同じ持ち主の Cue どうしなら Cue − Cue（秒）で比べてください")
+
+    def __lt__(self, other):
+        self._no_compare(other)
+
+    def __le__(self, other):
+        self._no_compare(other)
+
+    def __gt__(self, other):
+        self._no_compare(other)
+
+    def __ge__(self, other):
+        self._no_compare(other)
+
+    def __eq__(self, other):
+        if isinstance(other, (Cue, int, float, str)):
+            self._no_compare(other)
+        return NotImplemented
+
+    def __ne__(self, other):
+        if isinstance(other, (Cue, int, float, str)):
+            self._no_compare(other)
+        return NotImplemented
+
+    # 等しさを比べないので、ハッシュは同一性で取る（set・dict のキーにはできる）
+    __hash__ = object.__hash__
+
+    def _sig(self):
+        """構造の比較と表示に使う文字列（＝ repr。アドレスを出さない）"""
+        off = f"{float(self._offset) + 0.0:+.6f}"
+        owner = self._owner
+        if isinstance(owner, str):
+            return f"{owner}{off}"
+        return f"{_owner_label(owner)}.{self._edge}{off}"
+
+    def __repr__(self):
+        return self._sig()
+
+
+def _owner_label(obj):
+    """Cue の repr に出す持ち主の名前（time(name=) の名前か「#作った順」）"""
+    name = getattr(obj, "_anchor_name", None)
+    if name:
+        return name
+    return f"#{_cue_number(obj)}"
+
+
+def cue(name):
+    """アンカー名の時刻（Cue）を返す（別のレイヤーの語・場面・名前つきの Object に合わせる）。
+
+    name はアンカー名（anchor("答え", at=say.at("答え")) の "答え"・time(name="intro") の
+    "intro.start" / "intro.end"・場面の "scene:名前" / "scene:名前.end"）。
+    cue("答え") - 0.8 のように秒をずらせる。名前はタイムラインを解くときに引き、未定義なら
+    候補つきの RuntimeError。同じレイヤーの Object・語りは obj.start / say.at("語") で直に書ける。
+    """
+    if not isinstance(name, str):
+        raise TypeError(
+            f"cue: アンカー名は文字列で指定してください: {name!r}"
+            f"（Object の時刻は obj.start / obj.end / obj.at(秒)）")
+    if not name.strip():
+        raise ValueError("cue: アンカー名は空でない文字列にしてください")
+    return Cue(name)
+
+
+def _require_when(fn, name, value):
+    """タイムラインの時刻を受ける口の検証。値はそのまま返す。
+
+    数値は 0 以上の有限（NaN・±Infinity・負は ValueError）、アンカー名は空でない str
+    （空は ValueError）、Cue はそのまま。それ以外（bool・None・list・Expr など）は TypeError。
+    解くのは _abs_seconds（タイムラインを解いた後）。
+    """
+    if isinstance(value, Cue):
+        return value
+    if isinstance(value, str):
+        if not value.strip():
+            raise ValueError(f"{fn}: {name} のアンカー名は空でない文字列にしてください")
+        return value
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(
+            f"{fn}: {name} は秒（数値）・アンカー名（文字列）・Cue のどれかです: {value!r}")
+    _require_time(fn, name, value, lo=0)
+    return value
+
+
+def _item_desc(project, item):
+    """エラー表示用のアイテムの短い名前（Project._describe_timeline_item を使う）"""
+    describe = getattr(project, "_describe_timeline_item", None)
+    if describe is not None:
+        return describe(item)
+    return type(item).__name__
+
+
+def _anchor_time(project, name, what, partial):
+    """アンカー名 → 秒（解決済みの値をそのまま返す。int のこともある）"""
+    anchors = project._anchors
+    if name in anchors:
+        return anchors[name]
+    if partial:
+        return None
+    if name in (getattr(project, "_anchor_defined_in", None) or {}):
+        raise RuntimeError(
+            f"{what}: アンカー '{name}' の時刻が決まりません（定義はありますが、"
+            f"参照が循環しているか、決まらない時刻に依存しています）。"
+            f"anchor(名前, at=)・@・until の参照の向きを見直してください")
+    defined = ", ".join(f"'{n}'" for n in sorted(anchors)) or "(なし)"
+    raise RuntimeError(
+        f"{what}: アンカー '{name}' が定義されていません。{_suggest_hint(name, anchors)}\n"
+        f"定義済みアンカー: {defined}\n"
+        f"anchor('名前') か time(秒, name='名前') で定義した名前"
+        f"（time(name=) は '名前.start' / '名前.end'、scene は 'scene:名前' / "
+        f"'scene:名前.end'）を指定してください。")
+
+
+def _owner_start(project, obj, what, partial, seen):
+    """Cue の持ち主の頭の秒。audio_sequence に消費された音声は連結の開始＋連結の中の位置。
+
+    partial=True（_resolve_anchors の反復中）は今の start_time をそのまま使う。
+    partial=False は持ち主がタイムラインに置かれているかも確かめる。
+    """
+    if id(obj) in seen:
+        raise RuntimeError(
+            f"{what}: Cue の持ち主の開始時刻の依存が循環しています（{_item_desc(project, obj)}）")
+    seen.add(id(obj))
+    slot = getattr(obj, "_sequence_slot", None)
+    if slot is not None:
+        # audio_sequence に消費された音声（タイムラインには無い）: 連結の開始 + 連結の中の位置。
+        # 字幕の相対配置（project.py の _resolve_anchors が読む _timeline_owner）と同じ式
+        seq, offset = slot
+        base = _owner_start(project, seq, what, partial, seen)
+        if base is None:
+            return None
+        return base + float(offset)
+    if not partial and not any(o is obj for o in project.objects):
+        raise RuntimeError(
+            f"{what}: Cue の持ち主（{_item_desc(project, obj)}）がタイムラインに置かれていません"
+            f"（morph_to などに消費されたか、別のレイヤーの実行・別の Project で作った Object です）。"
+            f"タイムラインに置いた Object の Cue を使うか、アンカー名（cue('名前')）で書いてください")
+    return obj.start_time
+
+
+def _check_word_owner(project, c, what):
+    """語の Cue（say.at("語")）の持ち主と、それを消費した連結（audio_sequence）に時間を変える op が無いこと"""
+    word = c._word[0]
+    node, seen = c._owner, set()
+    while node is not None and id(node) not in seen:
+        seen.add(id(node))
+        names = sorted(
+            {e.name for e in getattr(node, "effects", ()) if e.name in _TIME_SHIFT_EFFECTS}
+            | {e.name for e in getattr(node, "audio_effects", ())
+               if e.name in _TIME_SHIFT_AUDIO_EFFECTS})
+        if names:
+            raise ValueError(
+                f"{what}: say.at({word!r}) の時刻は、時間を変える op（{', '.join(names)}）が付いた"
+                f"音声では決まりません（{_item_desc(project, node)}）。語の秒は合成した wav の中の"
+                f"秒なので、切り出し（スライス）・速度・逆再生・繰り返し・ループで wav の時間が"
+                f"変わると語の位置がずれます。op を外すか、Cue を使わずに秒で書いてください")
+        slot = getattr(node, "_sequence_slot", None)
+        node = slot[0] if slot is not None else None
+
+
+def _cue_time(project, c, what, partial, allow_negative):
+    """Cue → 秒（持ち主の端 + offset）。未確定（partial のときだけ）は None"""
+    owner = c._owner
+    if isinstance(owner, str):
+        base = _anchor_time(project, owner, what, partial)
+    else:
+        if c._word is not None:
+            _check_word_owner(project, c, what)
+        base = _owner_start(project, owner, what, partial, set())
+        if base is not None and c._edge == "end":
+            dur = getattr(owner, "duration", None)
+            if dur is None:
+                if partial:
+                    return None
+                raise RuntimeError(
+                    f"{what}: {c!r} の持ち主（{_item_desc(project, owner)}）の尺が確定していません。"
+                    f"time(秒)・スライス・until() で尺を決めてください")
+            base = base + dur
+    if base is None:
+        return None
+    t = base + c._offset
+    if t < 0 and not allow_negative:
+        if t > -_CUE_NEG_TOL:
+            return 0.0
+        if not partial:
+            raise RuntimeError(
+                f"{what}: {_when_text(c)} は {t:.6f} 秒で、0 秒より前です。"
+                f"ずらす秒を小さくするか、持ち主を後ろへ置いてください")
+    return t
+
+
+def _abs_seconds(project, value, *, what="時刻", partial=False, allow_negative=False):
+    """タイムラインの時刻（数値・アンカー名・Cue）を絶対秒へ解く（ここだけが解く）。
+
+    数値はそのまま、アンカー名は project._anchors の値（int のこともある）、Cue は持ち主の
+    端の秒 + offset（Object は start_time と duration、audio_sequence に消費された音声は
+    連結の開始 + 連結の中の位置、アンカー名の Cue は project._anchors）。
+    partial=True（_resolve_anchors の固定点反復）は、未確定の時刻を None で返す
+    （呼ぶ側は前の値を据え置く）。partial=False（収束後の読み手: marker・検査など）は、
+    未定義（近い名前の候補つき）・0 秒より前・循環を RuntimeError にする。
+    allow_negative=True は 0 秒より前の秒もそのまま返す（pause.until だけが使う。目標が
+    カーソルより前なら間を空けないだけなので、0 秒より前も同じ扱いにする）。
+    語の Cue は持ち主に時間を変える op があれば ValueError。型違いは TypeError。
+    """
+    if isinstance(value, Cue):
+        return _cue_time(project, value, what, partial, allow_negative)
+    if isinstance(value, bool):
+        raise TypeError(
+            f"{what}: 時刻は秒（数値）・アンカー名（文字列）・Cue のどれかです: {value!r}")
+    if isinstance(value, (int, float)):
+        if not partial and (not _math.isfinite(value) or (value < 0 and not allow_negative)):
+            raise RuntimeError(f"{what}: 時刻 {value!r} は 0 以上の有限の秒にしてください")
+        return value
+    if isinstance(value, str):
+        return _anchor_time(project, value, what, partial)
+    raise TypeError(
+        f"{what}: 時刻は秒（数値）・アンカー名（文字列）・Cue のどれかです: {value!r}")
+
+
+def _until_target(value, offset):
+    """until(value, offset) の目標を1つの値（Object._until / Pause._until）にする。
+
+    アンカー名は Cue(名前, None, offset) にする（解くと anchors[名前] + offset。offset の既定
+    0.0 も足すので、until を Cue で持つ前と同じ秒・同じ型になる）。数値は value + offset、
+    Cue も常に Cue + offset（既定の 0.0 も足す。until(a.end) と until("a.end") が同じ型の秒
+    になり、同じ時刻なら同じコマンドの文字列になる）。
+    """
+    if isinstance(value, str):
+        return Cue(value, None, offset)
+    return value + offset
+
+
+def _placement_value(value, t):
+    """@・anchor(名前, at=) が置く秒の型をそろえる（解くのは _abs_seconds。ここは型だけ）。
+
+    同じ時刻を数値・名前・Cue のどれで書いても、コマンドの文字列（int / float）が同じに
+    なるようにする: 数値と、ずらし（offset）のある Cue は float（`@ 3` と `@ (a.end + 1)` が
+    同じ）。名前と、ずらしを書かない Cue は解いた値そのまま（`@ "a.end"`・`@ cue("a.end")`・
+    `@ a.end` が同じ。アンカーの値は int のこともある。数値の `@ 2` だけは前から float）。
+    t が None（未確定）なら None。
+    """
+    if t is None:
+        return None
+    if isinstance(value, (int, float)) or (isinstance(value, Cue) and value._offset != 0):
+        return float(t)
+    return t
+
+
+def _when_text(value):
+    """エラー表示用の時刻の書き方（until(…) の中身など。アンカー名は引用符つき）"""
+    if isinstance(value, Cue):
+        if isinstance(value._owner, str) and value._word is None:
+            if value._offset == 0:
+                return repr(value._owner)
+            return f"{value._owner!r}, offset={value._offset}"
+        if value._word is not None:
+            return f"{value!r}（語 {value._word[0]!r}）"
+        return repr(value)
+    return repr(value)
+
+
+def _when_label(value):
+    """検査ビュー（viz.py）に出す時刻の書き方（アンカー名は引用符なし。None は None）"""
+    if value is None:
+        return None
+    if isinstance(value, Cue) and isinstance(value._owner, str) and value._offset == 0:
+        return value._owner
+    if isinstance(value, str):
+        return value
+    return repr(value) if isinstance(value, Cue) else str(value)
+
+
+def _cue_sig(value):
+    """構造の比較（_layer_structure_signature）に入れる値（Cue は repr、ほかはそのまま）"""
+    return value._sig() if isinstance(value, Cue) else value
+
+
+def _anchor_refs(value):
+    """時刻の値が参照するアンカー名の集合（レイヤーキャッシュの外部アンカーの控え用）"""
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, Cue) and isinstance(value._owner, str):
+        return {value._owner}
+    return set()
+
+
+def _start_dependency(item, names=None):
+    """item の開始時刻（アンカーのマーカーなら打つ時刻）が依存する先のアイテム（無ければ None）。
+
+    _resolve_anchors・_owner_start と同じ優先順: audio_sequence に消費された音声の連結
+    （_sequence_slot）→ 字幕の連結（_timeline_owner）→ `>>`（_start_after）→ `@` の時刻
+    （anchor(名前, at=) のマーカーは at）。時刻が Object の Cue なら持ち主、名前（アンカー名と、
+    アンカー名の Cue）なら names（アンカー名 → それを定義したアイテム。anchor() のマーカーか
+    time(name=) の Object）で引いた先。循環の検出（_detect_start_after_cycles）が読む。
+    数値の時刻・順次カーソルの位置（at の無い anchor()）は依存なし。
+    """
+    slot = getattr(item, "_sequence_slot", None)
+    if slot is not None:
+        return slot[0]
+    owner = getattr(item, "_timeline_owner", None)
+    if owner is not None:
+        return owner
+    after = getattr(item, "_start_after", None)
+    if after is not None:
+        return after
+    when = item.at if isinstance(item, _AnchorMarker) else getattr(item, "_fixed_start", None)
+    if isinstance(when, Cue):
+        if not isinstance(when._owner, str):
+            return when._owner
+        when = when._owner
+    if isinstance(when, str) and names:
+        return names.get(when)
+    return None
+
+
+def _anchor_definers(items):
+    """アンカー名 → それを定義したアイテム（anchor() のマーカー・time(name=) の Object）の表。
+
+    循環の検出（_start_dependency の names）が使う。キャッシュ再生したレイヤーのアンカーは
+    定義したアイテムがタイムラインに無いので載らない（値は定数）。
+    """
+    names = {}
+    for item in items:
+        if isinstance(item, _AnchorMarker):
+            names[item.name] = item
+            continue
+        name = getattr(item, "_anchor_name", None)
+        if name:
+            names[f"{name}.start"] = item
+            names[f"{name}.end"] = item
+    return names
+
+
 class _AnchorMarker:
-    """アンカー位置マーカー（タイムライン上の位置を記録、レンダリングなし）"""
-    def __init__(self, name):
+    """アンカー位置マーカー（タイムライン上の位置を記録、レンダリングなし）。
+
+    at が None ならレイヤーの順次カーソルの位置、そうでなければ at（数値・アンカー名・Cue）を
+    _abs_seconds で解いた時刻（anchor(名前, at=)）。
+    """
+    def __init__(self, name, at=None):
         self.name = name
+        self.at = at
         self.duration = None
         self.start_time = 0
         self.priority = 0
@@ -46,8 +539,8 @@ class Pause:
         self.duration = None
         self.start_time = 0
         self.priority = 0
-        self._until_anchor = None
-        self._until_offset = 0.0
+        # until の目標（アンカー名の Cue・秒・Cue。_until_target）。None は until なし
+        self._until = None
         # Object と共通の浮動配置属性。Pause は @ を持たない（pause.time(1) @ 3 は
         # TypeError）ので常に None。_resolve_anchors が Object と同じ経路で読むためだけに置く
         self._fixed_start = None
@@ -59,9 +552,13 @@ class Pause:
         return self
 
     def until(self, name, offset=0.0):
+        """時刻（アンカー名・秒・Cue）+ offset 秒まで空ける。
+
+        目標がカーソルより前なら間を空けない（0 尺。目標が 0 秒より前でも同じで止めない）。
+        """
         _require_time("pause.until", "offset", offset)
-        self._until_anchor = name
-        self._until_offset = offset
+        _require_when("pause.until", "name", name)
+        self._until = _until_target(name, offset)
         return self
 
     def __rshift__(self, other):
@@ -69,7 +566,7 @@ class Pause:
         return _link_after(self, other)
 
 
-def _check_until_zero_duration(items, anchors):
+def _check_until_zero_duration(project, items):
     """until() の解決結果が 0 尺以下になったアイテムを明示エラーにする。
 
     `until('mark')` は「アンカー時刻まで伸ばす」だが、アンカーが開始時刻以前に
@@ -79,13 +576,14 @@ def _check_until_zero_duration(items, anchors):
     なので、タイムライン解決の時点で「何が悪いか + どう直すか」を出す
     （監査項目6）。time()/show() は既に 0 を lo_exclusive で弾いている。
 
-    引数はタイムライン解決後の items（Object / Pause 等）と解決済み anchors。
-    _resolve_anchors の収束後（check_unresolved のブロック）で1回だけ呼ぶこと。
-    反復の途中は尺が一時的に 0 になりうるため、収束前に呼んではいけない。
+    引数は解決済みの project（目標の時刻を _abs_seconds で解く）と、タイムライン解決後の
+    items（Object / Pause 等）。_resolve_anchors の収束後（check_unresolved のブロック）で
+    1回だけ呼ぶこと。反復の途中は尺が一時的に 0 になりうるため、収束前に呼んではいけない。
+    目標が決まらない（未定義のアンカー）ものは扱わない（その検査は別にある）。
     """
     for item in items:
-        until_name = getattr(item, "_until_anchor", None)
-        if not until_name or until_name not in anchors:
+        until = getattr(item, "_until", None)
+        if until is None:
             continue
         if isinstance(item, Pause):
             # Pause はタイムライン上の間隔で、フィルタグラフに出ない。
@@ -95,16 +593,15 @@ def _check_until_zero_duration(items, anchors):
         dur = getattr(item, "duration", None)
         if dur is None or dur > 0:
             continue
-        offset = getattr(item, "_until_offset", 0.0)
-        target = anchors[until_name] + offset
+        target = _abs_seconds(project, until, partial=True)
+        if target is None:
+            continue
         who = getattr(item, "source", None) or type(item).__name__
-        offset_str = f" + {offset}" if offset else ""
         raise RuntimeError(
-            f"until('{until_name}'{offset_str}) の解決結果が開始時刻以前のため"
+            f"until({_when_text(until)}) の解決結果が開始時刻以前のため"
             f"表示尺が 0 になりました: {who}\n"
             f"  開始時刻 = {getattr(item, 'start_time', 0)} 秒 / "
-            f"アンカー '{until_name}' = {anchors[until_name]} 秒"
-            f"（オフセット込みの目標時刻 = {target} 秒）\n"
+            f"目標時刻 = {target} 秒\n"
             f"アンカーをこのアイテムより後ろに定義するか、until() をやめて "
             f"time(秒) で明示的な尺を指定してください。")
 
@@ -130,6 +627,8 @@ class Scene:
     with 内で定義したObjectはシーン相対の時刻になり、シーン終端を duration まで
     パディングすることで、複数シーンが時間軸上に順次配置される。開始位置に
     `scene:<name>` アンカーを張り、他レイヤーから参照できる。
+    scene.start / scene.end / scene.at(秒) はその時刻の Cue（持ち主は場面の名前。
+    `scene:<name>` / `scene:<name>.end` のアンカーで解く）。
     """
     def __init__(self, project, name, duration):
         if duration is None:
@@ -141,14 +640,35 @@ class Scene:
         self.duration = duration
         self._start_index = None
 
+    @property
+    def start(self):
+        """場面の頭の時刻（Cue。アンカー scene:<name>）"""
+        return Cue(f"scene:{self.name}")
+
+    @property
+    def end(self):
+        """場面の終わりの時刻（Cue。アンカー scene:<name>.end）"""
+        return Cue(f"scene:{self.name}.end")
+
+    def at(self, sec):
+        """場面の頭から sec 秒の時刻（Cue）を返す。scene.start + sec と同じ。"""
+        return self.start + _cue_seconds("scene.at", "sec", sec)
+
     def __enter__(self):
         # 開始位置にアンカー（他レイヤー/シーンからの参照点）
         _add_anchor(self.project, f"scene:{self.name}",
                     desc=f"scene('{self.name}')")
         self._start_index = len(self.project.objects)
+        # 場面の一覧（カメラ・時刻表が読む）。同じ Scene で2回入っても1つだけ
+        scenes = getattr(self.project, "_scenes", None)
+        if scenes is not None and not any(s is self for s in scenes):
+            scenes.append(self)
+        push_scope(self)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        # 文脈は例外のときも戻す（下の検査や終端アンカーの登録が失敗しても残さない）
+        pop_scope(self)
         if exc_type is not None:
             return False
         # 目安の used（確定尺のみ）で明らかな超過だけ警告する。
@@ -266,23 +786,30 @@ def _unregister_anchor_site(proj, name, owner):
         del sites[name]
 
 
-def _add_anchor(proj, name, *, desc=None):
+def _add_anchor(proj, name, *, desc=None, at=None):
     """アンカーマーカーを重複検査つきでタイムラインへ置く（anchor() / scene() 共通）"""
-    marker = _AnchorMarker(name)
+    marker = _AnchorMarker(name, at)
     _register_anchor_owner(proj, name, owner=marker, desc=desc)
     proj.objects.append(marker)
 
 
-def anchor(name):
-    """現在のレイヤー位置にアンカーを登録"""
+def anchor(name, at=None):
+    """現在のレイヤー位置（at を渡せばその時刻）に名前つきのアンカーを登録する。
+
+    at: アンカーを打つ時刻（秒・アンカー名・Cue）。None はレイヤーの順次カーソルの位置。
+    語や Object の時刻を別のレイヤーへ渡す口（anchor("答え", at=say.at("答え")) と書き、
+    別のレイヤーで cue("答え") や @ "答え" で引く）。カーソルは進めない。
+    """
     proj = current_project()
     if proj is None:
         raise RuntimeError("anchor()にはアクティブなProjectが必要です")
-    _add_anchor(proj, name)
+    if at is not None:
+        _require_when("anchor", "at", at)
+    _add_anchor(proj, name, at=at)
 
 
 class _PauseFactory:
-    """pause.time(N) / pause.until(name) でPauseを生成・登録するファクトリ"""
+    """pause.time(N) / pause.until(時刻) でPauseを生成・登録するファクトリ（時刻は秒・アンカー名・Cue）"""
     def time(self, duration):
         p = Pause().time(duration)
         if current_project() is not None:

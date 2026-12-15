@@ -26,6 +26,7 @@ from scriptvedit.cache import _file_fingerprint, _layer_cache_encode_args, _laye
 from scriptvedit.filters.video import _build_input_args, _build_video_overlay_parts, _visible_window
 from scriptvedit.objects import Object
 from scriptvedit.plugins import _EFFECT_PLUGINS
+from scriptvedit.timeline import _AnchorMarker, _anchor_refs
 from scriptvedit.warn import _warn
 
 
@@ -57,12 +58,11 @@ def _validate_cache_specs(project):
             start, end, _ = project._layers[layer_index]
             refs = set()
             for item in project.objects[start:end]:
-                until = getattr(item, "_until_anchor", None)
-                fixed = getattr(item, "_fixed_start", None)
-                if until is not None:
-                    refs.add(until)
-                if isinstance(fixed, str):
-                    refs.add(fixed)
+                # until・@・anchor(名前, at=) が参照するアンカー名（Cue の名前も拾う）
+                refs |= _anchor_refs(getattr(item, "_until", None))
+                refs |= _anchor_refs(getattr(item, "_fixed_start", None))
+                if isinstance(item, _AnchorMarker):
+                    refs |= _anchor_refs(item.at)
             # 正規リゾルバの結果だけを控える。Render pass で Object を
             # キャッシュへ置き換えても Plan の依存が失われないようにする。
             project._layer_external_anchors[spec["filename"]] = {

@@ -370,9 +370,9 @@ def test_cached_layer_restores_generated_anchors(tmp_path, monkeypatch):
         p2 = _anchor_cache_project(layer_a, layer_b, "use")
         p2.render(str(tmp_path / "out2.mp4"), dry_run=True)
         assert p2._anchors.get("A.end") == 2, p2._anchors
-        used = [o for o in p2.objects if getattr(o, "_until_anchor", None)]
+        used = [o for o in p2.objects if getattr(o, "_until", None) is not None]
         assert len(used) == 1 and used[0].duration == 2, [
-            (o._until_anchor, o.duration) for o in used]
+            (o._until, o.duration) for o in used]
     finally:
         for path in (cache_video, cache_json):
             try:

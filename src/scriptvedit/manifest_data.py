@@ -44,7 +44,7 @@ _MANIFEST_CATEGORY_MEMBERS = {
                    "sfx", "audio_viz", "voice", "narrate", "normalize_audio"],
     "シーケンス生成": ["slideshow", "transition", "video_sequence", "slide",
                        "stills", "frames"],
-    "同期・タイムライン": ["anchor", "pause", "scene", "beat_sync", "marker"],
+    "同期・タイムライン": ["anchor", "pause", "scene", "beat_sync", "marker", "cue", "Cue"],
     "グループ": ["group", "tile"],
     "図形ビルダー": ["circle", "rect", "arrow", "label", "spotlight"],
     "ノイズ": ["perlin"],
@@ -140,7 +140,8 @@ _MANIFEST_CONSTANTS = {
         "summary": "無音・無映像の時間を挿入するファクトリ（タイムラインを進める）。",
         "signature": "pause.time(seconds) / pause.until(name, offset=0.0)",
         "details": "pause.time(3) で3秒空ける。pause.until('mark.end') は"
-                   "アンカー時刻まで空ける。a >> pause.time(1) >> b のように"
+                   "アンカー時刻まで空ける（時刻は秒・アンカー名・Cue。"
+                   "pause.until(say.end + 0.5) なども書ける）。a >> pause.time(1) >> b のように"
                    "直後連結の間にも挟める。",
         "example": "pause.time(2)\npause.until('intro.end')",
     },
@@ -946,7 +947,23 @@ _MANIFEST_PARAM_META = {
                 " Project で使う（映像 Object があれば ValueError）"},
     ("Project.marker", "time"): {
         "type": "any", "required": True,
-        "desc": "秒（数値）かアンカー名の文字列（例 'q2.start'）。アンカー名はレンダ時に解決"},
+        "desc": "秒（数値）・アンカー名の文字列（例 'q2.start'）・Cue（例 cue('答え') - 1.0）。"
+                "アンカー名と Cue はレンダ時に解決"},
+    # タイムラインの時刻を受ける口（数値・アンカー名・Cue。timeline._require_when）
+    ("anchor", "name"): {"type": "string", "required": True,
+                         "desc": "アンカー名（別のレイヤーの @ '名前'・cue('名前')・until('名前') で引く）"},
+    ("anchor", "at"): {"type": "any", "default": None,
+                       "desc": "アンカーを打つ時刻（秒・アンカー名・Cue）。None はレイヤーの順次カーソルの位置。"
+                               "語の時刻を別のレイヤーへ渡す: anchor('答え', at=say.at('答え'))"},
+    ("cue", "name"): {"type": "string", "required": True,
+                      "desc": "アンカー名（anchor() の名前・time(name=) の '名前.start' / '名前.end'・"
+                              "scene の 'scene:名前' / 'scene:名前.end'）"},
+    ("Object.until", "name"): {"type": "any", "required": True,
+                               "desc": "尺を伸ばす先の時刻（アンカー名・秒・Cue。例 'intro.end' / say.end + 0.8）"},
+    ("Object.show_until", "name"): {"type": "any", "required": True,
+                                    "desc": "表示を終える時刻（アンカー名・秒・Cue）"},
+    ("Object.at", "sec"): {"type": "number", "required": True, "unit": "秒",
+                           "desc": "この Object の頭からの秒（負なら頭より前）"},
     ("Project.marker", "label"): {
         "type": "string", "required": True, "desc": "チャプター名（YouTube 目次の見出し）"},
     # choices は実装（audio.py の audio_viz）と同じ集合を参照する
@@ -1089,9 +1106,26 @@ _MANIFEST_PARAM_META = {
 
 # エントリごとの注記（AI が踏みがちな地雷。constraints の該当分をここにも展開する）
 _MANIFEST_NOTES = {
+    "cue": [
+        "Cue（後で解ける時刻）は obj.start / obj.end / obj.at(秒)・say.start / say.end / "
+        "say.at('語', nth=0)・scene.start / scene.end / scene.at(秒)・cue('アンカー名') で作る。"
+        "Cue ± 秒は Cue。同じ持ち主・同じ端の Cue − Cue は秒（float。say.start と say.at(…) は同じ端）。"
+        "端や持ち主が違う引き算は ValueError（尺は X.duration）。float(cue)・比較は TypeError",
+        "受ける口: obj @ ・until・show_until・pause.until・p.marker・anchor(名前, at=)。"
+        "図の中の秒（annotate などの at=・sfx(at=)）は float だけなので、語へは Cue − Cue で渡す"
+        "（t0 = say.start; a.box(r, at=say.at('語') - t0); a.build().show(3) @ t0）",
+        "say.at('語') は narrate(..., backend='voicevox') と明示した語りだけ（tts_marks で引く。"
+        "控えの marks.json が無くエンジンにも届かなければ ConnectionError）。切り出し・速度・ループ"
+        "など時間を変える op を付けた音声では、タイムラインを解くときに ValueError。"
+        "近似の語は p.audit() の info cue-approx",
+        "別のレイヤーへは名前で渡す（anchor('答え', at=say.at('答え')) → 別のレイヤーで "
+        "cue('答え') - 0.8）。未定義の名前・0 秒より前・循環（名前を通るものも）は解くときに "
+        "RuntimeError（pause.until の目標だけは、カーソルより前なら間を空けないだけ）",
+    ],
     "Project.marker": [
-        "time にアンカー名（'q2.start' 等）を渡すと、レンダ時（タイムライン解決の後）に"
-        "時刻へ解決される。存在しない名前は候補つきの ValueError",
+        "time にアンカー名（'q2.start' 等）や Cue（cue('答え') - 1.0 等）を渡すと、レンダ時"
+        "（タイムライン解決の後）に時刻へ解決される。存在しない名前は候補つきの RuntimeError"
+        "（アンカーの解決と同じ）",
         "アンカーはレンダでしか解決されないため、render() 前の export_chapters() / "
         "export_metadata() は dry_run でタイムラインを解決してから書き出す",
     ],
@@ -1631,7 +1665,12 @@ _MANIFEST_EXAMPLES = {
                 "subtitle_max_chars=14, subtitle_safe_area=0.05)"),
     "group": "g = group(obj_a, obj_b)\ng <= move(x=lambda u: u)",
     "pip": "video <= pip(x=0.75, y=0.75, scale=0.3, radius=12)",
-    "anchor": "obj.time(3, name='intro')\npause.until('intro.end')",
+    "anchor": ("obj.time(3, name='intro')\npause.until('intro.end')\n"
+               "anchor('答え', at=say.at('答え'))   # 語の時刻を別のレイヤーへ（cue('答え') で引く）"),
+    "cue": ("say = narrate('売上は三年で十二倍になった。', backend='voicevox')\n"
+            "mark.show(2) @ (say.at('十二倍') - 0.7)     # 語の 0.7 秒前に置く\n"
+            "anchor('十二倍', at=say.at('十二倍'))       # 別のレイヤーへ渡す\n"
+            "bgm2 @ (cue('十二倍') - 0.8)               # 別のレイヤーで（cue は名前から）"),
     "scene": "with scene('導入', 5.0):\n    ...",
     "flow_graph": ("g = flow_graph({'lb': {'label': 'ロードバランサー', 'shape': 'box'},\n"
                    "                's1': {'label': 'サーバー1'}, 's2': {'label': 'サーバー2'}},\n"
@@ -1688,6 +1727,23 @@ _MANIFEST_CONSTRAINTS = [
                 "t.show(4) は 4 秒の位置（音声の後ろ）に出る。音声と字幕を同時に出すなら、"
                 "字幕の text() を先に作ってから音声 Object を作る（または narrate() を使う）。"
                 "priority が同じ Object は登録順に重なり、後に登録したものが上になる。",
+    },
+    {
+        # Cue（後で解ける時刻）の引き算は、レイヤーを実行した時点で秒へ畳む（timeline.py の
+        # Cue.__sub__）。持ち主の尺・タイムラインで後から変わる差を秒にすると、古い秒が
+        # 残って語から外れるので、同じ持ち主・同じ端の差だけを秒にする
+        "id": "cue_difference_same_owner",
+        "topic": "タイムライン",
+        "severity": "info",
+        "applies_to": ["cue", "Object.at", "anchor"],
+        "text": "Cue − Cue が秒（float）になるのは、同じ持ち主・同じ端の Cue どうしだけ"
+                "（say.at('語') − say.start・obj.at(2) − obj.start）。頭と終わりの差（端が違う）や"
+                "別の Object・アンカーとの差は、尺やタイムラインが決まるまで分からないので "
+                "ValueError（尺は X.duration で取る）。図の中の秒（annotate・timeline・chart などの "
+                "at=・sfx(at=)）は float だけを受けるので、語に合わせるときは図を置く時刻 t0 を Cue で"
+                "決め、at=say.at('語') - t0 のように Cue − Cue で秒にして渡す。"
+                "タイムラインの口（@・until・show_until・pause.until・p.marker・anchor(名前, at=)）は "
+                "Cue をそのまま受け、タイムラインを解くとき（timeline._abs_seconds）に秒になる",
     },
     {
         "id": "group_time_is_sequential",
@@ -1988,6 +2044,9 @@ _MANIFEST_USAGE = {
         "policy": "+fade(1.0) / -fade(1.0)             # +op=force, -op=cache off",
         "slice": "clip = Object(src)[2:5]              # 素材時間2〜5秒を切り出し（表示尺=3秒が既定。負値は末尾相対、stepは不可）",
         "place": "clip @ 12                            # タイムライン12秒に絶対配置（非進行）。@ 'intro.end' でアンカー参照可",
+        "cue": "mark @ (say.at('語') - 0.7)            # Cue（後で解ける時刻）: obj.start / obj.end / obj.at(秒) / "
+               "say.at('語') / cue('名前')。@・until・show_until・pause.until・p.marker・anchor(名前, at=) が受ける。"
+               "語りの文を直すと、語に着いた物が付いて動く",
         "sequence": "a >> b                             # b を a の終了直後に開始。a >> pause.time(0.5) >> b で間も可（要・先行の尺確定）",
         "repeat": "clip * 3                             # 3回連続再生（表示尺=実効尺×3。映像loop+音声aloop）",
         "reverse": "-clip                               # 逆再生（reverse()の糖衣。音声は反転されない）",

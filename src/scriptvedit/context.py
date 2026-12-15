@@ -39,6 +39,12 @@ _exec_stack = []
 # context は project を import できないため、型判定だけを逆方向に注入する。
 _project_class = None
 
+# 文脈のスタック（`with scene(...)` の入れ子。名札の文脈 `with tag(...)` も同じ列に積む）。
+# 中身は入った順の文脈オブジェクト（Scene など）。レイヤー .py の実行の頭で
+# swap_scope([]) により退避して空にし、終わったら戻す（project.py の
+# _exec_layer_body。from_project の子のレイヤーも同じ経路を通る）。
+_scope = []
+
 
 def current_project():
     """現在の Project を返す（無ければ None）。"""
@@ -69,6 +75,34 @@ def exec_parent():
 def in_layer_exec():
     """レイヤーファイルの exec 中なら True。"""
     return bool(_exec_stack)
+
+
+def push_scope(entry):
+    """文脈へ入る（`with scene(...)` の __enter__ が呼ぶ）。"""
+    _scope.append(entry)
+
+
+def pop_scope(entry):
+    """文脈から出る（__exit__ が例外のときも呼ぶ）。entry から内側を全部外す。
+
+    entry が積まれていなければ何もしない（二重に出ても壊れない）。
+    """
+    for i in range(len(_scope) - 1, -1, -1):
+        if _scope[i] is entry:
+            del _scope[i:]
+            return
+
+
+def swap_scope(scope):
+    """文脈のスタックを scope（list）へ差し替え、それまでのスタックを返す。
+
+    レイヤーの実行の頭で swap_scope([]) し、終わったら返した値で戻す
+    （外側の `with scene(...)` の文脈を、別のレイヤーや from_project の子へ持ち込まない）。
+    """
+    global _scope
+    old = _scope
+    _scope = scope
+    return old
 
 
 def register_project_class(cls):

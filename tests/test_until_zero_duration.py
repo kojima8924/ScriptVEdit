@@ -17,7 +17,7 @@ import os
 import pytest
 
 from scriptvedit import Project
-from scriptvedit.timeline import Pause, _check_until_zero_duration
+from scriptvedit.timeline import Cue, Pause, _check_until_zero_duration
 
 _LAYER_SRC = """from scriptvedit import *
 
@@ -54,17 +54,23 @@ def test_until_resolving_to_zero_is_detected(tmp_path):
 def test_until_resolving_to_positive_duration_is_ok(tmp_path):
     """通常ケース（アンカーが後ろにある）は素通り"""
     p = _resolved_project(tmp_path, start=1)
-    target = [o for o in p.objects if getattr(o, "_until_anchor", None)]
+    target = [o for o in p.objects if getattr(o, "_until", None) is not None]
     assert target and target[0].duration == 2
-    _check_until_zero_duration(p.objects, p._anchors)
+    _check_until_zero_duration(p, p.objects)
 
 
 def test_unresolved_anchor_is_left_to_the_existing_check():
     """未定義アンカーはここでは扱わない（既存の「未定義のアンカー」検査の担当）"""
     item = Pause()
-    item._until_anchor = "missing"
+    item._until = Cue("missing")
     item.duration = 0
-    _check_until_zero_duration([item], {})       # 何も起きない
+    _check_until_zero_duration(Project(), [item])     # 何も起きない
+    # Pause でなくても、目標が決まらない（未定義の）ものは扱わない
+    other = type("Item", (), {})()
+    other._until = Cue("missing")
+    other.duration = 0
+    other.start_time = 0
+    _check_until_zero_duration(Project(), [other])
 
 
 def test_negative_duration_is_also_rejected(tmp_path):
@@ -78,4 +84,6 @@ def test_items_without_until_are_ignored():
     """until を持たないアイテムの 0 尺には介入しない（別の意味を持つため）"""
     item = Pause()
     item.duration = 0
-    _check_until_zero_duration([item], {"m.end": 3})
+    p = Project()
+    p._anchors = {"m.end": 3}
+    _check_until_zero_duration(p, [item])

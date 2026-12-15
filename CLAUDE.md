@@ -18,6 +18,12 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   `obj * n` リピート / `-obj` 逆再生（`reverse()` の糖衣）。
   **`-` は被演算子で意味が変わる**: Transform / Effect（とそのチェーン）なら policy="off"、
   Object なら逆再生。スライス・`* n`・`-obj` は Object を破壊的に変更して同じ Object を返す。
+- **Cue（後で解ける時刻）**: `obj.start` / `obj.end` / `obj.at(秒)`・`say.start` / `say.at("語")`
+  （narrate の語り。持ち主は `say.audio`）・`scene.start` / `scene.end` / `scene.at(秒)`・
+  `cue("アンカー名")`。`Cue ± 秒` は Cue、同じ持ち主・同じ端の `Cue − Cue` は秒（float）。
+  `@`・`until`・`show_until`・`pause.until`・`p.marker`・`anchor(名前, at=)` が数値・アンカー名・
+  Cue を受け、図の中の秒（図の `at=`・`sfx(at=)`）は float だけ（語へは `Cue − Cue`）。
+  語りの文を直すと、語に着いた物が付いて動く（§5「Cue」）。
 - レイヤー .py の中で作った `Object` は exec 中に `Project` へ**自動登録**される。
   `p.objects.append()` の手動追加はしない（render 時のレイヤー再実行で消える）。
 - **タイムラインの順次カーソルはレイヤーごとに 0 秒へリセットされる**
@@ -58,8 +64,8 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(41) / `transforms`(8) / `audio_effects`(7) / `factories`(48) /
-  `objects`(19) / `object_methods`(9) / `project_methods`(15) / `expr`(101) / `plugins`(3)
+- `effects`(41) / `transforms`(8) / `audio_effects`(7) / `factories`(49) /
+  `objects`(20) / `object_methods`(10) / `project_methods`(15) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
 組み立て役を返すファクトリ（annotate / chart / flow_graph / flow_tree / glint / globe /
@@ -161,7 +167,8 @@ scriptvedit 内の import（パッケージ本体・相対 import・関数の中
 
 - `context.py` は **scriptvedit 内 import ゼロの葉**。`current_project()` /
   `activate()` / `push_exec()` / `pop_exec()` / `exec_parent()` / `in_layer_exec()` /
-  `is_project()` を持つ。
+  `is_project()` と、文脈のスタック `_scope`（`with scene(...)` の入れ子）の
+  `push_scope()` / `pop_scope()` / `swap_scope()`（レイヤーの実行の頭で `swap_scope([])` する）を持つ。
   ここに依存を足すと集約した意味が消えるので、**絶対に import を増やさない**。
 - `warn.py`（`_warn` / `_WARN_LOCK`）も同じ扱いの葉。レイヤーキャッシュを
   `layercache.py` へ分離したとき「project.py を import せずに警告を出す」必要が生じて
@@ -1206,6 +1213,70 @@ segments → parallel の一方向で、逆向きにしない）。
 **フィルタ文字列に埋まったパス（drawtext の fontfile・textfile、mask の movie= など）は
 書き換えない**（エスケープ規則がフィルタごとに違い安全に取り出せない）ので、フォントや
 リポジトリの置き場所が違う別マシンでは同じ Project でも鍵が変わる（docstring に明記）。
+
+### Cue（後で解ける時刻。`timeline.py`）
+
+- **絶対秒へ解く関数は `timeline._abs_seconds(project, value, *, what, partial, allow_negative)` の1つだけ**。
+  数値はそのまま、アンカー名は `project._anchors` の値そのまま（int のこともある）、Cue は持ち主の端 + offset
+  （Object は `start_time` と `duration`、audio_sequence に消費された音声は連結の開始 + 連結の中の位置
+  （`_sequence_slot`）、アンカー名の Cue は `_anchors`）。`_resolve_anchors` は `partial=True`（未確定は None →
+  前の値を据え置く）、収束後の読み手（`check_unresolved` の検査・`chapters._resolve_marker_time`・audit）は
+  `partial=False`（未定義は候補つき・0 秒より前・循環・タイムラインに無い持ち主は RuntimeError、型違いは
+  TypeError）。`allow_negative=True` は `pause.until` の検査だけ（目標がカーソルより前なら間を空けないだけなので、
+  0 秒より前も止めない。前からの決まりで、名前 + offset の形を base M3 で `cue(名前) + 秒` に直しても変わらない）。
+  **領域ごとの解決関数や時刻のタプルを作らない**（カメラ・mute も `_require_when` と `_abs_seconds` を呼ぶ）。
+  受け口の検証は `timeline._require_when(fn, name, value)`（数値は 0 以上の有限、名前は空でない str、Cue）。
+- **秒の型（int / float）は書き方で決まり、同じ時刻なら同じコマンドの文字列にする**（型が違うと `d=3` と
+  `d=3.0` のように文字列が変わり、同じ絵なのに render_key・スナップショットが変わる）。Cue を使わない書き方は
+  前と同じ式: `@ 数値` は `float(数値)`、`@ "名前"` は `_anchors` の値そのまま、`until("名前", offset)` は
+  `Cue(名前, None, offset)` で持って「`_anchors` の値 + offset」（offset の既定 0.0 も足す）。Cue はこれに
+  合わせる: Cue の offset の既定は **int の 0**（ずらしを書かない Cue を解いた秒は端・アンカーの値の型のまま）、
+  `@`・`anchor(名前, at=)` は `timeline._placement_value`（数値とずらしのある Cue は float、名前とずらしの無い
+  Cue は値そのまま。`@ "a.end"`・`@ cue("a.end")`・`@ a.end` が同じ、`@ 3`・`@ (a.end + 1)` が同じ）、
+  until は `timeline._until_target` が Cue にも offset（既定 0.0）を必ず足す（`until(a.end)` と
+  `until("a.end")` が同じ float）。数値の `@ 2` と名前の `@ "a.end"` が同じ秒で型が違うのは前から。
+  回帰は `tests/test_cue.py` の `test_same_time_gives_same_commands`（dry_run のコマンドまで比べる）。
+- repr（＝ `_sig()`）はアドレスを出さない（`_layer_structure_signature` が until を repr で比べる）。
+  Object の Cue は「<time(name=) の名前 か #n>.<端>±<秒 小数6桁>」、アンカー名の Cue は「<アンカー名>±<秒>」
+  （点の時刻なので端を付けない。`q2.end` のように名前が端を含み、名前つきの Object の `b.end` と
+  `cue("b.end")` は同じ repr になる）。`#n` はレイヤーの1回の実行の中で Cue の持ち主になった順
+  （`timeline._cue_number`。`Project._exec_layer` が `_cue_no_next` を 0 に戻す。キャッシュ再生で前のレイヤーを
+  実行しなくても後のレイヤーの番号が変わらない）。名札（base M2）が入ると名札の ID に置き換わる。
+- `Cue − Cue` はレイヤーの実行時に秒へ畳むので、同じ持ち主・同じ端だけ（端・持ち主が違えば ValueError。
+  尺は `X.duration`）。`float(cue)`・比較は TypeError。図の中の秒（図の `at=`・`sfx(at=)`）に Cue の
+  受け口は作らない（語へは `Cue − Cue`）。
+- 語の Cue（`Narration.at("語")`）は `tts_marks(同じ引数).time_of("語")` を offset に持ち、`_word` に
+  (語, nth, 精度, 文) を控える。narrate に `backend="voicevox"` を明示したときだけ（`Narration._tts`）。
+  語の秒は wav と同じ鍵の marks.json から読む（**dry_run もキャッシュに依らない**: 控えが無くエンジンにも
+  届かなければ ConnectionError。仮の表記にしない）。持ち主か連結の持ち主に時間を変える op（state.py の
+  `_TIME_SHIFT_EFFECTS` / `_TIME_SHIFT_AUDIO_EFFECTS`。audit の sfx の発音区間と同じ集合）があれば解くときに
+  ValueError。精度 approx の語は audit の info `cue-approx`（`Project._word_cues`。パスごとに作り直す。
+  キャッシュ再生したレイヤーの語はまだ控えに無いので出ない。base M2 でレイヤーキャッシュのメタに控える）。
+- `audio_sequence` は消費した音声に、連結の中の位置 `_sequence_slot = (連結の Object, 頭からの秒)` を控える
+  （字幕の `_timeline_owner`・`_timeline_offset` と同じ値）。**配置の控え（`_timeline_owner`）とは分ける**:
+  `_sequence_slot` を読むのは Cue（`_owner_start`・`_check_word_owner`）と循環の検出だけで、
+  `_resolve_anchors` の配置は読まない。消費した音声を `time()`・`@` でタイムラインへ戻すと
+  `_ensure_registered` が外し、戻した位置に置き、その Cue も戻した位置で解く（同じ控えに置くと、戻した音声が
+  連結の位置へ黙って固定された）。
+- `_detect_start_after_cycles` は開始時刻の依存を1本の鎖でたどる（`timeline._start_dependency`）:
+  `_sequence_slot`・字幕の `_timeline_owner`・`>>`・`@` と `anchor(名前, at=)` の時刻（Object の Cue なら持ち主、
+  アンカー名・アンカー名の Cue なら、その名前を定義した anchor() のマーカーか time(name=) の Object。
+  表は `timeline._anchor_definers`）。名前の先までたどらないと、値が動かない循環（`a @ cue('x')` と
+  `anchor('x', at=a.start)`）を固定点反復が初期値（0 秒）のまま「収束した」と受け取る。
+- Cue の書き方はどの鍵にも入らない（解いた秒だけがコマンドに出る。型の決まりは上）。レイヤーキャッシュの
+  外部アンカーの控えは Cue の名前と `anchor(名前, at=)` の参照も拾う（`timeline._anchor_refs`）。
+- **レイヤーの実行中に打った marker は、そのレイヤーの実行ごとに打ち直す**（`chapters.marker` が
+  `Project._layer_markers[レイヤー]` にも控え、`_exec_layer` の頭で `chapters._forget_layer_markers` が前の回の分を
+  `_markers` から外す）。Plan pass の分を残すと、持ち主が Plan pass の Object の Cue が Render pass で解けない。
+  キャッシュ再生したレイヤーは Render pass で実行し直さないので、Plan pass の終わりに
+  `chapters._settle_layer_marker_cues` が Object の Cue だけ秒にしておく（名前は再生でもアンカーが戻る）。
+  Render pass でも `_check_marker_anchors` の直後に同じ関数で秒にする（部分レンダは、その後で窓の外の
+  web Object を `objects` から外す（`_prune_window_invisible_web_objects`）ので、外した後では持ち主が
+  見つからず、チャプターを作る所・後の `export_chapters` で解けない）。
+  `_layer_markers` は `_reset_runtime_state` で空にしない（空にすると `_markers` に残った分を外せなくなる）。
+- 場面: `Scene.__enter__` が `proj._scenes` に登録し、文脈のスタック（`context.py` の `push_scope` /
+  `pop_scope`。レイヤーの実行の頭で `swap_scope([])` し、from_project の子へ持ち込まない）に積む。
+  `__exit__` は例外でも文脈を戻す。`scene.start` / `end` / `at` は名前（`scene:名前` / `scene:名前.end`）の Cue。
 
 ### 検査系（viz.py / p.inspect()）は本体の規則を再実装しない
 
