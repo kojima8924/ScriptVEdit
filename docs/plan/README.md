@@ -271,7 +271,7 @@ chart に `figure.head(t)` → (x, y) を足す（smallfigs M3。timeline の `f
 3. **Natural Earth の 1:50m（陸と国境）を同梱する。** 同梱の素材・データの例外は「1:110m の陸」と「1:50m の陸と国境」の2つになる（どちらもパブリックドメイン。出典・利用条件・元データの SHA-256 を `NOTICE.md` と PNG / データの中に控える。作り直しの道具を `scripts/` に置く）。CLAUDE.md §5 の「唯一の例外」の記述は map M1 で直す。
 
 ### 8.3 見本を見てから決めるもの
-年号の札は「西暦に下線」と `wipe` で足りるか、`Slots.rotate`（ずらしの表）を作るか、カメラの傾きの画角（30°）と上限（45°）。`framed_text` の既定の形は smallfigs M2 の見本で長方形（`'box'`）に決めた（area_smallfigs.md §10）。
+年号の札は「西暦に下線」と `wipe` で足りるか、カメラの傾きの画角（30°）と上限（45°）。`framed_text` の既定の形は smallfigs M2 の見本で長方形（`'box'`）に、`Slots.rotate`（ずらしの表）は smallfigs M4 の見本で作らないことに決めた（area_smallfigs.md §10。ずらしは既存の slots で書く）。
 
 ## 9. 利用側の動画プロジェクトの載せ替え
 

@@ -1,13 +1,13 @@
 # 領域の方針: 時間と数の小さな図（年の物差し・決め言葉の枠・対数の軸・ずらしの表）
 全体の方針は README.md、領域をまたぐ決まりは裁定 T1〜T30（README.md の §5 と同じ番号）が正。
 
-結論: **新しい図は `framed_text` だけ**。年の物差しは `Timeline.cursor`、桁は `chart(y_scale="log")`、ずらしは `Slots.rotate`。年号札・換字・判に専用の図は作らない（年号札は `framed_text(lines="b")`、判は `framed_text(draw=0, fade=0)` ＋ `rotate`）。共有部品は `fk.plate`・`fk.cut_path`（T11）。
+結論: **新しい図は `framed_text` だけ**。年の物差しは `Timeline.cursor`、桁は `chart(y_scale="log")`、ずらしは既存の slots の行と set・mark・link（`Slots.rotate` は M4 の見本で見送り）。年号札・換字・判に専用の図は作らない（年号札は `framed_text(lines="b")`、判は `framed_text(draw=0, fade=0)` ＋ `rotate`）。共有部品は `fk.plate`・`fk.cut_path`（T11）。
 
 ## 1. ねらい
 - **戻れる物差し**: 年が戻ると印が戻り、板の数字も数え下がる。高さ 110px に入る。
 - **線が先・字が後**: 既存の部品では書けない。最後のコマは text_image と同じ画素。
 - **対数の軸では動きも対数**: 線の先・今の値の札・zoom が桁の空間で進む。目盛りは「1,750億」。
-- **帯が滑るずらしの表**: シーザーも、字ごとにずらしが変わるヴィジュネルも書ける。
+- **ずらしの表**: シーザーも、字ごとにずらしが変わるヴィジュネルも、既存の slots で書ける（帯は滑らせない）。
 
 ## 2. 書き方
 ```python
@@ -26,8 +26,7 @@ c.series([(1958, 1e3), (2012, 6e7), (2020, 1.75e11)], dur=5, readout=True, value
 ```python
 s = slots(cell=56)
 s.row("plain", 26, values=list(AZ), index=False)
-s.row("cipher", 26, values=list(AZ), index=False)
-s.rotate(1.0, "cipher", 3)  # 下の行が3つ左へ回る
+s.row("cipher", 26, values=list(AZ[3:] + AZ[:3]), index=False)  # 3つずらした行
 s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 ```
 
@@ -88,10 +87,9 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
   - 大きい値の字（修正の2回目で直した）: float の整数は 2^53 を超えると正確でなく、1e38 の目盛りが「99,999,999,999,999,997,748,…」になり、桁区切りの字の幅で 1e31 を超える系列は 1080p でも枠の幅が足りず build が止まった。`_LOG_EXP_ABOVE = 1e15` 以上は目盛り・既定の札とも `_exp_text` の指数の表記（1e20・1.23e26）。`{ja}`・`{short}` は一番大きい単位で割った仮数が 1e15 以上（`{ja}` は 1e31 以上、`{short}` は 1e27 以上）なら単位を付けず値ごと有効 3 桁の指数の表記（`_UNIT_EXP_ABOVE`。札の幅の見積もり `_unit_samples` も「8.88e88」の形を測る）。`{v}` は数のまま渡す（書式の指定 `{v:.3g}` が効くように）ので、1e16 未満の整数は int（有効 9 桁の整数は 1e16 未満なら float で正確）、1e16 以上は Python の表記「1e+20」で、README に書いた。
   - 金型は `tests/golden/chart/log.png`（線・今の値の札・基準線）と `log_zoom.png`（階段・寄りの途中）。字は `{short}` と ASCII だけなので同梱の自作フォント `svtm_block.ttf` で描き、環境に依らず見張る。
 
-**Slots.rotate(at, row, k, \*, dur=0.6)**
-- 行の中身が k 箱ぶん左へ巡回する（負は右）。動く間の中身は行の箱の左端〜右端で切り（label の上を通さない）、反対の端から現れる。印・番号・針は箱に残る。
-- elide・capacity・ghost のある行、fill した行、同じ行の出来事との重なりは ValueError。
-- 任意の換字表は、値を入れた行と link・set で書く。
+**ずらしの表（M4。`Slots.rotate` は作らない）**
+- シーザーは、平文の行と値を k ずらして入れた暗号の行を並べ、mark と link で1字ずつ示す（set を左から順に掛けて表を書き換える見せ方もできる）。ヴィジュネルは鍵・平文・暗号の3行で、列ごとに mark・link（札に +k）・set。k を数えて進むことは、`index_base=0` の行の上の針（read）で見せる。手順は README の slots の節。
+- 任意の換字表も、値を入れた行と link・set で書く。
 
 ## 4. 中の作り
 - **`framekit.py`**（refactor M2 が作った物を使う。T20）
@@ -100,25 +98,23 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 - **`fx_timeline.py`**: `_Axis.value_at(x)`（`x()` の逆）。`_end_time` に最後の動き。`_resolve` が stops の x・板の寸法と y を scene に載せる。`_Renderer.frame` の署名に（印の x・板の字・不透明度）、`_draw` の最後に丸 → 板。`_params` に `"cursor"`（あるときだけ）。fonts に `fk.font_ref`。
 - **`fx_chart.py`**: 札の板は refactor M2 が `fk.plate` に置き換え済み。新 `figure.head(t)`（`_Renderer.head` と `py` から。対数は `_YScale` を通す）。新 `_YScale`（値 → 位置・逆・補間）を `_Renderer.py`・`view`・`head` の点の間・build の `y_of`・`_y_range`・`_y_ticks` に通す。新 `_log_ticks`、補助線は `_base_layer`。kind は `series()` で弾く。書式は `_check_format` の fields と `_value_text`・`_y_text`、新 `_ja_text`・`_short_text`。
 - **新 `fx_framedtext.py`**: import は framekit・stillseq（`_resolve_fps`・`_fps_fraction`）・validate（SCC の外）。線の中心の道筋を `fk.cut_path` で切り、各線分を幅 line_width の塗りの矩形（`fk.rect`。角の側の端は line_width/2 延ばし、伸びる先は延ばさない）として不透明の色で1枚の層に描き、層を線の色の α で重ねる（完成形は `fk.rect(width=)` の枠と同じ画素）。長さ 0 は描かない。描画役は `fk.renderer_draw`、動かないコマは前のコマを返す。コマの秒は i / fps の float なので、draw + fade（線は draw）に 1e-9 秒の内で届いたコマは完成形 (線 1, 字 1) にそろえる（`_progress`。そろえないと 24fps・draw=0.08・fade=0.17 のような組で最後のコマの不透明度が 0.9999999999999999 になる）。`fk.build(kind="framed_text", fonts=[Sprite], text=fk.text_meta(…), parts=[dict(name="text", rect=text_box, at=draw + fade, text=Sprite.meta["content"], size=size)])`（T4・T10）。`__init__.py` に再エクスポート。
-- **`fx_slots.py`**: 行全体の新しい種類 `"rotate"`（i・j・p を持たない）なので、`anims` を読む所の全部に分岐が要る: `_busy_now`、計画の `changes`（950行〜）、1601・2114・2677〜2682行、`state()`。
 - 文書: CLAUDE.md §5 の図の表、README（西暦の札・判・物差し・換字）、`manifest_data.py` の notes と choices。
 
 ## 5. 鍵・dry_run・キャッシュ・版定数
 - どれも `framekit.build` を通る（dry_run・原子的な書き込み・cold / warm 一致）。
 - **既存の画素を変えない**ので今の版定数（framekit・chart・timeline・slots）は据え置く。変わるならその図の版を上げる。
-- 同一出力なら同一鍵: `cursor`・`y_scale`・rotate は使うときだけ params に入る。framed_text の line_color は解いた色を入れる。板の位置・目盛りの間引きは鍵に入れず、変えたら版を上げる。part は鍵に入らない。
+- 同一出力なら同一鍵: `cursor`・`y_scale` は使うときだけ params に入る。framed_text の line_color は解いた色を入れる。板の位置・目盛りの間引きは鍵に入れず、変えたら版を上げる。part は鍵に入らない。
 - 新しい版定数は `_FRAMED_TEXT_VER`（金型 `tests/golden/framedtext/`）。
 
 ## 6. 壊す互換
 無い（足すだけ）。
 
 ## 7. テストと受け入れ条件
-- 既存の金型・スナップショットが update なしで通り、cursor・log・rotate を使わない図の鍵が変わらない。
+- 既存の金型・スナップショットが update なしで通り、cursor・log を使わない図の鍵が変わらない。
 - framekit（tests/test_framekit.py）: `fk.plate` が今の `_make_text` の板と画素まで同じ。`width=` で幅が固定。`fk.cut_path` の長さ 0・途中・全長超。
 - cursor: §2 の 1920×110 の例が通る。印の x が `figure.cursor(t)` と一致。戻る動きで字が減る。省いた区間を渡る。板の寸法が全コマで同じ。収まらない高さは要る px を言う ValueError。順に描いたコマと単独のコマが画素まで同じ。
 - framed_text: t = draw/2 で線の長さが全長の 0.875（±1px）・字は α 0。最後のコマの text_box の切り出しが `fk.label` の Sprite と一致し、枠は `fk.rect(width=)` と一致。lines 3種。`draw=0, fade=0` は1コマで完成形と同じ画素。`draw=0` だけ・`fade=0` だけも通る。part が1件付く。
 - chart: 10 の累乗の目盛りが等間隔。線の先（`figure.head(t)`）が描いた線の上（±0.5px）。zoom の途中の範囲が log の空間で線形。`{ja}`・`{short}` は §3 の例どおり。
-- slots: rotate の後の `state(t)` が巡回した並び。3回続けた rotate が通る。動く中身が label に掛からない。
 - 金型（skip の理由に「フォント」）。スナップショットに framed_text を1件（番号は入れる順。`_FIGURE_FONT_DEPENDENT_TESTS`）。§3 のエラーは `tests/test_errors.py`。describe の件数。
 - 段ごとに見本を書き出し、コマを目で確かめる。
 
@@ -127,7 +123,7 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 - **M1 中**: `Timeline.cursor`（実装済み。金型 `tests/golden/timeline/cursor*.png`。字は数字だけなので同梱の自作フォント `svtm_block.ttf` で描き、環境に依らず見張る）
 - **M2 小**: `framed_text`（実装済み。金型 `tests/golden/framedtext/` の4枚。字は同梱の自作フォント `svtm_block.ttf` の ASCII で、環境に依らず見張る。スナップショット test143）
 - **M3 中**: chart の対数の軸と書式、`figure.head(t)`（T29）（実装済み。金型 `tests/golden/chart/log*.png` の2枚。字は同梱の自作フォント `svtm_block.ttf` で、環境に依らず見張る）
-- **M4 中**: `Slots.rotate`。**見本の後に採否**（T17）。先に、使う暗号の手順を既存の部品で README に書く
+- **M4**: `Slots.rotate` は**見送り**（T17。見本で決めた。§10）。既存の部品で書くシーザー／ヴィジュネルの手順を README の slots の節に書いた
 
 ## 9. やらないこと・後回し・決めてもらうこと
 やらない: 年号札・換字・判の専用の図、和暦への変換、筆順のデータ、framed_text の出口の動きと角丸、cursor の2本目、x の対数、log の面・棒・ローソク足。
@@ -138,7 +134,6 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 
 決めてもらうこと:
 1. 年号札は「西暦に下線」と「`wipe` で出す字」で足りるか。足りなければ write を作る。
-2. `Slots.rotate` を作るか（静的にずらした2行と link だけでよいか）。M4 の見本で。
 
 ## 10. 採らなかった案と理由（短く）
 - `'box'` を削る: 要望が「細線の長方形」。3種は同じ描画。
@@ -158,3 +153,4 @@ s.mark(2.2, "plain", 8).link(2.4, ("plain", 8), ("cipher", 8))
 - **T12**: 物差しは場面の外か、中なら `sc.screen(r)` で画面に固定する。
 
 未解決: 無い（旧1 は T20・refactor M2、旧2 は T29、旧3 は T30 で決まった）。
+- `Slots.rotate`（帯が滑って端から戻る。旧・決めてもらうこと2。M4 で決めた）: 既存の部品だけでシーザー（ずらした2行＋mark・link、set を左から掛ける、針で3つ数える）とヴィジュネル（3行＋札 +k、針で鍵の数だけ数える）の見本を 1280×720 で書き出して見た。止め絵の2行でも「A の下に D」「右端に A・B・C」でずれと巡回が読め、ヴィジュネルは列ごとにずらしが変わるので帯を何度も滑らせるより針で数える方が分かりやすい。書く手間もシーザーで1行多いだけ。弱いのは端を回る所（針が Z から A へ飛ぶ）だけで語りで補える。得られる絵1つに対して `fx_slots.py` の `anims` を読む全部の所に分岐が要るので見送る。帯や円盤を道具として語る台本が出たら、その台本の見本で考え直す。

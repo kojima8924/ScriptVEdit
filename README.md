@@ -1798,6 +1798,31 @@ u.swap(2.2, "arr", 1, 2)                           # 上下に分かれた弧で
 - 重さ: 1コマの描画は平均 1〜3ms（1080p 全面でも最大 15ms）。1 秒ぶんの生成は ffmpeg 込みで 0.2〜0.3 秒
 - 描かないもの: 番地・16進のダンプ・命令、特定の OS の停止画面の意匠、点滅・ノイズ
 
+ずらしの暗号（シーザー・ヴィジュネル）は、字を入れた行を並べて `set`・`mark`・`link` で書く（行の中身を巡回させる部品は無い）。暗号の行を平文と同じ並びで始めて `set` を左から順に掛けると3つ先の字へ入れ替わり、ヴィジュネルは列ごとの `link` の札にずらしの数を出す。
+
+```python
+AZ = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+c = slots(cell=38, gap=6, value_size=28)              # 26 箱を 1280px の幅に収める
+c.row("plain", 26, label="平文", values=AZ, index=False)
+c.row("cipher", 26, label="暗号", values=AZ, index=False)
+for i in range(26):                                   # 左から順に 3 つ先の字へ入れ替える
+    c.set(0.5 + 0.05 * i, "cipher", i + 1, AZ[(i + 3) % 26])
+c.mark(2.5, "plain", 24).mark(2.5, "cipher", 24)      # X → A（端を回って A へ）
+c.link(2.5, ("plain", 24), ("cipher", 24))
+
+v = slots(cell=72, gap=10)                            # 鍵 KEY で ATTACK → KXRKGI
+v.row("key", 6, label="鍵", values=list("KEYKEY"), index=False)
+v.row("plain", 6, label="平文", values=list("ATTACK"), index=False)
+v.row("cipher", 6, label="暗号", values=[""] * 6, index=False)
+for i, (k, out) in enumerate(zip([10, 4, 24, 10, 4, 24], "KXRKGI")):
+    t = 0.5 + 1.1 * i
+    v.mark(t, "plain", i + 1).mark(t, "key", i + 1, color="muted")
+    v.link(t + 0.1, ("plain", i + 1), ("cipher", i + 1), label=f"+{k}")
+    v.set(t + 0.5, "cipher", i + 1, out)
+```
+
+ずらしを「数えて進む」動きで見せるなら、A〜Z の行（`index_base=0`）の上で `read(at, "abc", 平文の字, dur=0)` の後に `read(at, "abc", 平文の字 + k, dur=0.12 * k)` と針を歩かせ、着いた字を暗号の行へ `put` する。Z を越えるときは Z まで歩いてから `read(…, 0, dur=0)` で A へ飛ばして続ける。
+
 ### 点と線の図の上を流れるパケット（flow_graph / flow_tree）
 
 ネットワーク・配信・送金・感染の図（ノードと辺）を描き、パケットを流す・一斉に配る・ノードを灰色にする・辺を切る、を秒で書いて透過動画 Object にする（framekit.build。`frames()` と同じ qtrle の .mov）。**模式図であって実際の経路ではない**（「模式図」の注記は呼び出し側が付ける）。
