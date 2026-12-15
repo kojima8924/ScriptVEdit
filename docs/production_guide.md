@@ -6,7 +6,7 @@ scriptvedit を「使う」立場(人間・コーディングAIの両方)向け�
 ## 1. 最初にやること
 
 ```bash
-python -m scriptvedit describe --format md   # 全機能カタログ(Effect 40種/Expr 98種/制約/雛形)
+python -m scriptvedit describe --format md   # 全機能カタログ(Effect/Expr/制約/雛形)
 python -m scriptvedit new myvideo            # プロジェクト雛形の生成(minimal は直後にレンダ可能)
 ```
 

@@ -98,17 +98,21 @@ def morph_to(target, blend=None, **morph_params):
     _validate_terminal_input_object("morph_to", "target", target)
     timing = _check_timing_params("morph_to", morph_params)
     morph_params = _without_timing(morph_params)
-    # パラメータのタイポはレンダ深部（チェックポイント生成後）ではなく
-    # 構築時点で検出する。morph モジュールが無い環境ではレンダ時に検出される
+    # パラメータのタイポと、方式に合わないキー（method を書かずに transport のキーを
+    # 渡した、など）はレンダ深部（チェックポイント生成後）ではなく構築時点で検出する。
+    # morph モジュールが無い環境ではレンダ時に検出される
     # （時間のキーの名前 delay / duration だけはここで必ず弾く）
     try:
-        from scriptvedit.morph import MORPH_PARAM_KEYS, _resolve_method
+        from scriptvedit.morph import (MORPH_PARAM_KEYS, _morph_method,
+                                       _split_method_params)
     except ImportError:
         _reject_unknown_terminal_keys("morph_to", morph_params, None)
     else:
         _reject_unknown_terminal_keys("morph_to", morph_params, MORPH_PARAM_KEYS)
-        # fit は sdf でだけ省略と同義。別方式への誤指定は消さずに検証へ渡す。
-        if _resolve_method(dict(morph_params)) == "sdf":
+        method = _morph_method(morph_params)
+        _split_method_params(method, morph_params, "morph_to")
+        # fit は sdf でだけ省略と同義（別方式に書いた fit は None でも上で止まる）
+        if method == "sdf":
             morph_params = _omit_none_defaults(morph_params, {"fit"})
     morph_params = _omit_none_defaults(morph_params, {"method"})
     # ターゲットObjectをProjectから除外（morphに消費される）

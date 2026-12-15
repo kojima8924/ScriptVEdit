@@ -202,28 +202,15 @@ def rotate_to(deg=None, rad=None, *, from_deg=None, from_rad=None,
 
 
 def wipe(direction="left", progress=None):
-    """ワイプEffect。direction: left/right/up/down（top/bottomも別名として可）"""
-    aliases = {"top": "up", "bottom": "down"}
-    direction = aliases.get(direction, direction)
+    """ワイプEffect。direction: left/right/up/down"""
     if direction not in ("left", "right", "up", "down"):
         raise ValueError(
-            f"wipe: direction は left/right/up/down"
-            f"（または top/bottom）のいずれかです: {direction!r}")
+            f"wipe: direction は left/right/up/down のいずれかです: {direction!r}")
     if progress is None:
         progress = _resolve_param(lambda u: u)
     else:
         progress = _resolve_param(progress)
     return Effect("wipe", direction=direction, progress=progress)
-
-
-def zoom(value=None, *, from_value=1, to_value=None):
-    """ズームEffect。valueまたはfrom/to指定。scaleのエイリアス。"""
-    if value is not None:
-        return Effect("scale", value=_resolve_param(value))
-    if to_value is None:
-        raise ValueError("zoom: value か to_value の指定が必要です")
-    expr = _resolve_param(lambda u: lerp(from_value, to_value, u))
-    return Effect("scale", value=expr)
 
 
 def color_shift(*, hue=None, saturation=None, brightness=None):

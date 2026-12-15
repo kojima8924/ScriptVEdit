@@ -383,25 +383,50 @@ def test_cached_layer_replay_warns_when_audio_will_be_lost(tmp_path, monkeypatch
     with pytest.warns(UserWarning, match="音声が脱落"):
         replay._load_cached_layer(replay._layer_specs[0])
 
+    # issue #8 以前の anchors.json には audio_sources が無い。その旧形式は鮮度の判定で
+    # 陳腐扱いになり（cache='use' は再生成を促す警告）、再生時に記録済みの素材を probe して
+    # 音声の控えを補う救済はしない（refactor M3 で消した）。
+    # 陳腐になる理由を audio_sources が無いことだけにするため、メタの sources・params は
+    # 今の依存集合と同じにし、audio_sources を足しただけの同じメタは新鮮であることも確かめる。
+    # 依存は記録済みの素材（音声と動画）だけを置き、レイヤーは実行しない（実行すると
+    # 再生はこのレンダの音声の控えを使い、メタを読まない。消した救済もこの形でだけ動いた）
+    from unittest.mock import patch
+    from scriptvedit.layercache import _layer_cache_is_fresh
+    from scriptvedit.plugins import _EFFECT_PLUGINS
+
     legacy = sv.Project()
     legacy.layer(str(layer), cache="use")
     legacy_spec = legacy._layer_specs[0]
+    legacy_voice = tmp_path / "legacy_voice.wav"
+    legacy_video = tmp_path / "legacy_unknown.mp4"
+    legacy_voice.write_bytes(b"legacy audio")
+    legacy_video.write_bytes(b"legacy video")
+    legacy._layer_sources[legacy_spec["filename"]] = [str(legacy_voice), str(legacy_video)]
     webm_path, meta_path = _layer_cache_paths(str(layer), legacy)
     os.makedirs(os.path.dirname(meta_path), exist_ok=True)
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump({
-            "duration": 1,
-            "anchors": {},
-            "sources": {
-                "legacy_voice.wav": "old-audio-fingerprint",
-                "legacy_unknown.mp4": "old-video-fingerprint",
-            },
-        }, f)
-    monkeypatch.setattr(
-        legacy, "_probe_media",
-        lambda path: None)
-    with pytest.warns(UserWarning, match="旧形式.*音声が脱落"):
-        legacy._load_cached_layer(legacy_spec)
+
+    def write_meta(meta):
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+
+    probed = []
+    monkeypatch.setattr(legacy, "_probe_media", probed.append)
+    # ほかのテストが登録したプラグインを依存集合に入れない
+    with patch.dict(_EFFECT_PLUGINS, clear=True):
+        sources = legacy._current_layer_sources_meta(legacy_spec["filename"])
+        assert len(sources) == 2 and None not in sources.values()
+        legacy_meta = {"duration": 1, "anchors": {}, "sources": sources, "params": {}}
+        write_meta(dict(legacy_meta, audio_sources=[], unknown_audio_sources=[]))
+        assert _layer_cache_is_fresh(legacy, legacy_spec) is True
+        legacy._layer_meta_cache.clear()  # 新鮮と判定したメタを再生に持ち越さない
+        write_meta(legacy_meta)
+        assert _layer_cache_is_fresh(legacy, legacy_spec) is False
+        with pytest.warns(UserWarning, match="素材が更新されています"):
+            assert legacy._should_use_cache(legacy_spec) is True
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # 旧形式の音声の警告（消した救済）は出ない
+            legacy._load_cached_layer(legacy_spec)
+    assert probed == []
     assert legacy.objects[0].source == webm_path
 
     path_layer = tmp_path / "path_audio_layer.py"

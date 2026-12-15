@@ -7,7 +7,7 @@ _build_effect_filters は「未登録の Effect 名を黙って捨てる」こ�
   「manifest が公称する全 Effect を実際に構築して得た内部 Effect 名の集合が
     _FX_BUILDERS ∪ _FX_HANDLED_ELSEWHERE に完全に含まれる」
 
-を固定する。zoom→scale / throw→move のようなデシュガーがあるため、
+を固定する。throw→move / look_at→rotate_to のようなデシュガーがあるため、
 公開ファクトリ名ではなく**実構築した Effect.name**で突き合わせるのが要点。
 """
 import os
@@ -19,7 +19,7 @@ from scriptvedit import (
     Object, Project, asset, assemble_from, blend_mode, color_shift, fly_to,
     freeze_frame, inertia, ken_burns, look_at, lut, mask, mask_wipe, morph_to,
     move_along, opacity, path_bezier, perspective_warp,
-    rotate_to, rounded, speed, throw, tint, trim, zoom,
+    rotate_to, rounded, speed, throw, tint, trim,
 )
 from scriptvedit.filters.video import (
     _FX_BUILDERS, _FX_HANDLED_ELSEWHERE, _build_effect_filters)
@@ -74,7 +74,6 @@ _FIXTURES = {
     "tint": lambda: tint("red"),
     # trim() は「何もしない trim」を拒否するので必ず尺を渡す
     "trim": lambda: trim(2),
-    "zoom": lambda: zoom(1.5),
 }
 
 

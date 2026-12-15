@@ -237,7 +237,7 @@ chart に `figure.head(t)` → (x, y) を足す（smallfigs M3。timeline の `f
 | 終端 Effect の `delay`・`duration`、`freeze_frame(at, duration)` | `at`・`dur` | P0 |
 | Effect `zoom`（scale の別名）、`clamp`、wipe の `top` / `bottom`、blend_mode の `add` / `plus` | 削除（`scale`・`clip`・`up` / `down`・`addition`） | P0 |
 | morph_to の method の自動切り替え | 削除（`method=` を書く） | P0 |
-| `audio_sources` の無い古いレイヤーキャッシュの救済 | 削除（古いものとして作り直す） | P0 |
+| `audio_sources` の無い古いレイヤーキャッシュの救済 | 削除（古いもの（陳腐）として扱う。auto は実行し直し、use は警告。作り直すのは make） | P0 |
 | `time(name="x")` | `obj.tag("x").time(…)` | P1 |
 | アンカー `scene:名前`・`scene:名前.end` | `名前.start`・`名前.end` | P1 |
 | `until`・`pause.until` の `offset` | `until(cue(名前) + 秒)` | P1 |

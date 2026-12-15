@@ -89,7 +89,6 @@ _BLEND_MODES = {
     "screen", "softlight", "subtract", "vividlight", "xor", "softdifference",
     "geometric", "harmonic", "bleach", "stain", "interpolate", "hardoverlay",
 }
-_BLEND_MODE_ALIASES = {"add": "addition", "plus": "addition"}
 
 
 def blend_mode(mode):
@@ -101,9 +100,13 @@ def blend_mode(mode):
     """
     if not isinstance(mode, str):
         raise TypeError(f"blend_mode: mode には合成モード名の文字列を指定してください: {mode!r}")
-    m = _BLEND_MODE_ALIASES.get(mode.strip().lower(), mode.strip().lower())
+    m = mode.strip().lower()
     if m not in _BLEND_MODES:
-        hint = _suggest_hint(m, _BLEND_MODES)
+        # 書いた名前で始まるモード（add → addition）を、綴りの近いモードより先に案内する
+        # （綴りの近さだけだと add に and を出す）
+        head = sorted(c for c in _BLEND_MODES if m and c.startswith(m))[:3]
+        hint = (f"\nもしかして: {', '.join(head)}?" if head
+                else _suggest_hint(m, _BLEND_MODES))
         raise ValueError(
             f"blend_mode: 未知の合成モード '{mode}'。{hint}\n"
             f"有効なモード: {', '.join(sorted(_BLEND_MODES))}")

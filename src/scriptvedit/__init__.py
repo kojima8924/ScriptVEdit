@@ -44,7 +44,7 @@ __all__ = [
     "scale", "fade", "move", "morph_to", "rotate_to",
     "move_along", "path_bezier", "throw", "inertia", "look_at", "perlin",
     "explode_to", "assemble_from", "fly_to", "group", "tile",
-    "wipe", "zoom", "color_shift", "shake",
+    "wipe", "color_shift", "shake",
     "chroma_key", "vignette", "pixelize", "glow", "lut", "glitch",
     "perspective_warp", "lens", "ken_burns", "drop_shadow", "outline", "tint",
     "slideshow", "transition", "video_sequence",
@@ -72,7 +72,7 @@ __all__ = [
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
     "sinh", "cosh", "tanh",
     "exp", "log", "sqrt", "floor", "ceil", "trunc",
-    "log10", "cbrt", "lerp", "clip", "clamp",
+    "log10", "cbrt", "lerp", "clip",
     "step", "smoothstep", "mod", "frac", "deg2rad", "rad2deg",
     # 条件分岐・比較
     "if_", "lt", "gt", "lte", "gte", "eq_", "neq",
@@ -174,7 +174,7 @@ from scriptvedit.assets import (  # noqa: F401
 _preload("scriptvedit.state")
 from scriptvedit.expr import (  # noqa: F401
     Const, E, Expr, P, PI, Var, abs, acos, and_, asin, atan, atan2, between, case,
-    cbrt, ceil, clamp, clip, cos, cosh, deg2rad, eq_, exp, floor, frac, gt, gte, if_, lerp,
+    cbrt, ceil, clip, cos, cosh, deg2rad, eq_, exp, floor, frac, gt, gte, if_, lerp,
     elapsed, log, log10, lt, lte, max, min, mod, neq, not_, or_, pow, rad2deg, random,
     remaining, round, sign,
     sin, sinh, smoothstep, sqrt, step, tan, tanh, trunc
@@ -212,7 +212,7 @@ from scriptvedit.project import (  # noqa: F401
 )
 from scriptvedit.effects.basic import (  # noqa: F401
     adelete, atempo, atrim, avolume, blur, color_shift, crop, delete, eq, fade, flip, move,
-    pad, resize, rotate, rotate_to, scale, shake, trim, wipe, zoom
+    pad, resize, rotate, rotate_to, scale, shake, trim, wipe
 )
 from scriptvedit.effects.paths import (  # noqa: F401
     inertia, look_at, move_along, path_bezier, perlin, throw

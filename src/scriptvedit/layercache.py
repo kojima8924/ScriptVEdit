@@ -26,7 +26,6 @@ from scriptvedit.cache import _file_fingerprint, _layer_cache_encode_args, _laye
 from scriptvedit.filters.video import _build_input_args, _build_video_overlay_parts, _visible_window
 from scriptvedit.objects import Object
 from scriptvedit.plugins import _EFFECT_PLUGINS
-from scriptvedit.state import _detect_media_type
 from scriptvedit.warn import _warn
 
 
@@ -150,6 +149,8 @@ def _layer_cache_is_fresh(project, spec):
     メタの欠損・破損・未知形式は fail-closed（=陳腐扱い）。fail-open にすると
     書きかけ・欠損メタの成果物が「常に新鮮」と誤判定され、依存変更を
     取りこぼす（issue #13 P2-7）。後方互換の旧形式救済はしない（方針どおり）。
+    audio_sources の無いメタ（音声の控えを書く前の旧形式）も陳腐扱いで、
+    cache='auto' はレイヤーを実行し直し、cache='use' は再生成を促す警告を出す。
     比較は「現在の依存集合とメタの完全一致」（キー集合の増減・差し替えも検出。
     監査 issue #16 P0）。
     """
@@ -161,8 +162,9 @@ def _layer_cache_is_fresh(project, spec):
             meta = json.load(f)
     except (OSError, json.JSONDecodeError):
         return False  # 破損メタ
-    if not isinstance(meta, dict) or "sources" not in meta:
-        return False  # 未知形式・sources無し
+    if (not isinstance(meta, dict) or "sources" not in meta
+            or "audio_sources" not in meta):
+        return False  # 未知形式・sources無し・音声の控えの無い旧形式
     # パース済みメタを保持し、_load_cached_layerでの再読込をスキップする
     project._layer_meta_cache[json_path] = meta
     current = project._current_layer_sources_meta(spec["filename"])
@@ -223,42 +225,16 @@ def _load_cached_layer(project, spec):
             project._anchors[name] = time_val
             project._anchor_defined_in[name] = spec["filename"]
     filename = spec["filename"]
-    has_runtime_audio_info = filename in project._layer_audio_sources
     audio_sources = project._layer_audio_sources.get(filename, [])
     unknown_audio_sources = project._layer_unknown_audio_sources.get(filename, [])
-    if not has_runtime_audio_info and cache_meta is not None:
+    if filename not in project._layer_audio_sources and cache_meta is not None:
+        # このレンダでレイヤーを実行していない（Plan pass を経ずに再生した）ときは
+        # メタの控えを使う。控えの無い旧形式のメタは鮮度の判定で陳腐扱いになる
+        # （_layer_cache_is_fresh）ので、素材を probe して補うことはしない
         audio_sources = cache_meta.get("audio_sources", [])
         unknown_audio_sources = cache_meta.get("unknown_audio_sources", [])
-    legacy_audio_sources = []
-    if (not has_runtime_audio_info and not audio_sources
-            and not unknown_audio_sources and cache_meta is not None
-            and "audio_sources" not in cache_meta):
-        # issue #8以前のメタには音声情報がない。旧キャッシュをcache='use'で
-        # 再生しても無言脱落を見逃さないよう、記録済み素材をprobeして補う。
-        using_legacy_audio_info = True
-        for source in cache_meta.get("sources", {}):
-            media_type = _detect_media_type(source)
-            if media_type == "audio":
-                legacy_audio_sources.append(source)
-                continue
-            info = project._probe_media(source)
-            if info and info.get("has_audio"):
-                legacy_audio_sources.append(source)
-            elif info is None and media_type == "video":
-                unknown_audio_sources.append(source)
-        audio_sources = legacy_audio_sources
-    else:
-        using_legacy_audio_info = False
     if audio_sources or unknown_audio_sources:
-        if using_legacy_audio_info:
-            details = list(audio_sources) + list(unknown_audio_sources)
-            _warn(project,
-                f"旧形式のレイヤーキャッシュを再生するため音声が脱落する"
-                f"可能性があります (cache='{spec['cache']}', "
-                f"{spec['filename']}): {', '.join(details)}。"
-                f"cache='make' で再生成するか、音声素材を cache='off' の"
-                f"別レイヤーへ分離してください。")
-        elif unknown_audio_sources:
+        if unknown_audio_sources:
             details = list(audio_sources) + list(unknown_audio_sources)
             _warn(project,
                 f"レイヤーキャッシュを再生しますが、ffprobeで音声の有無を"

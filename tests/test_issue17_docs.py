@@ -2,7 +2,8 @@
 """issue #17: manifest・ドキュメントと実装の整合テスト
 
 machine-readable マニフェスト（describe）が無効な DSL を案内していないこと、
-CLAUDE.md の件数記載が describe の実測とずれていないことを検証する。
+CLAUDE.md・README.md・docs/production_guide.md の件数記載が describe の実測と
+ずれていないことを検証する。
 """
 import json
 import os
@@ -91,16 +92,24 @@ def test_manifest_show_not_described_as_sequential():
         assert "順次配置" not in t, f"show を順次配置と説明している: {t}"
 
 
-def test_claude_md_counts_match_describe():
-    """CLAUDE.md に記載の effects/audio_effects/factories 等の件数が describe と一致。
+def _plain_describe():
+    """素の環境の describe（JSON）。
 
     他テストがプロセス内でプラグインを登録すると describe() の件数が変わるため、
-    素の環境の件数をサブプロセスの `python -m scriptvedit describe` で取得する。
+    サブプロセスの `python -m scriptvedit describe` で取得する。
     """
     out = subprocess.run(
         [sys.executable, "-m", "scriptvedit", "describe"],
         capture_output=True, text=True, encoding="utf-8", cwd=_ROOT, check=True)
-    d = json.loads(out.stdout)
+    return json.loads(out.stdout)
+
+
+def test_claude_md_counts_match_describe():
+    """CLAUDE.md に記載の effects/audio_effects/factories 等の件数が describe と一致。
+
+    素の環境の件数を _plain_describe（サブプロセス）で取得する。
+    """
+    d = _plain_describe()
     claude_md = os.path.join(_ROOT, "CLAUDE.md")
     with open(claude_md, encoding="utf-8") as f:
         text = f.read()
@@ -120,6 +129,43 @@ def test_claude_md_counts_match_describe():
         assert re.search(r"`%s`\(\d+\)" % re.escape(key), text), (
             f"CLAUDE.md に `{key}`(N) の記載が見つからない")
     assert checked >= 3
+
+
+# 文の中に書く Effect・Expr の件数の形（数は n、種別は kind の組で取る）
+_PROSE_COUNT_PATTERNS = (
+    # README の「41 Effect / 101 Expr」、CLAUDE.md の「41 の Effect と 101 の Expr」
+    re.compile(r"(?P<n>\d+) (?:の )?(?P<kind>Effect|Expr)(?![A-Za-z])"),
+    # 「Effect 41種」（「Effect は2種類」のような種類の数は件数ではないので除く）
+    re.compile(r"(?<![A-Za-z])(?P<kind>Effect|Expr) ?(?P<n>\d+) ?種(?!類)"),
+)
+# 件数を書きうる利用者・AI 向けの文書（docs/plan/ は段の前後の記録なので見ない）
+_PROSE_COUNT_FILES = ("README.md", "CLAUDE.md", "docs/production_guide.md")
+
+
+def test_prose_effect_expr_counts_match_describe():
+    """文の中に書いた Effect・Expr の件数（README の「N Effect / M Expr」、CLAUDE.md の
+    「N の Effect と M の Expr」、「Effect N種」の形）が describe と一致。
+
+    上の `key`(N) の形の検査に掛からないので、別名を消した段（refactor M3）で README だけ
+    古い件数が残った（Expr の clamp を消した後も Expr の件数が消す前のまま）。
+    docs/production_guide.md の「Effect 40種/Expr 98種」もこの検査の外で、M3 より前から
+    古かった（今は数を書かない。書き戻したらここで突き合わせる）。
+    """
+    d = _plain_describe()
+    want = {"Effect": len(d["effects"]), "Expr": len(d["expr"])}
+    found = {"Effect": 0, "Expr": 0}
+    for name in _PROSE_COUNT_FILES:
+        with open(os.path.join(_ROOT, name), encoding="utf-8") as f:
+            text = f.read()
+        for pat in _PROSE_COUNT_PATTERNS:
+            for m in pat.finditer(text):
+                kind = m.group("kind")
+                found[kind] += 1
+                assert int(m.group("n")) == want[kind], (
+                    f"{name} の「{m.group(0)}」が describe の実測（{want[kind]}）と"
+                    f"ずれている。{name} を更新すること")
+    # 書き方を変えて黙って検査が空振りしないよう、両方の件数の記載があること
+    assert found["Effect"] and found["Expr"], f"件数の記載が見つからない: {found}"
 
 
 # --- 監査項目10-4: describe と実装の整合を固定する（再発防止の本体）---------

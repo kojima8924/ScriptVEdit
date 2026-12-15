@@ -25,7 +25,7 @@ _MANIFEST_COLOR_PARAMS = {
 _MANIFEST_CATEGORY_MEMBERS = {
     "変形": ["resize", "rotate", "crop", "pad", "blur", "eq", "flip", "grid"],
     "視覚効果": [
-        "fade", "wipe", "zoom", "color_shift", "shake", "chroma_key", "vignette",
+        "fade", "wipe", "color_shift", "shake", "chroma_key", "vignette",
         "pixelize", "glow", "lut", "glitch", "perspective_warp", "lens",
         "ken_burns", "drop_shadow", "outline", "tint",
     ],
@@ -70,12 +70,11 @@ _MANIFEST_SUMMARIES = {
     "Transform": "静的変形（時間非依存。素材そのものを変形する）",
     "Effect": "時間依存エフェクト（u=0..1 の進行度で変化する）",
     "resize": "リサイズTransform。sx/sy は倍率（1.0=等倍）",
-    "scale": "拡大縮小Effect（時間変化可）。zoom のベース",
+    "scale": "拡大縮小Effect（時間変化可。a 倍 → b 倍は scale(lambda u: lerp(a, b, u))）",
     "fade": "フェードEffect。alpha=不透明度 0〜1（Expr/lambda 可）",
     "move": "移動Effect。x/y は 0〜1 の相対座標（Expr/lambda 可）。from_/to_ 指定で自動 lerp",
     "lerp": "線形補間 a + (b - a) * t",
     "clip": "値を lo〜hi に制限する",
-    "clamp": "clip の別名",
     "step": "x >= edge で 1、それ以外 0",
     "smoothstep": "edge0〜edge1 の間を滑らかに 0→1 補間",
     "mod": "剰余 a mod b",
@@ -470,8 +469,6 @@ _MANIFEST_PARAM_META = {
     **{("odometer", k): v for k, v in _TEXTMOVE_FMT_META.items()},
     # 既定値が None のため型を推定できない引数
     ("speed", "factor"): {"type": "number", "min": 0.1, "desc": "再生速度倍率（2.0で2倍速）"},
-    ("zoom", "from_value"): {"type": "number", "desc": "開始スケール"},
-    ("zoom", "to_value"): {"type": "number", "desc": "終了スケール"},
     ("freeze_frame", "at"): {"type": "number", "required": True,
                              "desc": "静止させるフレームの時刻（秒・オブジェクト先頭基準）"},
     ("freeze_frame", "dur"): {"type": "number", "required": True,
@@ -989,7 +986,8 @@ _MANIFEST_PARAM_META = {
                              "choices": ["sdf", "transport"],
                              "desc": "sdf=輪郭（アルファ）の距離場で形を補間（既定。文字・図形向き）/ "
                                      "transport=最適輸送で画素を動かす（内部の部品が動く。重い）。"
-                                     "省略して transport 専用のキーを渡すと transport"},
+                                     "省略すると sdf。[transport] のキー（max_pixels など）は "
+                                     "method=\"transport\" と書いたときだけ使える（書かずに渡すと ValueError）"},
     ("morph_to", "align"): {"type": "bool", "default": True,
                             "desc": "[sdf] 不透明部の重心を合わせてから補間する"},
     ("morph_to", "fit"): {"type": "bool", "default": None,
@@ -1521,7 +1519,6 @@ _MANIFEST_EXAMPLES = {
                       "size=48, gap=16).time(5)"),
     "fade": "img.time(3) <= fade(lambda u: u)          # 3秒かけてフェードイン",
     "scale": "img <= scale(lambda u: lerp(1.0, 1.5, u))",
-    "zoom": "img <= zoom(from_value=1.0, to_value=1.4)",
     "move": "img <= move(x=lambda u: lerp(0.2, 0.8, u), y=0.5, anchor='center')",
     "move_along": "img <= move_along([(0.1, 0.5), (0.5, 0.2), (0.9, 0.5)], easing=ease_in_out_cubic)",
     "rotate_to": "img <= rotate_to(from_deg=0, to_deg=360)",
@@ -2090,7 +2087,7 @@ _BUILDER_CLASSES = {
 _MANIFEST_EXPR_GROUPS = {
     "数学関数": ["sin", "cos", "tan", "asin", "acos", "atan", "atan2",
                  "sinh", "cosh", "tanh", "exp", "log", "sqrt", "floor", "ceil",
-                 "trunc", "log10", "cbrt", "lerp", "clip", "clamp", "step",
+                 "trunc", "log10", "cbrt", "lerp", "clip", "step",
                  "smoothstep", "mod", "frac", "deg2rad", "rad2deg",
                  "abs", "min", "max", "round", "pow", "perlin"],
     "条件分岐・比較": ["if_", "lt", "gt", "lte", "gte", "eq_", "neq", "and_", "or_",

@@ -248,14 +248,18 @@ def test_default_method_is_sdf():
     assert morph.DEFAULT_MORPH_METHOD == "sdf"
 
 
-def test_transport_params_select_transport(shapes, tmp_path):
-    """method 未指定 + transport 専用パラメータ → transport が選ばれる
+def test_transport_params_without_method_are_rejected(shapes, tmp_path):
+    """method 未指定 + transport 専用パラメータ → 既定の sdf として ValueError
 
-    既定を sdf にしたことで、旧来の morph_to(x, max_pixels=...) が
-    「使えないパラメータ」エラーで壊れないことの回帰テスト。
+    キーから方式を推し量る自動切り替えは消した（refactor M3）。method="transport" を
+    書くよう案内する。method を書けば transport で作られる。
     """
+    with pytest.raises(ValueError, match='method="transport"'):
+        morph.generate_rgba_frames(shapes[0], shapes[1], str(tmp_path), 2,
+                                   max_pixels=400)
+    assert not (tmp_path / "frame_00000.png").exists()
     morph.generate_rgba_frames(shapes[0], shapes[1], str(tmp_path), 2,
-                               max_pixels=400)
+                               method="transport", max_pixels=400)
     assert (tmp_path / "frame_00001.png").exists()
 
 

@@ -766,9 +766,17 @@ def test_terminal_none_defaults_share_cache_key(factory, keys):
 
 
 def test_terminal_none_normalization_preserves_other_arguments():
-    """必須値や他方式の引数を None の正規化で黙って捨てない"""
+    """必須値や他方式の引数を None の正規化で黙って捨てない
+
+    他方式の fit（sdf のキー）は None でも構築時に方式の検証で止まる（捨てて通さない）。
+    method を書かずに transport のキーを渡すと既定の sdf として止まる（refactor M3）。
+    方式の検証は morph の依存（numpy など）があるときだけ構築時に走る。
+    """
     assert "speed" in sv.explode_to(speed=None).params
-    assert "fit" in sv.morph_to(sv.Object("target.png"), method="transport", fit=None).params
-    assert "fit" in sv.morph_to(sv.Object("target.png"), max_pixels=100, fit=None).params
     assert sv.explode_to(at=0, expand=0, fade=False).params["expand"] == 0
     assert sv.morph_to(sv.Object("target.png"), fit=False).params["fit"] is False
+    pytest.importorskip("scriptvedit.morph", reason="numpy / scipy / Pillow が無い環境")
+    with pytest.raises(ValueError, match=r"\['fit'\]"):
+        sv.morph_to(sv.Object("target.png"), method="transport", fit=None)
+    with pytest.raises(ValueError, match=r"\['max_pixels'\].*method=\"transport\""):
+        sv.morph_to(sv.Object("target.png"), max_pixels=100, fit=None)

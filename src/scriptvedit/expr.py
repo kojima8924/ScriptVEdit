@@ -554,8 +554,6 @@ def lerp(a, b, t):
 def clip(x, lo, hi):
     return _make_func("clip", [_to_expr(x), _to_expr(lo), _to_expr(hi)])
 
-clamp = clip
-
 def step(edge, x):
     return _make_func("gte", [_to_expr(x), _to_expr(edge)])
 

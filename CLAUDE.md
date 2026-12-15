@@ -58,8 +58,8 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(42) / `transforms`(8) / `audio_effects`(7) / `factories`(48) /
-  `objects`(19) / `object_methods`(9) / `project_methods`(15) / `expr`(102) / `plugins`(3)
+- `effects`(41) / `transforms`(8) / `audio_effects`(7) / `factories`(48) /
+  `objects`(19) / `object_methods`(9) / `project_methods`(15) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
 組み立て役を返すファクトリ（annotate / chart / flow_graph / flow_tree / glint / globe /
@@ -538,6 +538,11 @@ Effect は2種類ある。
 `morph_flight` を import しない。循環になる。キーの集合 `FLY_PARAM_KEYS` だけを
 `morph.py` に置き、`morph_flight` が import 時にシグネチャと突き合わせる）。
 描き方を変えたら `cache.py` の `_FLIGHT_VER` を上げ、`tests/golden/flyto/` の金型を作り直す。
+`morph_to` の方式は `morph.py` の `_morph_method`（`method` を書かなければ既定の sdf）の
+1か所で決める（構築時の検証・`p.audit()`・フレームの生成が呼ぶ）。**書いたキーから方式を
+推し量らない**（transport のキーだけを渡したら transport にする自動切り替えは refactor M3 で
+消した）。方式に合わないキーは構築時に `_split_method_params` が ValueError で止め、
+もう一方の方式を `method=` に書くよう案内する。
 
 **焼く枚数は「閉区間の enable 窓を覆う枚数」にする**（`checkpoint.py`）。overlay の窓は
 `between(t, 開始, 開始+尺)` の閉区間で、尺がフレームの整数倍だと「開始 + 尺」ちょうどの
@@ -783,6 +788,8 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
 - **部分レンダの `cache='make'` は計画時に拒否する。** 部分的な web 素材を全編用に保存しない。
   Object の priority 上書きでレイヤー外との重なり順が変わる場合もキャッシュを拒否する。
   外部アンカーの参照名と解決値は Plan から `external_anchors` メタへ控え、鮮度に含める。
+  音声の控え（`audio_sources`）の無い旧形式のメタは陳腐扱い（`_layer_cache_is_fresh`）。
+  再生時に記録済みの素材を probe して控えを補う救済は refactor M3 で消した（戻さない）。
 - **`from_project` の解決済みレイヤー param は子の鍵に入れ、生成物の署名を親の依存へ渡す。**
   `video_sequence` は入力 Object の `_generated_length` と確定済み音声有無を優先し、
   未生成時の probe と生成後の丸めで計画を変えない。
@@ -1352,7 +1359,7 @@ drawtext / subtitles のパス・文字列エスケープ（filtergraph イン�
 ## 6. 機能を追加するときの判断フロー
 
 1. **まず `python -m scriptvedit describe` で既存機能を確認する。**
-   42 の Effect と 102 の Expr が既にある。車輪の再発明を避ける。
+   41 の Effect と 101 の Expr が既にある。車輪の再発明を避ける。
 2. **その動画プロジェクト固有の一発ネタ → `plugins/*.py` に `@effect_plugin`。**
    コアを汚さない。`plugins/` は自動読込され、`from scriptvedit import *` で使える。
    雛形は `describe` の `usage.plugin_template` にある。参考実装:

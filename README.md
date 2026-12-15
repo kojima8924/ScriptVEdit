@@ -149,7 +149,7 @@ p.audit()                             # 品質チェック（文字が小さい�
 `p.audit()` より前に呼ぶと、ガントチャートではなく `p.layer()` の登録情報だけの表になる。
 
 ```
-python -m scriptvedit describe --format md   # 全機能のカタログ（41 Effect / 102 Expr）
+python -m scriptvedit describe --format md   # 全機能のカタログ（41 Effect / 101 Expr）
 python -m scriptvedit watch main.py          # ファイル変更を監視して自動再レンダ
 ```
 
@@ -354,9 +354,8 @@ move(x=50%P, y=75%P)  # x=0.5, y=0.75
   - `scale(lambda u: lerp(0.5, 1, u))` ... 0.5倍 → 等倍にアニメーション
   - `fade(0.5)` ... 定数 半透明
   - `fade(lambda u: u)` ... 透明 → 不透明にアニメーション
-  - `zoom(to_value=2)` ... ズーム（scale のエイリアス、from/to指定可）
   - `rotate_to(from_deg, to_deg)` ... 回転アニメーション（bakeable）
-  - `wipe(direction)` ... ワイプ表示（"left"/"right"/"up"/"down"。"top"/"bottom" は up/down の別名）
+  - `wipe(direction)` ... ワイプ表示（"left"/"right"/"up"/"down"）
   - `color_shift(hue, saturation, brightness)` ... 色相/彩度/明度シフト
   - `tint(color, amount=1.0, *, mode="multiply")` ... 色の塗り替え（アルファは変えない）。白い線画を任意の色にする。`"multiply"` は元の色に `color` を掛ける（白 → color、黒は黒のまま、濃淡は保たれる。`tint("black", 0.5)` で暗くする）、`"fill"` は元の色に関係なく `color` へ寄せる（黒い線画も塗れる）。`amount` は 0〜1 で Expr/lambda 可（定数は lutrgb、式は geq）
   - `shake(amplitude, frequency)` ... 振動（live、overlay座標変調）
@@ -367,16 +366,6 @@ move(x=50%P, y=75%P)  # x=0.5, y=0.75
 `u` は正規化時間（0〜1）。Effectの表示開始から終了まで線形に変化する。
 `scale` の連鎖は直前のキャンバス寸法を基準にする（64×36 に2倍を2回なら256×144）。
 
-### zoom（scale エイリアス）
-
-`zoom` は `scale` の便利ラッパー。from/to 指定でアニメーションを簡潔に書ける。
-
-```python
-zoom(to_value=2)                      # 1.0 → 2.0 ズーム
-zoom(from_value=0.5, to_value=2)      # 0.5 → 2.0 ズーム
-zoom(value=1.5)                       # 固定1.5倍ズーム
-```
-
 ### Effect分類（bakeable / live）
 
 checkpointで焼き込まれるか、レンダリング時にoverlay座標で解釈されるかの分類。
@@ -384,7 +373,7 @@ checkpointで焼き込まれるか、レンダリング時にoverlay座標で解
 | 種類 | 名前 | 分類 | 備考 |
 |------|------|------|------|
 | Transform | resize, rotate, crop, pad, blur, eq, flip（と `obj.grid()` が足す grid） | bakeable | 全Transform は bakeable |
-| Effect | scale (zoom), fade, rotate_to (look_at), wipe, color_shift | bakeable | zoom は scale、look_at は rotate_to の別名 |
+| Effect | scale, fade, rotate_to (look_at), wipe, color_shift | bakeable | look_at は内部では rotate_to（`rotate_to(follow=)` と同じ回転） |
 | Effect | trim | bakeable | 時間影響あり（ベイク尺に反映される唯一の例外） |
 | Effect | chroma_key, vignette, pixelize, glow, lut, glitch, perspective_warp, lens, ken_burns, drop_shadow, outline | bakeable | 「映像エフェクト」節 |
 | Effect | mask, mask_wipe, opacity, rounded, tint | bakeable | 「合成・コンポジション」節（tint は色の塗り替え） |
@@ -419,9 +408,10 @@ morph_to のモーフ方式（`method`）:
   複数パーツを持つ素材ではこちらが向く。反面、中間フレームの輪郭が波打ちやすい。
   追加パラメータ: `max_pixels` / `w_move` / `w_color` / `w_vanish` / `grid_step` /
   `smoothing` / `color_metric` / `color_mix` / `color_local` / `alpha_mode` / `alpha_sharp`
-- `method` 未指定でも transport 専用パラメータ（`max_pixels` 等）を渡した場合は
-  transport が選ばれる（既定切り替え前の呼び出しが壊れないようにするため）
-- 方式に対応しないパラメータを渡すと method 名付きの ValueError になる
+- `method` を省略すると sdf。transport のパラメータ（`max_pixels` 等）は `method="transport"` と
+  書いたときだけ使える（書かずに渡すと、キーから方式を推し量らずに ValueError で止まる）
+- 方式に対応しないパラメータは構築時（`morph_to()` 呼び出し時点）に method 名付きの ValueError になる。
+  もう一方の方式のパラメータなら、その方式を `method=` に書くよう案内する
 - 中間色は両方式とも「リニア光 × OKLCh」で作る。色相を回すため、補色寄りの2色
   （例: オレンジ→青緑）は中間で黄緑を通る。中立にフェードさせたい場合は
   `color_path="oklab"`（sdf）/ `color_mix="oklab"`（transport）を指定する
@@ -502,7 +492,7 @@ move(x=lambda u: 0.5 + 0.3 * cos(u * 2 * PI),
 - 指数/対数: `exp`, `log`, `sqrt`, `log10`, `cbrt`
 - 丸め: `floor`, `ceil`, `trunc`
 - 補間: `lerp(a, b, t)`
-- クランプ: `clip(x, lo, hi)`, `clamp`
+- クランプ: `clip(x, lo, hi)`
 - ステップ: `step(edge, x)`, `smoothstep(edge0, edge1, x)`
 - その他: `mod`, `frac`, `deg2rad`, `rad2deg`
 - 組み込み互換: `abs`, `min`, `max`, `round`, `pow`
@@ -746,6 +736,7 @@ p.layer("maku.py", cache="off")    # キャッシュしない（デフォルト�
 - 素材の鮮度検証: キャッシュ生成時に素材の内容ハッシュを anchors.json に記録し、素材が更新された場合は
   - `auto` ... 古いキャッシュを使わずレイヤーを再実行する。**キャッシュの再生成はしない**（生成するのは `make` だけ）
   - `use` ... 警告を出して古いキャッシュのまま続行（`cache="make"` での再生成を促す）
+- 音声の控え（`audio_sources`）の無い古い形式の anchors.json も、素材が更新された場合と同じく古いキャッシュとして扱う
 
 #### 中間ファイルの品質（cache_quality）
 
@@ -1153,7 +1144,7 @@ progress_bar(height=8, color="orange", bg="white@0.15", y=1.0)
 - `Object.from_project(sub_project, *, cache="auto")` は `layer()` 登録済みの Project を透過webmにキャッシュ生成して1Objectとして返す（キャッシュ鍵は configure+レイヤーFFP+素材FFP+解決済みparam。子の鍵変更は親のレイヤーキャッシュにも伝わる）。生成前から尺が確定するため `.time()` の自動尺も使える
 - `mask` / `mask_wipe` の画像は輝度をアルファに使う。`mask_wipe(image, progress=None)` の `progress` は 0→1 の進行で Expr/lambda 可（省略時は線形）。グラデーション画像で方向・形状を制御できる
 - `opacity(value)` / `fade(alpha)` は定数（0〜1）だと colorchannelmixer。時間だけで決まる Expr/lambda（`u`・`elapsed()`・`ramp()`・`keyframes_sec()` 等）はコマごとに1回だけ評価して colorchannelmixer で掛けるので、点の多い keyframes でも速い（1080p・10 秒の書き出しが 8 / 56 / 128 点で 4.1 / 4.3 / 4.3 秒。式はコマごとに解析し直すので、点が多いほど 1 コマあたり少し（128 点で約 0.5ms）増える）。`fade` の入りと出だけの単純なランプは native の fade、`random()` 等の画素ごとに変わる式だけ geq になる（どちらも bakeable）
-- `blend_mode(mode)` の有効モード: addition/screen/multiply/overlay/darken/lighten/difference/hardlight/softlight/dodge/burn/negation ほか（`add`/`plus` は addition のエイリアス）。overlay フィルタは合成モード非対応のため、このObjectのみ blend + maskedmerge 経路に切り替わる（**キャンバス内合成が前提**）
+- `blend_mode(mode)` の有効モード: addition/screen/multiply/overlay/darken/lighten/difference/hardlight/softlight/dodge/burn/negation ほか（名前は ffmpeg の blend のモード名どおり。足し合わせは `addition`）。overlay フィルタは合成モード非対応のため、このObjectのみ blend + maskedmerge 経路に切り替わる（**キャンバス内合成が前提**）
 - `pip(x=0.7, y=0.7, scale=0.3, radius=12, border=2, border_color="white", shadow=True)` は既存Effectの組（scale→rounded→outline→drop_shadow→move）を返すプリセット
 - `blur_background_fill(blur=20)` / `blend_mode` は live Effect（checkpoint非対象）。`opacity` は式指定でも bakeable
 - `progress_bar(*, height=6, color="white", bg="white@0.2", y=1.0)`: 色はアルファ指定可（`"white@0.2"`）、`y` は 0=上端 / 1=下端。タイムラインを進めない表示専用Object
@@ -1246,7 +1237,7 @@ a.time(1.5) <= morph_to(b)
 - **装飾**: `border`（縁取り）/ `shadow` + `shadow_blur`（影・ぼかし）/ `background` + `background_radius`（下地）。文字や装飾がキャンバスからはみ出すときは警告するので `padding` を増やす
 - 色は `text()` と同じ ffmpeg 形式（色名 / `色名@alpha` / `#RRGGBB[AA]`）
 - 生成物は content-addressed キャッシュ（`__cache__/artifacts/textimage/*.png`）。鍵は文字列・書式・**フォントファイルの内容指紋**・Pillow の版で、フォントのパスには依らない。PNG は構築時（レイヤー実行時）に描く
-- `p.audit()` は `text_image` の文字を `text()` と同じ基準（`text-too-small` / `text-no-decoration` / `text-overflow` / `font-missing-glyph`）で検査する。大きさと幅は **`resize` / `scale` の倍率を掛けた画面上の実寸**（区間ごとに大きさが違うときは最小の区間。`scale` がアニメーションのときは最大の時点）。`zoom` / `crop` と `compute()` で素材化した後の倍率は見ない。`rotate`（0 / 180 度以外）・`rotate_to` で回した文字は幅を求められないので `text-overflow` を出さない。自前の PNG・動画・HTML の中の文字は見ない
+- `p.audit()` は `text_image` の文字を `text()` と同じ基準（`text-too-small` / `text-no-decoration` / `text-overflow` / `font-missing-glyph`）で検査する。大きさと幅は **`resize` / `scale` の倍率を掛けた画面上の実寸**（区間ごとに大きさが違うときは最小の区間。`scale` がアニメーションのときは最大の時点）。`ken_burns` / `crop` と `compute()` で素材化した後の倍率は見ない。`rotate`（0 / 180 度以外）・`rotate_to` で回した文字は幅を求められないので `text-overflow` を出さない。自前の PNG・動画・HTML の中の文字は見ない
 
 ### 文字列の組み替え（text_transition / odometer）
 

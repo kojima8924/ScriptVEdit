@@ -6,7 +6,7 @@ import importlib as _importlib
 import inspect as _inspect
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
-from scriptvedit.effects.composite import _BLEND_MODES, _BLEND_MODE_ALIASES
+from scriptvedit.effects.composite import _BLEND_MODES
 from scriptvedit.cache import _LAYER_CACHE_QUALITY, _respects_fast_hint
 from scriptvedit.expr import Expr
 from scriptvedit.manifest_data import (
@@ -267,7 +267,7 @@ def _manifest_signature(name, fn):
 def _manifest_constructed_names(fn):
     """ファクトリ関数が構築する内部 Effect/Transform/AudioEffect 名を実装から抽出する。
 
-    zoom() → Effect("scale") のように公開名と内部名が異なるケースがあるため、
+    throw() → Effect("move") のように公開名と内部名が異なるケースがあるため、
     網羅性検証はこの内部名で突き合わせる。
     """
     try:
@@ -407,7 +407,6 @@ def _manifest_enums():
     """choices の元になる列挙（実装側の集合をそのまま公開する）"""
     return {
         "blend_mode": sorted(_BLEND_MODES),
-        "blend_mode_aliases": {k: v for k, v in sorted(_BLEND_MODE_ALIASES.items())},
         "xfade_transition": sorted(_XFADE_TRANSITIONS),
         "preset": sorted(_PRESETS),
         "encoder": sorted(_ENCODER_MAP),

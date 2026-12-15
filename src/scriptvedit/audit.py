@@ -923,7 +923,7 @@ def _audit_morph(objects, findings):
         except ImportError:
             return
         params = {k: v for k, v in op.params.items() if k != "blend"}
-        if _morph._resolve_method(params) != "sdf":
+        if _morph._morph_method(params) != "sdf":
             continue
         try:
             reason = _morph.diagnose_sdf_morph(

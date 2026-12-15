@@ -88,7 +88,7 @@ obj = Object._bare(src, "text", has_video=True, has_audio=False)
 | Effect `zoom` | 削除（scale の別名） | `scale(…)` | M3 |
 | `clamp`、wipe の `top` / `bottom`、blend_mode の `add` / `plus` | 削除 | `clip`、`up` / `down`、`addition` | M3 |
 | morph_to の method の自動切り替え（morph.py `_resolve_method`。audit.py の呼び出しも直す。T30） | 削除 | `method="transport"` を書く | M3 |
-| `audio_sources` の無い古いレイヤーキャッシュの救済（layercache.py） | 古いものとして作り直す | なし | M3 |
+| `audio_sources` の無い古いレイヤーキャッシュの救済（layercache.py） | 古いもの（陳腐）として扱う（cache='auto' はレイヤーを実行し直し、cache='use' は警告して続ける。作り直すのは cache='make'） | なし | M3 |
 
 - `ken_burns` はカメラ M1 の後、`normalize_audio` の dynamic は音 M4 で消す（T16）。
 - `manifest_version` は M2 で 2.0。案内用の受け口は作らない。

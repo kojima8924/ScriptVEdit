@@ -1174,38 +1174,46 @@ SDF_PARAM_KEYS = frozenset(
         "path_a", "path_b", "et_range"}
 MORPH_PARAM_KEYS = TRANSPORT_PARAM_KEYS | SDF_PARAM_KEYS | {"method"}
 
-# 両方式で名前が衝突しないことを保証する（衝突すると method 自動判定が壊れる）
+# 両方式で名前が衝突しないことを保証する（衝突すると、方式に合わないキーを
+# _split_method_params が「どちらの方式のキーか」で案内できない）
 assert not (TRANSPORT_PARAM_KEYS & SDF_PARAM_KEYS), \
     "transport と sdf でパラメータ名が衝突しています"
 
 
-def _resolve_method(params):
-    """**params から method を決める（params からは取り除く）
+def _morph_method(params):
+    """**params の method を返す（書かなければ既定の DEFAULT_MORPH_METHOD）。params は変えない
 
-    既定は DEFAULT_MORPH_METHOD（="sdf"）。ただし method 未指定のまま
-    transport 専用パラメータ（max_pixels 等）が渡された場合は transport を
-    選ぶ。既定切り替え前に書かれた呼び出しが「使えないパラメータ」エラーで
-    突然壊れるのを防ぐための後方互換措置。
+    method の決め方はここ1か所（morph_to の構築時の検証・p.audit()・フレームの生成が呼ぶ）。
+    書いたキーから方式を推し量らない: transport のキー（max_pixels など）を method を書かずに
+    渡すと既定の sdf になり、_split_method_params が ValueError で止める。
     """
-    method = params.pop("method", None)
-    if method is not None:
-        return method
-    if set(params) & TRANSPORT_PARAM_KEYS:
-        return "transport"
-    return DEFAULT_MORPH_METHOD
+    method = params.get("method")
+    return DEFAULT_MORPH_METHOD if method is None else method
 
 
-def _split_method_params(method, params):
-    """method に応じて有効なパラメータだけを取り出す（他方式のキーはエラー）"""
+def _split_method_params(method, params, func_name=None):
+    """method に応じて有効なパラメータだけを取り出す（他方式のキーはエラー）
+
+    params の method のキーは数えない（返す dict にも入れない）。他方式のキーには、
+    その方式を method= に書くよう案内する。func_name はメッセージの頭（morph_to など）。
+    """
+    prefix = f"{func_name}: " if func_name else ""
     if method not in MORPH_METHODS:
         raise ValueError(
-            f"未知の method: {method!r}（有効値: {list(MORPH_METHODS)}）")
+            f"{prefix}未知の method: {method!r}（有効値: {list(MORPH_METHODS)}）")
     valid = SDF_PARAM_KEYS if method == "sdf" else TRANSPORT_PARAM_KEYS
-    wrong = set(params) - valid
+    wrong = set(params) - valid - {"method"}
     if wrong:
+        other = "transport" if method == "sdf" else "sdf"
+        other_keys = TRANSPORT_PARAM_KEYS if method == "sdf" else SDF_PARAM_KEYS
+        hint = ""
+        if wrong <= other_keys:
+            hint = (f"。{sorted(wrong)} は method=\"{other}\" のキーです。"
+                    f"{other} で作るなら method=\"{other}\" を書いてください"
+                    f"（method を書かなければ既定の \"{DEFAULT_MORPH_METHOD}\"）")
         raise ValueError(
-            f"method={method!r} では使えないパラメータ: {sorted(wrong)}"
-            f"（このmethodの有効キー: {sorted(valid)}）"
+            f"{prefix}method={method!r} では使えないパラメータ: {sorted(wrong)}"
+            f"（このmethodの有効キー: {sorted(valid)}）{hint}"
         )
     return {k: v for k, v in params.items() if k in valid}
 
@@ -1283,7 +1291,7 @@ def generate_rgba_frames(path_a, path_b, out_dir, n_frames, blend_fn=None, **par
     # 未知キーはタイポの可能性が高いため明示的にエラーにする
     _reject_unknown_keys(None, params, MORPH_PARAM_KEYS)
 
-    method = _resolve_method(params)
+    method = _morph_method(params)
     params = _split_method_params(method, params)
     if method == "sdf":
         return _generate_sdf_frames(

@@ -26,7 +26,7 @@ from scriptvedit import (
     explode_to, assemble_from, move_along, path_bezier, throw, inertia, look_at, perlin,
     group, tile, scene, keyframes,
     subtitle, subtitle_box, bubble, diagram, circle, label,
-    crop, pad, blur, eq, flip, wipe, zoom, color_shift, shake, scale,
+    crop, pad, blur, eq, flip, wipe, color_shift, shake, scale,
     chroma_key, vignette, pixelize, glow, lut, glitch,
     perspective_warp, lens, ken_burns, drop_shadow, outline,
     slideshow, transition,
@@ -842,18 +842,6 @@ def check_color_shift_no_args():
         return False, f"メッセージが不適切: {msg}"
 
 
-def check_zoom_no_args():
-    """zoom引数なし → ValueError"""
-    try:
-        zoom()
-        return False, "例外が発生しませんでした"
-    except ValueError as e:
-        msg = str(e)
-        if "value" in msg or "to_value" in msg:
-            return True, msg
-        return False, f"メッセージが不適切: {msg}"
-
-
 def _filter_found_in_cache(cmd_result, filter_str):
     """dry_run結果のcacheコマンドに指定フィルタ文字列が含まれるか検証"""
     if not isinstance(cmd_result, dict):
@@ -950,33 +938,39 @@ def check_wipe_invalid_direction():
         return False, f"メッセージが不適切: {msg}"
 
 
-def check_wipe_top_bottom_aliases():
-    """wipe('top'/'bottom') は up/down の別名として動く（READMEの旧語彙）"""
-    e_top = wipe("top")
-    e_bottom = wipe("bottom")
-    if e_top.params["direction"] != "up":
-        return False, f"top → {e_top.params['direction']!r}"
-    if e_bottom.params["direction"] != "down":
-        return False, f"bottom → {e_bottom.params['direction']!r}"
-    return True, "top→up, bottom→down"
+def check_wipe_top_bottom_removed():
+    """wipe('top'/'bottom')（up/down の別名だった）は消した: 方向の検証の ValueError で
+    正しい値 up / down を案内する（refactor M3。黙って別の方向にしない）"""
+    for old, new in (("top", "up"), ("bottom", "down")):
+        try:
+            wipe(old)
+            return False, f"wipe({old!r}) が例外になりませんでした"
+        except ValueError as e:
+            msg = str(e)
+            if not ("direction" in msg and repr(old) in msg and new in msg):
+                return False, f"wipe({old!r}) のメッセージが {new} を案内していない: {msg}"
+    if (wipe("up").params["direction"], wipe("down").params["direction"]) != ("up", "down"):
+        return False, "up / down が通らない"
+    return True, "top / bottom は ValueError（up / down を案内）"
 
 
-def check_zoom_filter_in_checkpoint():
-    """zoom(scale) Effectがcheckpointのfiltergraphに出ること"""
+def check_scale_expr_filter_in_checkpoint():
+    """scale(lambda u: lerp(a, b, u)) Effectがcheckpointのfiltergraphに出ること
+    （消した zoom(from_value=, to_value=) の書き換え先）"""
     layer_code = (
         'from scriptvedit import *\n'
         'obj = Object(asset("images/shape_badge.png"))\n'
         'obj <= resize(sx=0.5, sy=0.5)\n'
-        'obj.time(2) <= zoom(lambda u: lerp(1, 2, u)) & move(x=0.5, y=0.5, anchor="center")\n'
+        'obj.time(2) <= scale(lambda u: lerp(1, 2, u)) & move(x=0.5, y=0.5, anchor="center")\n'
     )
-    temp_path = _tmp_file("_tmp_zoom_test.py")
+    temp_path = _tmp_file("_tmp_scale_expr_test.py")
     try:
         with open(temp_path, "w", encoding="utf-8") as f:
             f.write(layer_code)
         p = Project()
         p.configure(width=640, height=360, fps=30, background_color="black")
         p.layer(temp_path, priority=0)
-        cmd = p.render("_tmp_zoom.mp4", dry_run=True)
+        cmd = p.render("_tmp_scale_expr.mp4", dry_run=True)
         ok1, msg1 = _filter_found_in_cache(cmd, "scale=w=")
         if not ok1:
             return ok1, msg1
@@ -2723,12 +2717,25 @@ def check_blend_mode_bad_name():
         return False, f"suggestなし: {msg}"
 
 
-def check_blend_mode_alias():
-    """blend_mode: エイリアス 'add' → addition に解決"""
-    e = blend_mode("add")
-    if e.params["mode"] == "addition":
-        return True, "add → addition"
-    return False, f"エイリアス解決失敗: {e.params}"
+def check_blend_mode_add_plus_removed():
+    """blend_mode の 'add' / 'plus'（addition の別名だった）は消した: ValueError で
+    addition を案内する（refactor M3）。add は名前で始まるモードとして「もしかして」に出る"""
+    for old in ("add", "plus"):
+        try:
+            blend_mode(old)
+            return False, f"blend_mode({old!r}) が例外になりませんでした"
+        except ValueError as e:
+            msg = str(e)
+            if not (repr(old) in msg and "addition" in msg):
+                return False, f"blend_mode({old!r}) のメッセージが addition を案内していない: {msg}"
+    try:
+        blend_mode("add")
+    except ValueError as e:
+        if "もしかして: addition" not in str(e):
+            return False, f"add の「もしかして」が addition でない: {e}"
+    if blend_mode("addition").params["mode"] != "addition":
+        return False, "addition が通らない"
+    return True, "add / plus は ValueError（addition を案内）"
 
 
 def check_reverse_too_long():
@@ -4483,9 +4490,9 @@ def check_describe_signature_autoderived():
         return False, f"シグネチャが自動導出されていません: {wipe_e['signature']}"
     if wipe_e["params"]["direction"]["choices"] != ["left", "right", "up", "down"]:
         return False, "choices が展開されていません"
-    # zoom は内部 Effect 名が scale（公開名と内部名の差を記録する）
-    if idx["zoom"]["effect_names"] != ["scale"]:
-        return False, f"zoom の internal 名が不正: {idx['zoom']['effect_names']}"
+    # throw は内部 Effect 名が move（公開名と内部名の差を記録する）
+    if idx["throw"]["effect_names"] != ["move"]:
+        return False, f"throw の internal 名が不正: {idx['throw']['effect_names']}"
     # lambda/Expr を受け取れる引数は expr 型として自動検出される
     if idx["scale"]["params"]["value"]["type"] != "expr":
         return False, "scale.value が expr 型ではありません"
@@ -4803,15 +4810,14 @@ ALL_TESTS = [
     ("crop w/h未指定", check_crop_no_size),
     ("pad w/h未指定", check_pad_no_size),
     ("color_shift引数なし", check_color_shift_no_args),
-    ("zoom引数なし", check_zoom_no_args),
     ("crop filter in checkpoint", check_crop_filter_in_checkpoint),
     ("pad filter in checkpoint", check_pad_filter_in_checkpoint),
     ("blur filter in checkpoint", check_blur_filter_in_checkpoint),
     ("eq filter in checkpoint", check_eq_filter_in_checkpoint),
     ("wipe filter in checkpoint", check_wipe_filter_in_checkpoint),
     ("wipe 未知方向", check_wipe_invalid_direction),
-    ("wipe top/bottom別名", check_wipe_top_bottom_aliases),
-    ("zoom filter in checkpoint", check_zoom_filter_in_checkpoint),
+    ("wipe top/bottom は消した", check_wipe_top_bottom_removed),
+    ("scale(式) filter in checkpoint", check_scale_expr_filter_in_checkpoint),
     ("color_shift filter in checkpoint", check_color_shift_filter_in_checkpoint),
     ("rotate_to filter in checkpoint", check_rotate_to_filter_in_checkpoint),
     ("move survives bakeable", check_move_survives_bakeable_checkpoint),
@@ -4917,7 +4923,7 @@ ALL_TESTS = [
     ("ken_burns overshootクランプ", check_ken_burns_overshoot_clamp),
     # --- 合成・時間操作（mask/blend_mode/speed/video_sequence 等） ---
     ("blend_mode 不正名 suggest", check_blend_mode_bad_name),
-    ("blend_mode エイリアス", check_blend_mode_alias),
+    ("blend_mode add/plus は消した", check_blend_mode_add_plus_removed),
     ("reverse 長尺拒否", check_reverse_too_long),
     ("video_sequence t_dur過大", check_video_sequence_tdur_too_big),
     ("video_sequence 1クリップ", check_video_sequence_one_clip),
@@ -5516,9 +5522,10 @@ def check_checkpoint_final_state_audio_is_cache_independent():
 
 # --- レイヤーキャッシュのメタ破損 ---
 
-def _fake_layer_cache(meta):
+def _fake_layer_cache(meta, cache="use"):
     """レイヤーキャッシュの成果物と anchors.json を偽装した Project を作る
 
+    cache はレイヤーの cache= の値（既定 'use'）。
     戻り値: (project, 成果物パス, 後始末関数)
     総尺を configure(duration=...) で固定するのは、キャッシュ鍵に尺が入るため
     render 前後でパスがずれないようにするため。
@@ -5531,7 +5538,7 @@ def _fake_layer_cache(meta):
     p = Project()
     p.configure(width=320, height=240, fps=10, background_color="black",
                 duration=2)
-    p.layer(layer_path, priority=0, cache="use")
+    p.layer(layer_path, priority=0, cache=cache)
     art_path, json_path = p._layer_cache_paths_for(p._layer_specs[0])
     os.makedirs(os.path.dirname(art_path), exist_ok=True)
     with open(art_path, "wb") as f:
@@ -6735,6 +6742,156 @@ ALL_TESTS += [
     ("video_segments 映像 Object の拒否", check_segments_rejects_video_objects),
     ("video_segments 非h264/併用不可オプションの拒否", check_segments_rejects_non_h264_and_options),
     ("video_segments 区間が無い", check_segments_missing_file),
+]
+
+
+# --- refactor M3: 消した別名と後方互換の救済（古い書き方は必ずエラーで止まる） ---
+
+def _exec_star_import(code):
+    """レイヤーの .py と同じく `from scriptvedit import *` の後に code を実行する（名前空間は使い捨て）"""
+    exec(compile("from scriptvedit import *\n" + code, "<refactor-m3>", "exec"), {})
+
+
+def check_zoom_effect_removed():
+    """Effect の zoom（scale の別名）は消した: import は ImportError、
+    `from scriptvedit import *` の後の呼び出しは NameError（refactor M3）。
+    書き換え先は scale(lambda u: lerp(a, b, u))。図のメソッドの annotate.zoom・
+    chart.zoom は別物なので残る"""
+    try:
+        from scriptvedit import zoom  # noqa: F401
+        return False, "from scriptvedit import zoom が通りました"
+    except ImportError:
+        pass
+    try:
+        _exec_star_import("zoom(from_value=0.5, to_value=1.5)\n")
+        return False, "zoom(...) が NameError になりませんでした"
+    except NameError as e:
+        if "zoom" not in str(e):
+            return False, f"NameError の文言が不適切: {e}"
+    import scriptvedit.effects.basic as _basic
+    if hasattr(_basic, "zoom") or "zoom" in sv.__all__:
+        return False, "effects.basic か __all__ に zoom が残っています"
+    from scriptvedit.fx_annotate import Annotate
+    from scriptvedit.fx_chart import Chart
+    if not (callable(getattr(Annotate, "zoom", None)) and callable(getattr(Chart, "zoom", None))):
+        return False, "図のメソッド annotate.zoom / chart.zoom まで消えています"
+    return True, "zoom は ImportError / NameError（annotate.zoom・chart.zoom は残る）"
+
+
+def check_clamp_removed():
+    """Expr の clamp（clip の別名）は消した: import は ImportError、
+    `from scriptvedit import *` の後の呼び出しは NameError（refactor M3。書き換え先は clip）"""
+    try:
+        from scriptvedit import clamp  # noqa: F401
+        return False, "from scriptvedit import clamp が通りました"
+    except ImportError:
+        pass
+    try:
+        _exec_star_import("clamp(Var('u'), 0, 1)\n")
+        return False, "clamp(...) が NameError になりませんでした"
+    except NameError as e:
+        if "clamp" not in str(e):
+            return False, f"NameError の文言が不適切: {e}"
+    import scriptvedit.expr as _expr
+    if hasattr(_expr, "clamp") or "clamp" in sv.__all__:
+        return False, "expr か __all__ に clamp が残っています"
+    clipped = sv.clip(sv.Var("u"), 0, 1).to_ffmpeg("u")
+    if not clipped.startswith("clip(u"):
+        return False, f"clip の式が不正: {clipped}"
+    return True, "clamp は ImportError / NameError（書き換え先の clip は使える）"
+
+
+def check_morph_to_transport_keys_need_method():
+    """morph_to の method の自動切り替えは消した（refactor M3）: method を書かずに transport の
+    キー（max_pixels など）を渡すと、既定の sdf として構築時に ValueError（method="transport" を
+    書くよう案内する）。method を書いた呼び出しは通り、書かない呼び出しの params に method は
+    入らない（鍵は変えない）"""
+    import warnings as _warnings
+    try:
+        import scriptvedit.morph  # noqa: F401
+    except ImportError:
+        _skip("scriptvedit.morph（numpy / scipy / OpenCV / Pillow）が無い環境")
+    img = _require_asset("images/shape_dots.png")
+    _mk_project()
+    with _warnings.catch_warnings():
+        # ターゲットの自動除外の警告は本題ではない
+        _warnings.simplefilter("ignore")
+        try:
+            morph_to(Object(img), max_pixels=400)
+            return False, "method を書かない transport のキーが通りました"
+        except ValueError as e:
+            msg = str(e)
+            if not ("max_pixels" in msg and 'method="transport"' in msg
+                    and msg.startswith("morph_to:")):
+                return False, f'method="transport" を案内していない: {msg}'
+        eff = morph_to(Object(img), method="transport", max_pixels=400)
+        if (eff.params.get("method"), eff.params.get("max_pixels")) != ("transport", 400):
+            return False, f"method を書いた呼び出しの params が不正: {eff.params}"
+        if "method" in morph_to(Object(img)).params:
+            return False, "method を書かない呼び出しの params に method が入った（鍵が変わる）"
+    return True, msg.split("\n")[0]
+
+
+def check_layer_cache_meta_without_audio_sources_is_stale():
+    """audio_sources の無い古いレイヤーキャッシュのメタは古いもの（陳腐）として扱う（refactor M3）
+
+    以前は再生時に記録済みの素材を probe して音声の控えを補っていた（救済）。今は鮮度の
+    判定で陳腐扱いにし、cache='auto' はレイヤーを実行し直し（キャッシュを使わない）、
+    cache='use' は従来の陳腐と同じく再生成を促す警告を出して続ける。audio_sources を足しただけの
+    同じメタはキャッシュが使われるので、差は audio_sources の有無だけ。
+    プラグインの登録（ほかの検査が残したもの）が依存集合に入らないよう、検査の間は空にする。
+    """
+    import warnings as _warnings
+    with patch.dict(_EFFECT_PLUGINS, clear=True):
+        p, art_path, cleanup = _fake_layer_cache({"duration": 2.0, "sources": {}}, cache="auto")
+        try:
+            spec = p._layer_specs[0]
+            fn = spec["filename"]
+            _, json_path = p._layer_cache_paths_for(spec)
+            with _warnings.catch_warnings():
+                _warnings.simplefilter("ignore")
+                p.render("_tmp.mp4", dry_run=True)  # Plan で依存（素材の指紋・param）が決まる
+            sources = p._current_layer_sources_meta(fn)
+            if not sources or any(v is None for v in sources.values()):
+                return False, f"依存の指紋が取れない（検査の前提が崩れている）: {sources}"
+            legacy = {"duration": 2.0, "anchors": {}, "sources": sources,
+                      "params": p._layer_params.get(fn, {}), "external_anchors": {}}
+            current = dict(legacy, audio_sources=[], unknown_audio_sources=[])
+
+            def replay(meta, mode):
+                spec["cache"] = mode
+                with open(json_path, "w", encoding="utf-8") as f:
+                    json.dump(meta, f)
+                with _warnings.catch_warnings(record=True) as caught:
+                    _warnings.simplefilter("always")
+                    p.render("_tmp.mp4", dry_run=True)
+                used = any(str(o.source) == art_path for o in p.objects)
+                return used, [str(w.message) for w in caught]
+
+            used, _ = replay(legacy, "auto")
+            if used:
+                return False, "cache='auto': audio_sources の無いメタのキャッシュが使われた"
+            used, _ = replay(current, "auto")
+            if not used:
+                return False, "cache='auto': audio_sources を足したメタでもキャッシュが使われない"
+            used, msgs = replay(legacy, "use")
+            if not (used and any("レイヤーキャッシュの素材が更新されています" in m for m in msgs)):
+                return False, f"cache='use': 陳腐の警告が出ていない: {msgs}"
+            if any("旧形式" in m for m in msgs):
+                return False, f"cache='use': 消した救済（旧形式の警告）が残っている: {msgs}"
+            used, msgs = replay(current, "use")
+            if any("レイヤーキャッシュの素材が更新されています" in m for m in msgs):
+                return False, f"cache='use': audio_sources を足したメタまで陳腐扱い: {msgs}"
+            return True, "audio_sources の無いメタは陳腐（auto は実行し直し・use は警告）"
+        finally:
+            cleanup()
+
+
+ALL_TESTS += [
+    ("Effect zoom は消した", check_zoom_effect_removed),
+    ("Expr clamp は消した", check_clamp_removed),
+    ("morph_to の method の自動切り替えは消した", check_morph_to_transport_keys_need_method),
+    ("audio_sources の無いレイヤーキャッシュのメタは陳腐", check_layer_cache_meta_without_audio_sources_is_stale),
 ]
 
 
