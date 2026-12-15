@@ -40,7 +40,7 @@ _MANIFEST_CATEGORY_MEMBERS = {
                        "subtitle", "subtitle_box", "bubble", "diagram",
                        "text_image", "text_transition", "odometer"],
     "数式": ["formula", "formula_lines"],
-    "オーディオ": ["avolume", "duck_under", "loop", "audio_sequence",
+    "オーディオ": ["avolume", "duck_under", "loop", "mute", "audio_sequence",
                    "sfx", "audio_viz", "voice", "narrate", "normalize_audio"],
     "シーケンス生成": ["slideshow", "transition", "video_sequence", "slide",
                        "stills", "frames", "puppet_clip"],
@@ -924,6 +924,18 @@ _MANIFEST_PARAM_META = {
     ("loop", "head"): {"type": "number", "default": 0, "min": 0, "unit": "秒",
                        "desc": "各周の頭で飛ばす秒（曲の頭の無音。最初の周も同じ所から）。"
                                "crossfade > 0 のときだけ指定できる"},
+    ("mute", "start"): {"type": "any", "required": True, "unit": "秒",
+                        "desc": "下がりきる時刻（タイムラインの秒・アンカー名・Cue）。"
+                                "fade の秒だけ手前から下げ始め、ここで db に着く"},
+    ("mute", "end"): {"type": "any", "default": None, "unit": "秒",
+                      "desc": "戻り始める時刻（秒・アンカー名・Cue）。None は Object の終わりまで"
+                              "（曲を止める。back は使わない）"},
+    ("mute", "db"): {"type": "number", "default": None, "max": 0, "unit": "dB",
+                     "desc": "区間の中の音量（0 以下の dB）。None は無音（倍率 0）"},
+    ("mute", "fade"): {"type": "number", "default": 2.0, "min": 0, "max": 3600, "unit": "秒",
+                       "desc": "start の手前で下げる秒（振幅の直線）。0 は 10ms のランプ"},
+    ("mute", "back"): {"type": "number", "default": 1.0, "min": 0, "max": 3600, "unit": "秒",
+                       "desc": "end から戻す秒（振幅の直線）。0 は 10ms のランプ"},
     # Project.configure(**kwargs) の各キー（_CONFIGURE_KEYS。**kwargs なので
     # シグネチャからは導出できず、宣言しないと params が空になる）
     ("Project.configure", "width"): {
@@ -1502,6 +1514,17 @@ _MANIFEST_NOTES = {
              "__cache__ の生成物（audio_sequence / from_project 等）は測れないので tail=秒 で指定する",
              "尺の決まり方: time(N) / until() / show(N) で決まった尺 → loop(until=秒)"
              "（タイムラインの絶対時刻）→ Project の総尺"],
+    "mute": ["時刻はタイムラインの秒（Object の中の秒ではない）。Object を @ で動かしても谷は動かず、"
+             "数値・アンカー名・Cue のどれで書いても、解いた秒が同じなら同じフィルタ（積む順にも依らない）",
+             "区間 [start, end] の間は db まで下がりきっている。fade は start の手前で下げ終え、"
+             "back は end から戻す（曲線は振幅の直線）。曲の位置は下げている間も進む",
+             "いくつでも重ねられ、全体は各区間の倍率の最小。前の end と次の start が同じ段は単調につながる",
+             "音声チェーンの adelay の後に aeval で標本ごとに掛ける（avolume とは積。"
+             "duck_under の前。並列レンダ・区間結合の音声レグ・normalize_audio の測定も同じ）",
+             "解いた後に end ≤ start、またはランプを含めても音の鳴る窓に掛からなければ ValueError"
+             "（dry_run でも）。未定義のアンカーは RuntimeError",
+             "p.audit(): mute を持つ音声は BGM 役。db=None の区間は鳴っていないと数える"
+             "（audio-overlap-no-duck・bgm-too-short）"],
     "keyframes": ["時刻は秒ではなく u（0..1。表示区間の進行度）。obj.time(4) なら u=0.5 は"
                   "表示開始から2秒後。範囲外の時刻は端の値で止まるだけでエラーにならないので、"
                   "秒のまま渡すと u=1 より後のキーは黙って届かない。"
@@ -1536,7 +1559,7 @@ _MANIFEST_NOTES = {
                    "（揃えた後だと各チャンネル -3dB で検出され、ダッキングが浅くなる）。"
                    "相手が複数なら各 other を 48kHz モノラルへダウンミックス"
                    "（ステレオは (L+R)/2）してから合算する",
-                   "p.audit() の audio-overlap-no-duck は「BGM 役（duck_under / loop を持つ音声）と、"
+                   "p.audit() の audio-overlap-no-duck は「BGM 役（duck_under / loop / mute を持つ音声）と、"
                    "それがダックしていない音声」の1秒以上の重なりを数える（前景同士は数えない）"],
     "video_sequence": ["返却Objectのdurationは合成尺（sum(実長) - t_dur*(n-1)）へ自動設定される。"
                        "time() を呼ばなくてよく、引数なしの time() も通る"
@@ -1763,6 +1786,10 @@ _MANIFEST_EXAMPLES = {
              "bgm2.time(30) <= loop()                        # 30秒までループ\n"
              "bgm3.time(300) <= loop(crossfade=2.5)          # 曲の減衰を避け、2.5秒のクロスフェードで周をつなぐ\n"
              "bgm4.time(300) <= loop(crossfade=2, tail=3, head=0.8)  # 末尾3秒と頭の無音0.8秒を使わない"),
+    "mute": ('bgm <= mute("evidence.start", "evidence.end")              # 名札の区間で外す\n'
+             'bgm <= mute(cue("ch2.start") - 1.5, "ch2.start", fade=2.5, back=0)  # 消える → 無音1.5秒 → 頭で戻る\n'
+             'bgm <= mute(cue("答え") - 0.8, fade=3)                        # 語の0.8秒前に無音。戻さない\n'
+             'bgm <= mute(120.0, 150.0, db=-6, fade=1.5, back=1.5)          # 段: この間だけ 6 dB 下げる'),
     "duck_under": ("bgm <= duck_under(voice_obj, ratio=8)\n"
                    "# 相手が複数（どれかが鳴っている間は下がる）: "
                    "bgm <= duck_under(n1, n2, n3, ratio=8)"),

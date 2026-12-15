@@ -21,6 +21,7 @@ viz 側で再実装せず、本体のヘルパー／Project メソッドをそ�
 _COLLECT_ERRORS で警告として表に出る（getattr で握り潰して静かに空にしない）。
 """
 
+import math
 import os
 import html as _htmllib
 import numbers
@@ -28,6 +29,7 @@ import unicodedata
 import warnings
 
 from scriptvedit.cache import _is_cache_artifact_path
+from scriptvedit.filters.audio import _mute_regions
 from scriptvedit.timeline import Pause, _AnchorMarker, _ScenePad, _when_label
 
 __all__ = ["render_timeline", "report_text"]
@@ -138,6 +140,31 @@ def _save_point_info(project, obj):
     return save_ops, predictions
 
 
+def _mute_info(project, obj):
+    """mute の区間を本体の _mute_regions で解いた表示用の文字列の列（無ければ空）。
+
+    解けない（レイヤー未実行でアンカーが無い・区間が窓に掛からない等）ときは警告して空にする。
+    Cue はアドレスを出さず、解いた秒で示す。"""
+    if not any(getattr(e, "name", None) == "mute"
+               for e in (getattr(obj, "audio_effects", None) or [])):
+        return []
+    try:
+        regions = _mute_regions(project, obj)
+    except _COLLECT_ERRORS + (RuntimeError,) as e:
+        warnings.warn(f"mute の区間を解けませんでした"
+                      f"（{getattr(obj, 'source', '?')}）: {type(e).__name__}: {e}")
+        return []
+    out = []
+    for a, b, g, fade, back in regions:
+        level = "無音" if g == 0 else f"{20 * math.log10(g):.1f}dB"
+        if b is None:
+            out.append(f"{_fmt_t(a)}s〜終わり {level}（fade {_fmt_t(fade)}）")
+        else:
+            out.append(f"{_fmt_t(a)}–{_fmt_t(b)}s {level}"
+                       f"（fade {_fmt_t(fade)}・back {_fmt_t(back)}）")
+    return out
+
+
 def _classify_item(item):
     """タイムラインアイテムの種別判定: 'object' / 'pause' / 'scene_pad' / 'anchor'
 
@@ -176,7 +203,7 @@ def _item_row(item, project):
             "start": start,
             "duration": duration,
             "priority": getattr(item, "priority", 0),
-            "transforms": [], "effects": [], "audio_effects": [],
+            "transforms": [], "effects": [], "audio_effects": [], "mute": [],
             "save_ops": [], "cp_predictions": [],
             "from_cache": False,
             "until": _when_label(getattr(item, "_until", None)),
@@ -207,6 +234,7 @@ def _item_row(item, project):
         "transforms": [_op_summary(t) for t in (getattr(item, "transforms", None) or [])],
         "effects": [_op_summary(e) for e in (getattr(item, "effects", None) or [])],
         "audio_effects": [_op_summary(a) for a in (getattr(item, "audio_effects", None) or [])],
+        "mute": _mute_info(project, item),
         "save_ops": save_ops,
         "cp_predictions": cp_preds,
         "from_cache": from_cache,
@@ -422,6 +450,8 @@ def report_text(project):
             flags = []
             if row["until"]:
                 flags.append(f"until={row['until']}")
+            if row["mute"]:
+                flags.append("mute=" + " / ".join(row["mute"]))
             if not row["advance"]:
                 flags.append("show")
             if row["video_deleted"]:
@@ -649,6 +679,8 @@ def _bar_tooltip(row):
         lines.append("Effect: " + ", ".join(row["effects"]))
     if row["audio_effects"]:
         lines.append("Audio: " + ", ".join(row["audio_effects"]))
+    if row["mute"]:
+        lines.append("mute（タイムラインの秒）: " + " / ".join(row["mute"]))
     if row["save_ops"]:
         lines.append("チェックポイント保存点: "
                      + ", ".join(f"op#{i} {n}" for i, n in row["save_ops"]))

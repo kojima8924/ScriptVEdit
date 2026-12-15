@@ -6577,6 +6577,96 @@ ALL_TESTS += [
 ]
 
 
+def check_mute_argument_errors():
+    """mute: 構築時の検証（fade / back・db・時刻の型と範囲・数値どうしの end ≤ start）"""
+    mute = sv.mute
+    return _expect_each_raises([
+        ("負の fade", lambda: mute(1, 2, fade=-1), ValueError, "fade"),
+        ("NaN の fade", lambda: mute(1, 2, fade=float("nan")), ValueError, "fade"),
+        ("3600 を超える back", lambda: mute(1, 2, back=3601), ValueError, "back"),
+        ("Infinity の back", lambda: mute(1, 2, back=float("inf")), ValueError, "back"),
+        ("正の db", lambda: mute(1, 2, db=3), ValueError, "avolume"),
+        ("NaN の db", lambda: mute(1, 2, db=float("nan")), ValueError, "db"),
+        ("文字列の db", lambda: mute(1, 2, db="-6"), TypeError, "db"),
+        ("bool の start", lambda: mute(True), TypeError, "start"),
+        ("None の start", lambda: mute(None), TypeError, "start"),
+        ("list の end", lambda: mute(1, [2]), TypeError, "end"),
+        ("負の start", lambda: mute(-1, 2), ValueError, "start"),
+        ("空のアンカー名", lambda: mute(""), ValueError, "start"),
+        ("end ≤ start（数値）", lambda: mute(3, 3), ValueError, "end"),
+    ])
+
+
+def _mute_layer_project(name, body):
+    """mute の解いた後の検証用: 本文のレイヤー1つの Project（音声は実ファイル不要の控え）"""
+    tmp = _tmp_file(name)
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("from scriptvedit import *\n"
+                "bgm = Object('dummy.wav')\n"
+                "bgm._has_audio = True\n"
+                "bgm.time(6) @ 2\n" + body)
+    p = _mk_project()
+    p.layer(tmp, priority=0)
+    return p, tmp
+
+
+def _expect_mute_render_raise(name, body, exc, must_contain):
+    p, tmp = _mute_layer_project(name, body)
+    try:
+        return _expect_raise(lambda: p.render("_tmp.mp4", dry_run=True), exc, must_contain)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def check_mute_resolved_end_before_start():
+    """mute: アンカー・Cue を解いた後に end ≤ start → ValueError（dry_run でも）"""
+    return _expect_mute_render_raise(
+        "_tmp_mute_order.py",
+        "anchor('a', at=5.0)\nbgm <= mute('a', cue('a') - 1)\n",
+        ValueError, ("mute", "end"))
+
+
+def check_mute_outside_window():
+    """mute: ランプを含めても音の鳴る窓（2〜8 秒）に掛からない → ValueError（dry_run でも）"""
+    for body in ("bgm <= mute(0.2, 0.5, fade=1, back=1)\n",
+                 "bgm <= mute(9.5, fade=1)\n"):
+        ok, msg = _expect_mute_render_raise(
+            "_tmp_mute_window.py", body, ValueError, ("mute", "鳴る窓"))
+        if not ok:
+            return False, msg
+    return True, msg
+
+
+def check_mute_undefined_anchor():
+    """mute: 未定義のアンカー名 → 土台と同じ RuntimeError（候補つき）"""
+    return _expect_mute_render_raise(
+        "_tmp_mute_anchor.py",
+        "anchor('ch2', at=4.0)\nbgm <= mute('ch3')\n",
+        RuntimeError, ("ch3", "定義されていません"))
+
+
+def check_mute_in_audio_sequence():
+    """mute つきの音声は audio_sequence へ渡せない（既存の「AudioEffect つきは拒否」）"""
+    _mk_project()
+    a = Object("a.wav")
+    a._has_audio = True
+    a.media_type = "audio"
+    a <= sv.mute(1, 2)
+    b = Object("b.wav")
+    b.media_type = "audio"
+    return _expect_raise(lambda: sv.audio_sequence(a, b), ValueError, ("AudioEffect",))
+
+
+ALL_TESTS += [
+    ("mute 引数エラー", check_mute_argument_errors),
+    ("mute 解いた後の end ≤ start", check_mute_resolved_end_before_start),
+    ("mute 鳴る窓に掛からない", check_mute_outside_window),
+    ("mute 未定義のアンカー", check_mute_undefined_anchor),
+    ("mute つきの音声は連結できない", check_mute_in_audio_sequence),
+]
+
+
 def _segments_tmp_dir():
     """render(video_segments=) の check_* 用の一時ディレクトリ（tests 内・プロセス単位）"""
     d = _tmp_file("_tmp_segments")

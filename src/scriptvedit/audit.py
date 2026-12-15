@@ -21,13 +21,15 @@
   ※ 文字の4項目（text-too-small / text-no-decoration / text-overflow /
     font-missing-glyph）は text_image() の画像にも効く。画像は文字サイズ・装飾・
     寸法を Object に申告しており、resize / scale の倍率を掛けた画面上の実寸で見る
-  audio-overlap-no-duck (warning)… BGM 役（duck_under / loop を持つ音声）と、それが
+  audio-overlap-no-duck (warning)… BGM 役（duck_under / loop / mute を持つ音声）と、それが
                                    ダックしていない音声が1秒以上重なる（BGM 役が無ければ
                                    全ての組を調べる。前景同士の重なりは数えない。
-                                   sfx() は各発音区間で判定。組の件数も示す）
+                                   sfx() は各発音区間で判定。mute(db=None) で無音の
+                                   区間は鳴っていないと数える。組の件数も示す）
   bgm-loop (info)                … crossfade なしの loop() 使用（短い曲のループは人間に
                                    気付かれやすい。loop(crossfade=…) なら出さない）
-  bgm-too-short (warning)        … BGM（duck_underを持つ音声）の実尺が表示区間より短い
+  bgm-too-short (warning)        … BGM（duck_under / mute を持つ音声。loop は除く）の実尺が表示区間より
+                                   短い（実尺より後ろが全部 mute(db=None) の無音なら出さない）
   no-normalize-audio (info)      … 音声があるのに normalize_audio() 未設定
   web-content-uninspected (info) … Canvas/DOM内部は静的lint対象外。storyboard確認を促す
   morph-sdf-crossfade (warning)  … morph_to（sdf）の2枚が重ならない／輪郭が取れない
@@ -60,9 +62,10 @@ import unicodedata
 
 from scriptvedit.audio import _duck_targets
 from scriptvedit.cache import _respects_fast_hint
+from scriptvedit.filters.audio import (
+    _audio_window, _has_time_shift, _is_bed, _silent_spans, _sounding_intervals)
 from scriptvedit.nametags import _shown_duration, object_ids as _object_ids
 from scriptvedit.nametags import cues as _nametag_cues
-from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS
 from scriptvedit.validate import _parse_color_rgb
 
 
@@ -76,9 +79,8 @@ _OVERLAP_MIN_SEC = 1.0
 # audio-overlap-no-duck のメッセージに列挙する組の上限（件数は全体を数える）
 _OVERLAP_SHOW_MAX = 3
 
-# sfx() の発音区間の時刻をずらす op（state.py の _TIME_SHIFT_EFFECTS /
-# _TIME_SHIFT_AUDIO_EFFECTS）が付いた sfx は、各発音区間ではなく再生区間1つで
-# 重なりを判定する（区間の計算を op ごとに再実装しないため）
+# 音の鳴る区間（sfx の発音区間・mute の無音を引いた区間）・BGM 役の判定は
+# filters/audio.py の _sounding_intervals / _is_bed（viz・レビューと共用）
 
 # 位置アニメーションのサンプル点（u=0,0.2,…,1 の6点）。
 # 全点が範囲外のときだけ offscreen-placement を報告する
@@ -735,47 +737,6 @@ def _audit_font_glyphs(objects, findings):
             f"指定してください。例: 'C:/Windows/Fonts/meiryo.ttc'）", obj=obj))
 
 
-def _audio_window(project, obj):
-    """音声オブジェクトの再生区間 (start, end) を返す"""
-    start = getattr(obj, "start_time", 0) or 0
-    dur = project._resolve_obj_duration(obj)
-    return start, start + dur
-
-
-def _has_time_shift(obj):
-    """発音区間の時刻をずらす時間系の op（切り出し・速度・繰り返し・ループ）を持つか"""
-    return (any(getattr(e, "name", None) in _TIME_SHIFT_EFFECTS
-                for e in getattr(obj, "effects", []))
-            or any(getattr(e, "name", None) in _TIME_SHIFT_AUDIO_EFFECTS
-                   for e in getattr(obj, "audio_effects", [])))
-
-
-def _sounding_intervals(project, obj):
-    """音声が実際に鳴る区間のリスト [(s, e), ...]（タイムライン絶対秒・昇順・互いに素）。
-
-    通常の音声は再生区間そのもの1つ。sfx() が作った Object は「開始0・尺は
-    最後の at + 素材長」の1本だが、実際に鳴るのは各 at から素材長ぶんだけなので、
-    発音区間（重なる発音は結合）で返す。0.3秒の効果音を2発置いただけで
-    「7秒重なる」と数えないため。時間系の op が付いて発音区間の時刻がずれる
-    場合は、再生区間1つで返す（数え過ぎる側へ倒す）。
-    """
-    start, end = _audio_window(project, obj)
-    hits = getattr(obj, "_sfx_hits", None)
-    if hits is None or _has_time_shift(obj):
-        return [(start, end)]
-    merged = []
-    for rel_s, rel_e in sorted(hits):
-        s = start + rel_s
-        e = min(start + rel_e, end)
-        if e <= s:
-            continue
-        if merged and s <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
-        else:
-            merged.append((s, e))
-    return merged
-
-
 def _longest_overlap(a, b):
     """区間リスト a・b の重なりのうち、最も長い連続区間の秒数（重ならなければ 0 以下）"""
     best = 0.0
@@ -785,10 +746,13 @@ def _longest_overlap(a, b):
     return best
 
 
-def _is_backdrop(obj):
-    """BGM 役（duck_under か loop を持つ＝他の音の下に敷く音声）か"""
-    return any(getattr(e, "name", None) in ("duck_under", "loop")
-               for e in getattr(obj, "audio_effects", []))
+def _tail_is_silent(project, obj, t0, t1):
+    """[t0, t1]（実尺より後ろの窓）が全部 mute(db=None) の無音の区間に入っているか"""
+    spans = [(t0, t1)]
+    for a, b in _silent_spans(project, obj):
+        spans = [(s, e) for s0, e0 in spans
+                 for s, e in ((s0, min(e0, a)), (max(s0, b), e0)) if e > s]
+    return not spans
 
 
 def _ducked_pairs(audio_objs):
@@ -810,7 +774,7 @@ def _ducked_pairs(audio_objs):
 def _overlap_candidates(audio_objs):
     """重なりを調べる音声の組 [(a, b), ...] と、BGM 役が見つかったかを返す。
 
-    BGM 役（duck_under / loop を持つ音声）が1つでもあれば「BGM 役 × それ以外」の
+    BGM 役（duck_under / loop / mute を持つ音声）が1つでもあれば「BGM 役 × それ以外」の
     組だけを調べ、BGM 役が duck_under の相手に入れている組は除く。
     ナレーション同士・ナレーションと効果音のような前景同士の重なりは
     「ナレーションが BGM に埋もれる」問題ではないので数えない（同じ duck_under の
@@ -819,7 +783,7 @@ def _overlap_candidates(audio_objs):
     BGM 役が1つも無いときはどれが BGM か分からないので全ての組を調べる
     （duck_under を1つも書いていない＝この警告が一番拾いたい構成）。
     """
-    backdrops = [o for o in audio_objs if _is_backdrop(o)]
+    backdrops = [o for o in audio_objs if _is_bed(o)]
     if not backdrops:
         return [(audio_objs[i], audio_objs[j])
                 for i in range(len(audio_objs))
@@ -881,7 +845,6 @@ def _audit_audio(project, objects, findings):
         loop_effect = next(
             (e for e in effects if getattr(e, "name", None) == "loop"), None)
         looped = loop_effect is not None
-        ducks = any(getattr(e, "name", None) == "duck_under" for e in effects)
         if looped:
             # loop(crossfade=…) は減衰を避けて周を重ねてつなぐので、つなぎ目の注意は出さない
             if not loop_effect.params.get("crossfade"):
@@ -890,15 +853,16 @@ def _audit_audio(project, objects, findings):
                     f"{_obj_label(obj)}: loop() はつなぎ目が人間に気付かれやすいです"
                     f"（動画より長い曲を選ぶのが確実。ループするなら loop(crossfade=2) で"
                     f"曲の終わりの減衰を避けて周をクロスフェードでつなぐ）", obj=obj))
-        elif ducks:
-            # duck_under を持つ音声＝BGM相当。実尺が表示区間より短いと途中で切れる
+        elif _is_bed(obj):
+            # duck_under / mute を持つ音声＝BGM相当。実尺が表示区間より短いと途中で切れる
             try:
                 actual = obj.length()
             except Exception:
                 continue
             start, end = _audio_window(project, obj)
             window = end - start
-            if actual is not None and window and actual + 0.05 < window:
+            if (actual is not None and window and actual + 0.05 < window
+                    and not _tail_is_silent(project, obj, start + actual, end)):
                 findings.append(_finding(
                     "warning", "bgm-too-short",
                     f"{_obj_label(obj)}: 実尺 {actual:.1f}秒 が表示区間 "

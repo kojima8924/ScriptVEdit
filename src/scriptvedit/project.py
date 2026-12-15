@@ -24,7 +24,7 @@ from scriptvedit.audio import _duck_targets, _measure_loop_decay, _probe_audio_l
 from scriptvedit.cache import _FFP_MEMO, _fold_time_effects, _is_cache_artifact_path, _is_pending_cache_path, _render_cmds_signature, _resolve_layer_cache_quality, _web_cache_path
 from scriptvedit.expr import Expr, _UValue, max, min
 from scriptvedit.ffmpeg import FFmpegError, _atomic_write_text, _decoder_input_args, _ffmpeg_available_encoders, _normalize_ffmpeg_cmd, _run_ffmpeg, _run_ffmpeg_to_cache, _unique_tmp_path
-from scriptvedit.filters.audio import _MIX_AUDIO_FORMAT, _SIDECHAIN_FORMAT, _SIDECHAIN_MIX_FORMAT, _build_audio_effect_filters, _build_audio_pre_filters, _loop_crossfade_graph, _sidechain_hold_filter
+from scriptvedit.filters.audio import _MIX_AUDIO_FORMAT, _SIDECHAIN_FORMAT, _SIDECHAIN_MIX_FORMAT, _build_audio_effect_filters, _build_audio_pre_filters, _build_mute_filters, _loop_crossfade_graph, _sidechain_hold_filter
 from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_effect_filters, _fps_fraction, _build_input_args, _build_move_exprs, _build_transform_filters, _build_video_overlay_parts, _get_base_dimensions, _optimize_filter_chain, _unwrap_raw_stream_ref, _visible_window
 from scriptvedit.formula import _render_formula_png
 from scriptvedit.objects import Object, _web_frames_dir
@@ -2253,6 +2253,9 @@ class Project:
                 delay_ms = int(start * 1000)
                 if delay_ms > 0:
                     a_filters.append(f"adelay={delay_ms}:all=1")
+                # mute（タイムラインの区間で下げる）: adelay の後なので式の t は
+                # タイムラインの秒（Object の開始が式に入らない）。mute が無ければ空
+                a_filters.extend(_build_mute_filters(self, obj))
                 # 形式の統一（48kHz・ステレオ・fltp）: 必ずチェーンの末尾に置く。
                 # amix / sidechaincompress の出力形式は先頭入力に従うため、
                 # 揃えずに混ぜるとモノラル 24kHz の TTS が先頭に来ただけで全体が

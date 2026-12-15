@@ -1456,6 +1456,9 @@ p.normalize_audio(-14, mode="linear")
 bgm <= loop() & duck_under(narration, ratio=8)   # ループ + 自動ダッキング（time() は呼ばない）
 bgm2.time(30) <= loop()                          # 尺を決めてループするなら time(秒) を付ける
 bgm3.time(300) <= loop(crossfade=2.5)            # 曲の減衰を避けて、周を 2.5 秒のクロスフェードでつなぐ
+bgm <= mute("evidence.start", "evidence.end")   # タイムラインの区間で無音にする（名札の区間）
+bgm <= mute(cue("答え") - 0.8, fade=3)           # 語の 0.8 秒前に無音。戻さない（end=None）
+bgm <= mute(120.0, 150.0, db=-6, fade=1.5, back=1.5)  # 段: この間だけ 6 dB 下げる
 
 seq = audio_sequence("a.mp3", "b.mp3", crossfade=1.0)  # acrossfade連結（2つ以上）
 hit = sfx("click.wav", at=[0.5, 1.5, 3.0], volume=1.0) # 同一音源を複数時刻に配置
@@ -1463,9 +1466,16 @@ pop = sfx("pop.wav", at=2.5)                           # 1回だけなら数値1
 viz = audio_viz("bgm.mp3", kind="waves", color="cyan") # 波形/スペクトルを映像化
 ```
 
-- `normalize_audio` は Project メソッド。`duck_under` / `loop` は AudioEffect（`&` で連結）。
+- `normalize_audio` は Project メソッド。`duck_under` / `loop` / `mute` は AudioEffect（`&` で連結）。
   `~` は映像系と共通の品質ヒントで、音声を消すには `adelete()` を使う
 - `duck_under(*others, ratio=8, threshold=0.05, attack=20, release=250, hold=0)`: `others`（ナレーション等）再生中に自音量を下げる。`hold`（ms）は相手が止んでから戻り始めるまでの保持時間。`release` だけだと読点や文の間（0.3〜0.6 秒）のたびに BGM が戻りかけ、`release` を長くすると声の無い場面でもなかなか戻らない。`hold=600` のように指定すると、相手の検出レベルが `threshold` を下回ってから hold の間は直前の発声の平均的な検出レベルを保ち、その後 `release` で戻る（実測: 0.35 秒の間で、hold なしは元の音量まで戻り、`hold=600` は約 9dB 下がったまま。発声中の下げ幅は hold なしより約 1dB 深い）。`hold > 0` のときは検出用の枝を 48kHz モノラルへまとめ、保持つきの包絡（`aeval`）にしてから `sidechaincompress` へ渡す。相手は複数指定できる（`duck_under(n1, n2, n3)` / `duck_under([n1, n2, n3])`。`Narration` は `.audio` が使われる）。複数のときはどれか1つでも鳴っている間は下がる（サイドチェーンは各 other を `amix=normalize=0` で合算した1本）。検出は各 other の**形式統一（下記の 48kHz・ステレオ化）より前**の音声で行うので、モノラルのナレーションも元の音量のまま `threshold` と比べられる。1つの Object に `duck_under` は1回だけなので、相手が複数なら1回の呼び出しにまとめる。sidechainは自動で無音延長されるため、ナレーション終了後もBGMは指定尺まで続く
+- `mute(start, end=None, *, db=None, fade=2.0, back=1.0)`: タイムラインの区間 [start, end] の間、音を無音（`db=None`）か `db`（0 以下）の段まで下げる。
+  - **時刻はタイムラインの秒**（Object の中の秒ではない）。数値・アンカー名・Cue（`obj.end`・`say.at("語")`・`cue("名前") ± 秒`）のどれでもよく、Object を `@` で動かしても谷は動かない。別のレイヤーの語は `anchor("答え", at=say.at("答え"))` で名前にして `cue("答え")` で引く
+  - 区間の間は下がりきっている。`fade` 秒前から下げ始めて `start` で着き、`end` から `back` 秒で戻る（曲線は振幅の直線。0 は 10ms のランプ）。`end=None` は Object の終わりまで（曲を止める。`back` は使わない）。曲の位置は下げている間も進む
+  - いくつでも重ねられ、全体は各区間の倍率の最小（前の `end` と次の `start` が同じ段は単調につながる）。`avolume` とは積で、`duck_under` と併用できる（順: avolume → adelay → mute → 48kHz・ステレオ化 → duck_under）。標本ごとに倍率を掛ける（`aeval`）ので段差のクリックは出ない
+  - 解いた秒が同じなら、書き方・積む順に依らず同じフィルタになる（同じキャッシュの鍵）。解いた後に `end` ≤ `start`、またはランプを含めても音の鳴る窓に掛からなければ ValueError（dry_run でも）
+  - `loop()` を `time()` なしで使う BGM は尺が決まらないので、`bgm.end` の Cue は解けない（`time(秒)` / `until()` で尺を決めるか、アンカー名で書く）
+  - `p.audit()`: `mute` を持つ音声は BGM 役。`db=None` の区間は鳴っていないと数える（`audio-overlap-no-duck`・`bgm-too-short`）。`p.inspect()` は解いた区間を秒で示す
 - `loop(until=None)`: 尺は「`time(秒)` / `until()` / `show()` 等で決まった尺 → `loop(until=秒)`
   （タイムラインの絶対時刻）→ Project の総尺」の順で決まり、そこまでループする。
   **引数なしの `time()` と組み合わせてはいけない**: `time()` は尺を素材の長さで確定させるので、
@@ -2063,9 +2073,9 @@ p.audit(strict=True)              # warningが1件でもあればRuntimeError（
 | `text-overflow` | warning | 推定描画幅がフレーム幅（safe area 5% 差引）を超える |
 | `outside-duration` | warning | 表示区間が動画の総尺と交差せず、一度も映らない |
 | `font-missing-glyph` | warning | 使うフォント（指定が無ければ自動選択されたもの）に日本語のグリフが無く、豆腐（□）になる |
-| `audio-overlap-no-duck` | warning | BGM 役（`duck_under` か `loop` を持つ音声）と、それがダックしていない音声が1秒以上続けて重なる。組の件数と先頭3組を示す。ナレーション同士・ナレーションと効果音のような前景同士や BGM 役同士は数えず、BGM 役が1つも無いときは全ての組を調べる。`sfx()` は各発音区間で判定する |
+| `audio-overlap-no-duck` | warning | BGM 役（`duck_under`・`loop`・`mute` のどれかを持つ音声）と、それがダックしていない音声が1秒以上続けて重なる。組の件数と先頭3組を示す。ナレーション同士・ナレーションと効果音のような前景同士や BGM 役同士は数えず、BGM 役が1つも無いときは全ての組を調べる。`sfx()` は各発音区間で判定し、`mute(db=None)` の無音の区間は鳴っていないと数える |
 | `bgm-loop` | info | `crossfade` なしの `loop()` を使っている（つなぎ目が気付かれやすい。`loop(crossfade=…)` なら出さない） |
-| `bgm-too-short` | warning | `duck_under` を持つ BGM の実尺が表示区間より短く、途中で無音になる |
+| `bgm-too-short` | warning | `duck_under` か `mute` を持つ BGM（`loop` は除く）の実尺が表示区間より短く、途中で無音になる（実尺より後ろが全部 `mute(db=None)` の無音なら出さない） |
 | `no-normalize-audio` | info | 音声があるのに `normalize_audio()` が未設定 |
 | `quality-hint-ignored` | info | `~` 品質ヒントを付けたが、その op に軽い代替処理が無い（通常と同じ処理になる） |
 | `web-content-uninspected` | info | Web/Canvas の内部は静的検査の対象外（`storyboard()` での目視を促す） |

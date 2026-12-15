@@ -8,6 +8,9 @@ from scriptvedit.context import current_project
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.expr import Const, _UStr
+from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS
+# timeline は SCC の中（SCC の外 → 中の一方向なので先頭で import する）
+from scriptvedit.timeline import _abs_seconds, _when_text
 
 
 # 音声を混ぜる前に全入力を揃える共通形式（48kHz・ステレオ・float planar）。
@@ -241,3 +244,231 @@ def _build_audio_effect_filters(obj, dur):
                 filters.append(_VOLUME_EXPR_FRAMING)
             filters.append(f"volume=volume='{ffmpeg_str}':eval=frame")
     return filters
+
+
+# --- 音声の鳴る区間（audit.py の計画の点検・viz.py が読む。mute の無音を引く）---
+
+def _audio_window(project, obj):
+    """音声オブジェクトの再生区間 (start, end) を返す（タイムライン秒）"""
+    start = getattr(obj, "start_time", 0) or 0
+    dur = project._resolve_obj_duration(obj)
+    return start, start + dur
+
+
+def _has_time_shift(obj):
+    """発音区間の時刻をずらす時間系の op（切り出し・速度・繰り返し・ループ）を持つか"""
+    return (any(getattr(e, "name", None) in _TIME_SHIFT_EFFECTS
+                for e in getattr(obj, "effects", []))
+            or any(getattr(e, "name", None) in _TIME_SHIFT_AUDIO_EFFECTS
+                   for e in getattr(obj, "audio_effects", [])))
+
+
+def _is_bed(obj):
+    """BGM 役（duck_under・loop・mute のどれかを持つ＝他の音の下に敷く音声）か"""
+    return any(getattr(e, "name", None) in ("duck_under", "loop", "mute")
+               for e in getattr(obj, "audio_effects", []))
+
+
+def _subtract_intervals(spans, holes):
+    """区間の列 spans（昇順・互いに素）から holes の区間を引いた列を返す"""
+    out = list(spans)
+    for hs, he in holes:
+        nxt = []
+        for s, e in out:
+            if he <= s or hs >= e:
+                nxt.append((s, e))
+                continue
+            if s < hs:
+                nxt.append((s, hs))
+            if he < e:
+                nxt.append((he, e))
+        out = nxt
+    return out
+
+
+def _silent_spans(project, obj):
+    """mute(db=None) で無音になりきっている区間 [(a, b), ...]（ランプは含めない。b=None は再生の終わりまで）"""
+    regions = _mute_regions(project, obj)
+    if not regions:
+        return []
+    _start, end = _audio_window(project, obj)
+    return [(a, end if b is None else b) for a, b, g, _f, _k in regions if g == 0]
+
+
+def _sounding_intervals(project, obj):
+    """音声が実際に鳴る区間のリスト [(s, e), ...]（タイムライン絶対秒・昇順・互いに素）。
+
+    通常の音声は再生区間そのもの1つ。sfx() が作った Object は「開始0・尺は
+    最後の at + 素材長」の1本だが、実際に鳴るのは各 at から素材長ぶんだけなので、
+    発音区間（重なる発音は結合）で返す。0.3秒の効果音を2発置いただけで
+    「7秒重なる」と数えないため。時間系の op が付いて発音区間の時刻がずれる
+    場合は、再生区間1つで返す（数え過ぎる側へ倒す）。
+    mute(db=None) の無音になりきった区間（_mute_regions。ランプは鳴っている側）は引く。
+    """
+    start, end = _audio_window(project, obj)
+    hits = getattr(obj, "_sfx_hits", None)
+    if hits is None or _has_time_shift(obj):
+        merged = [(start, end)]
+    else:
+        merged = []
+        for rel_s, rel_e in sorted(hits):
+            s = start + rel_s
+            e = _builtins.min(start + rel_e, end)
+            if e <= s:
+                continue
+            if merged and s <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], _builtins.max(merged[-1][1], e))
+            else:
+                merged.append((s, e))
+    silent = _silent_spans(project, obj)
+    return _subtract_intervals(merged, silent) if silent else merged
+
+
+# --- mute（タイムラインの区間で音を下げる AudioEffect。audio.py の mute）---
+
+# mute の aeval の前で時刻を標本の番号から振り直す（_build_mute_filters の説明を参照）
+_MUTE_PTS = "asetpts=N/SR/TB"
+
+# fade / back が 0 のときのランプの秒（段差のクリックを出さない）
+_MUTE_MIN_RAMP = 0.01
+
+
+def _mute_gain(db):
+    """mute の db → 区間の中の倍率（None は無音 = 0）"""
+    if db is None:
+        return 0.0
+    return 10.0 ** (float(db) / 20.0)
+
+
+def _mute_regions(project, obj):
+    """Object の mute を解いて検証し、タイムライン秒の区間の列を返す。
+
+    戻り値: [(a, b, g, fade, back), ...]（a・b は区間 [start, end] の秒。b は end=None なら
+    None。g は区間の中の倍率（無音は 0.0）。fade・back はランプの秒（0 は _MUTE_MIN_RAMP）。
+    並びは書き方・積む順に依らない（値で並べ替える）。
+    フィルタ（_build_mute_filters）・計画の点検（audit.py）・viz がこの1関数を呼ぶ。
+    時刻は timeline._abs_seconds で解く（未定義のアンカーは RuntimeError）。
+    解いた後に end ≤ start、またはランプを含めても Object の鳴る窓に掛からなければ ValueError。
+    """
+    effects = [e for e in getattr(obj, "audio_effects", ()) if e.name == "mute"]
+    if not effects:
+        return []
+    w_start, w_end = _audio_window(project, obj)
+    regions = []
+    for e in effects:
+        p = e.params
+        a = float(_abs_seconds(project, p["start"], what="mute の start"))
+        b = None
+        if p.get("end") is not None:
+            b = float(_abs_seconds(project, p["end"], what="mute の end"))
+            if b <= a:
+                raise ValueError(
+                    f"mute: end（{_when_text(p['end'])} = {b:.6f} 秒）が start"
+                    f"（{_when_text(p['start'])} = {a:.6f} 秒）より後になっていません")
+        fade = _builtins.max(float(p.get("fade", 2.0)), _MUTE_MIN_RAMP)
+        back = _builtins.max(float(p.get("back", 1.0)), _MUTE_MIN_RAMP)
+        lo = a - fade
+        hi = _math.inf if b is None else b + back
+        if hi <= w_start or lo >= w_end:
+            span = (f"{a:.3f}〜{b:.3f} 秒" if b is not None else f"{a:.3f} 秒〜")
+            raise ValueError(
+                f"mute: 区間（{span}。ランプを含めて {lo:.3f}〜"
+                f"{'終わり' if b is None else f'{hi:.3f}'} 秒）が音の鳴る窓"
+                f"（{w_start:.3f}〜{w_end:.3f} 秒）に掛かりません。mute の時刻は"
+                f"タイムラインの秒です（Object の中の秒ではありません）")
+        regions.append((a, b, _mute_gain(p.get("db")), fade, back))
+    regions.sort(key=lambda r: (r[0], _math.inf if r[1] is None else r[1],
+                                r[2], r[3], r[4]))
+    return regions
+
+
+def _mute_num(x):
+    """mute の式に書く数（小数6桁の固定小数。-0 は書かない）"""
+    return f"{float(x) + 0.0:.6f}".replace("-0.000000", "0.000000")
+
+
+def _mute_term(region):
+    """区間1つの倍率の式: g+(1-g)*clip(max((a-t)/fade, (t-b)/back), 0, 1)（end=None は前だけ）"""
+    a, b, g, fade, back = region
+    down = f"({_mute_num(a)}-t)/{_mute_num(fade)}"
+    if b is None:
+        ramp = down
+    else:
+        ramp = f"max({down}\\,(t-{_mute_num(b)})/{_mute_num(back)})"
+    clip = f"clip({ramp}\\,0\\,1)"
+    g6 = _builtins.round(g, 6)
+    if g6 == 0:
+        return clip
+    return f"{_mute_num(g6)}+{_mute_num(1.0 - g6)}*{clip}"
+
+
+def _balanced(items, join):
+    """items を2つずつ join で畳む（深さ log2）"""
+    if len(items) == 1:
+        return items[0]
+    mid = len(items) // 2
+    return join(_balanced(items[:mid], join), _balanced(items[mid:], join))
+
+
+def _mute_gain_expr(regions):
+    """区間の列 → 時刻 t の倍率の式（全体は各区間の倍率の最小）。
+
+    標本ごとに評価する（aeval）ので、区間の数に比例する min の入れ子をそのまま書くと
+    重い。区間が効く範囲（ランプを含む [a − fade, b + back]）の端で時間を割り、
+    各小区間には効く区間の項だけの min を置いて、if(lt(t, 境目)) の二分木で選ぶ
+    （1標本あたり log の比較と、重なっている区間の数だけの項）。値は全区間の min と同じ
+    （効く範囲の外では項が 1）。
+    """
+    edges = set()
+    for a, b, _g, fade, back in regions:
+        edges.add(a - fade)
+        if b is not None:
+            edges.add(b + back)
+    edges = sorted(edges)
+    bounds = [-_math.inf] + edges + [_math.inf]
+    leaves = []
+    for lo, hi in zip(bounds[:-1], bounds[1:]):
+        terms = [_mute_term(r) for r in regions
+                 if r[0] - r[3] <= lo
+                 and (r[1] is None or r[1] + r[4] >= hi)]
+        leaves.append("1" if not terms
+                      else _balanced(terms, lambda x, y: f"min({x}\\,{y})"))
+    # 隣り合う同じ式の小区間はつなぐ（境目の比較を減らす）
+    cuts, merged = [], [leaves[0]]
+    for edge, leaf in zip(edges, leaves[1:]):
+        if leaf == merged[-1]:
+            continue
+        cuts.append(edge)
+        merged.append(leaf)
+
+    def tree(i, j):
+        # merged[i..j] を選ぶ式（cuts[k] は merged[k] と merged[k+1] の境目）
+        if i == j:
+            return merged[i]
+        mid = (i + j) // 2
+        return (f"if(lt(t\\,{_mute_num(cuts[mid])})\\,"
+                f"{tree(i, mid)}\\,{tree(mid + 1, j)})")
+
+    return tree(0, len(merged) - 1)
+
+
+def _build_mute_filters(project, obj):
+    """mute の音声フィルタ（区間が無ければ空のリスト）。
+
+    音声チェーンの adelay の**後**に置く（project.py の _build_ffmpeg_cmd）ので、
+    式の t はタイムラインの秒で、Object の開始は式に入らない（@ を動かしても同じ文字列）。
+    volume（eval=frame）は音声フレーム1枚に1回しか式を評価せず、_VOLUME_EXPR_FRAMING で
+    256 サンプルに刻んでも 10ms のランプが 2 段の段差になってクリックが出る
+    （CLAUDE.md §4.9）。mute は aeval で標本ごとに倍率を掛ける（ランプが振幅の直線になる）。
+    aeval の t は入力のフレームの pts から数え、pts の無いフレームでは NaN になる
+    （FFmpeg 8 で実測: loop(crossfade=, head>0) の部分グラフの後の adelay が頭に足す無音の
+    最初のフレームに pts が無く、end=None の区間の式が NaN を返して 0 × NaN の標本で
+    AAC のエンコーダが Invalid argument で止まった）。前で asetpts=N/SR/TB として
+    標本の番号から時刻を振り直す（adelay の後の標本の番号 / 周波数 = タイムラインの秒。
+    amix も標本の並びで混ぜる）。aeval は初期化時に式を評価しないので、volume の
+    初期化時の t=NaN の手当て（§4.8 の _VOLUME_T_EXPR）は要らない。
+    """
+    regions = _mute_regions(project, obj)
+    if not regions:
+        return []
+    return [_MUTE_PTS, f"aeval='val(ch)*({_mute_gain_expr(regions)})':c=same"]

@@ -70,7 +70,7 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(41) / `transforms`(8) / `audio_effects`(7) / `factories`(51) /
+- `effects`(41) / `transforms`(8) / `audio_effects`(8) / `factories`(51) /
   `objects`(20) / `object_methods`(12) / `project_methods`(15) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
@@ -375,7 +375,9 @@ h264 mp4 60fps を 600 秒開始へ置いて、j 枚目が「開始 + j/fps 秒�
 `_VOLUME_T_EXPR`）。フレームごとの `t` は NaN にならないので出力は置き換え前と
 ビット単位で同一（`tests/test_volume_nan.py` が PCM の MD5 と実レンダで確かめる。
 test16 / test17 の実レンダでもデコード後の音声 MD5 が一致）。**音声側で `t` を使う式を
-足すときも `_VOLUME_T_EXPR` を通すこと。**
+足すときも `_VOLUME_T_EXPR` を通すこと。** これは `volume` の式の話で、標本ごとに評価する
+`aeval`（mute・duck_under の hold）は初期化時に式を評価しないので対象外。pts の無いフレームで
+`t` が NaN になる件は `asetpts=N/SR/TB` で手当てする（§5「`mute`」）。
 
 ### 4.9 `volume` の式は音声フレーム1枚に1回しか評価されない
 
@@ -730,6 +732,26 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
 - `p.audit()` の `bgm-loop`（info）は crossfade なしの loop だけに出す。
 - 回帰は `tests/test_loop_crossfade.py`（部分グラフの出力と期待値の標本単位の一致・実レンダの
   20ms ごとの音量・cold / warm・エラー）と test136 のスナップショット。
+
+### `mute` はタイムラインの秒で、adelay の後の aeval（`filters/audio.py` の `_mute_regions` / `_build_mute_filters`）
+
+- 時刻（数値・アンカー名・Cue）は `audio.py` の `mute()` が `timeline._require_when` で検証して params に
+  そのまま持ち、`_mute_regions(project, obj)` が `_abs_seconds` で解く（解いた後の end ≤ start・鳴る窓に
+  掛からない区間は ValueError）。**フィルタ・計画の点検（audit）・viz はこの1関数を呼ぶ**（解き方を
+  ほかに書かない）。区間は値で並べ替えるので、書き方・積む順・`@` に依らず同じ式（数は小数6桁）。
+- 音声チェーンの **adelay の後・形式統一の前**に `asetpts=N/SR/TB` → `aeval='val(ch)*(式)':c=same` を置く
+  （式の t はタイムラインの秒）。mute の無い Object には何も足さない（`_build_mute_filters` は空）。
+  本レンダ・並列レンダと区間結合の音声レグ・linear の測定パスが同じ `_build_ffmpeg_cmd` を通る。
+- **volume（eval=frame）にしない**: 256 サンプルに刻んでも 10ms のランプが2段の段差になりクリックが出る
+  （§4.9）。aeval は標本ごとに評価するので、式は「ランプを含む効く範囲の端」で時間を割った
+  `if(lt(t, 境目))` の二分木にし、各小区間には効く区間の項だけの `min` を置く（区間 200 個でも浅い）。
+- **asetpts を外さない**: loop(crossfade=, head>0) の部分グラフの後の adelay は頭の無音のフレームに pts を
+  付けず、aeval の t が NaN になる（end=None の区間で 0 × NaN の標本が出て AAC が Invalid argument。
+  FFmpeg 8 実測）。aeval は初期化時に式を評価しないので §4.8 の `_VOLUME_T_EXPR` は要らない。
+- 音の鳴る区間（`_sounding_intervals`。mute(db=None) の無音を引く）・BGM 役（`_is_bed`。duck_under・loop・
+  mute）・`_audio_window` も `filters/audio.py` に置く（audit.py から移した。点検とレビューが共用する）。
+- mute の式の形を変えたら、`from_project` の `audio_graph` を上げる（mute を含むサブプロジェクトだけ）。
+  回帰は `tests/test_mute.py`（形・点検・viz・実レンダの PCM）と test140 のスナップショット。
 
 ### 絵の列は1本の動画にまとめる（`stillseq.py` の `stills()` / `frames()`）
 

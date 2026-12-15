@@ -54,7 +54,7 @@ findings = p.audit(source="out.mp4")   # 計画の点検＋音の実測
 - `audio.py`: `mute()`（検証して `AudioEffect("mute", …)`。Cue は params にそのまま持つ）。
 - `filters/audio.py`（`timeline` を先頭 import。SCC の外 → 中）
   - `_mute_regions(project, obj)` → タイムライン秒の `[(a, b|None, g, fade, back)]`（解く・検証・並べ替え）。**フィルタ・audit・viz がこの1関数を呼ぶ**。
-  - `_build_mute_filters(project, obj)` → `[_VOLUME_EXPR_FRAMING, "volume=volume='式':eval=frame"]`（区間が無ければ空）。区間ごとに `g+(1-g)*clip(max((a-T)/fade\,(T-b)/back)\,0\,1)`（`end=None` は `(a-T)/fade` だけ）、全体は `min` の入れ子。T は `_VOLUME_T_EXPR`（CLAUDE.md §4.8）、前で 256 サンプルへ刻む（§4.9）。数値は小数6桁の固定小数。
+  - `_build_mute_filters(project, obj)` → `["asetpts=N/SR/TB", "aeval='val(ch)*(式)':c=same"]`（区間が無ければ空）。区間ごとの倍率は `g+(1-g)*clip(max((a-t)/fade\,(t-b)/back)\,0\,1)`（`end=None` は `(a-t)/fade` だけ）。式は効く範囲の端で時間を割った `if(lt(t,境目))` の二分木で、各小区間に効く区間の項だけの `min` を置く。aeval は標本ごとに評価し初期化時に評価しないので、`_VOLUME_T_EXPR`・`_VOLUME_EXPR_FRAMING`（CLAUDE.md §4.8〜4.9）は通さない。数値は小数6桁の固定小数。volume（eval=frame）にしなかった理由は §8 の「M1 の結果」。
   - `audit.py` から `_is_backdrop`（→ `_is_bed`。mute を足す）・`_sounding_intervals`・`_audio_window`・`_has_time_shift` を移す。`_sounding_intervals` は無音の区間を引く。
 - `project.py::_build_ffmpeg_cmd`: adelay を足す所（l.2073 付近）の直後・形式統一の分岐の前に `a_filters.extend(_build_mute_filters(self, obj))`。**adelay の後ろなので `t` がタイムライン秒**で、式に Object の開始が入らない。本レンダ・音声レグ・区間結合・linear の測定が同じ関数を通る。
 - `viz.py` は解決後の区間を出す。`manifest_data.py` に単位と例。AudioEffect の件数（CLAUDE.md）を直す。
@@ -80,7 +80,7 @@ findings = p.audit(source="out.mp4")   # 計画の点検＋音の実測
 - `tests/test_mute.py`（短い合成音の実レンダ。0.1 秒ごとの RMS）
   - `mute(10, 13, fade=2, back=1)`: 8〜10 秒が振幅の直線（±0.5 dB）、10〜13 秒は −90 dBFS 未満、14 秒で戻りきる。
   - 段の列（0 → −6 → −3 → 無音 → 0）が期待の区分線形と ±0.5 dB で、境目にこぶが無い。
-  - `bgm @ 3` を `@ 7` に変えても、数値・アンカー名・Cue の書き方や積む順を変えても、volume の式が文字列まで同じ。語りの文を変えると、Cue で書いた谷が語と同じ秒だけ動く。
+  - `bgm @ 3` を `@ 7` に変えても、数値・アンカー名・Cue の書き方や積む順を変えても、aeval の式が文字列まで同じ。語りの文を変えると、Cue で書いた谷が語と同じ秒だけ動く。
   - `fade=0`: 隣り合う標本の差の最大が、mute なしの同じ音の 1.5 倍以下。
   - `loop(crossfade)`・`duck_under`・式の `avolume` との併用。区間 200 個。cold / warm の dry_run の一致。音声レグに同じ式。
   - 計画の点検が無音の間の重なりを数えない。
@@ -92,7 +92,7 @@ findings = p.audit(source="out.mp4")   # 計画の点検＋音の実測
 | 段 | 大きさ | いつ（README §4） | 中身 |
 |---|---|---|---|
 | M0 | 小 | P1（base M3 の後） | duck した音の末尾が欠ける件（利用側の報告: 最大 0.74 秒）の再現テスト。相手1つでは再現しなかった。相手と入力の多い形で調べ、再現したら直す。**済み**（下の「M0 の結果」） |
-| M1 | 中 | P1（base M3 の後） | `mute`（3つの形を最初から）・計画の点検・viz・manifest・README・スナップショット |
+| M1 | 中 | P1（base M3 の後） | `mute`（3つの形を最初から）・計画の点検・viz・manifest・README・スナップショット。**済み**（下の「M1 の結果」） |
 | M3 | 中 | P4（refactor M4 の直後） | `p.audit(source=)`・系列の測定・`_audit_audio_measured` |
 | M4 | 小 | P4（M3 の後） | `normalize_audio` を測定 → 一定の増幅だけに |
 
@@ -116,9 +116,11 @@ M2 は欠番（Cue の受け口は M1 に含めた）。
 
 直した後の音声の長さはどの形も期待（最後の声の終わり）と 0.013 秒以内（AAC の端数）、最後の 1 秒の L−R の RMS は −13〜−24 dBFS（最後の声で下がっているが鳴っている）。声は TTS の代わりの 24kHz モノラルの wav（narrate は使っていない）。
 
+**M1 の結果**（実装で決めた細部）: フィルタは §4 の volume（eval=frame）ではなく `asetpts=N/SR/TB` → `aeval='val(ch)*(式)':c=same` にした。volume は 256 サンプルに刻んでも fade=0 の 10ms のランプが2段の段差になり、§7 のクリックの条件（隣り合う標本の差が 1.5 倍以下）を満たさない（実測 6.6 倍）。aeval は標本ごとに評価するので、式はランプを含む効く範囲の端で時間を割った `if(lt(t, 境目))` の二分木にし、各小区間に効く区間の項だけの `min` を置く（区間 200 個・21 秒の書き出しが約 1.4 秒）。asetpts は、loop(crossfade=, head>0) の後の adelay が頭の無音のフレームに pts を付けず aeval の t が NaN になる件（end=None の区間で AAC が止まった）の手当て。§11 の1: `time()` なしの `loop` の Object は尺が決まらないので `.end` は解けない（`time(秒)`・`until()` で尺を決めるか、アンカー名で書く）。
+
 ## 9. やらないこと・後回し・ユーザに決めてもらうこと
 - **作らない**（README §10 のほか）: BGM 役を名乗るだけの API、フェードの曲線の選択、止めた曲を頭から戻す引数、時刻のタプル。
-- **後回し**: 曲の途中から鳴らす `loop` の引数、短期ラウドネスの山と谷の時刻、映像の実測。
+- **後回し**: 曲の途中から鳴らす `loop` の引数、短期ラウドネスの山と谷の時刻、映像の実測。`audio_sequence` に消費された後の Object へ付けた AudioEffect（mute も avolume も）は黙って効かない（前からの挙動）。拒否するか警告するかは後の段で決める。
 - **決定済み**（README §7・§8.1）: dynamic の削除。しきい値は初期値（6 dB・10 LU）で入れ、後で確定する。
 - **決めてもらうこと**: 利用側の BGM を新しい話から mute の形へ移すか（段の変わり目の聞こえ方が少し変わる）。
 

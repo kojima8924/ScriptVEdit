@@ -59,7 +59,7 @@ __all__ = [
     # テキスト・字幕（drawtext/subtitlesベース）
     "text", "typewriter", "counter", "subtitles", "karaoke",
     # オーディオ系
-    "duck_under", "loop", "audio_sequence", "sfx", "audio_viz", "voice",
+    "duck_under", "loop", "mute", "audio_sequence", "sfx", "audio_viz", "voice",
     # 統合サブモジュール（tts/beat/web）
     "narrate", "Narration", "beat_sync", "slide",
     # アンカー/同期
@@ -235,7 +235,7 @@ from scriptvedit.effects.time import (  # noqa: F401
     freeze_frame, reverse, speed
 )
 from scriptvedit.audio import (  # noqa: F401
-    Narration, audio_sequence, audio_viz, beat_sync, duck_under, loop, narrate, sfx, voice
+    Narration, audio_sequence, audio_viz, beat_sync, duck_under, loop, mute, narrate, sfx, voice
 )
 from scriptvedit.media import (  # noqa: F401
     slideshow, transition, video_sequence

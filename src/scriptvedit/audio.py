@@ -24,7 +24,7 @@ from scriptvedit.state import (
     _ARTIFACT_DIR, _AUDIO_VIZ_KINDS, _ENGINE_VER, _detect_media_type,
     _suggest_hint)
 from scriptvedit.text import _text_synthetic_source, text
-from scriptvedit.timeline import Cue
+from scriptvedit.timeline import Cue, _require_when
 from scriptvedit.validate import _require_number, _validate_ffmpeg_color
 
 
@@ -128,6 +128,38 @@ def loop(until=None, *, crossfade=0, tail="auto", head=0):
         _require_number("loop", "tail", tail, lo=0)
     _require_number("loop", "head", head, lo=0)
     return AudioEffect("loop", until=until, crossfade=crossfade, tail=tail, head=head)
+
+
+def mute(start, end=None, *, db=None, fade=2.0, back=1.0):
+    """タイムラインの区間 [start, end] の間、音を無音（か db の段）まで下げる AudioEffect。
+
+    start / end: タイムラインの秒（数値）・アンカー名（文字列）・Cue（obj.end・say.at("語")・
+      cue("名前") ± 秒）。解くのはタイムラインを解いた後（Object を @ で動かしても谷は動かない）。
+      end=None は Object の終わりまで（曲を止める。back は使わない）。
+    db: None は無音（倍率 0）。数値は 0 以下の dB（この間だけ下げる段。上げるのは avolume）。
+    fade: start の手前で下げ終える秒（start の時点で db に着いている）。
+    back: end から戻す秒。fade / back は 0〜3600 で、0 は 10ms のランプ。曲線は振幅の直線。
+    いくつでも重ねられ、全体は各区間の倍率の最小（重なれば深い方）。曲の位置は下げている間も
+    進む。avolume とは積で、duck_under と併用できる（音声チェーンの adelay の後に入る）。"""
+    _require_when("mute", "start", start)
+    if end is not None:
+        _require_when("mute", "end", end)
+    _require_number("mute", "fade", fade, 0, 3600)
+    _require_number("mute", "back", back, 0, 3600)
+    if db is not None:
+        if isinstance(db, bool) or not isinstance(db, (int, float)):
+            raise TypeError(f"mute: db は 0 以下の数値（dB）か None（無音）です: {db!r}")
+        if not _math.isfinite(db):
+            raise ValueError(
+                f"mute: db に NaN / Infinity は使えません: {db!r}（無音は db=None）")
+        if db > 0:
+            raise ValueError(
+                f"mute: db は 0 以下で指定してください: {db!r}"
+                f"（音を上げるのは avolume。例: bgm <= avolume(1.5)）")
+    if (isinstance(start, (int, float)) and isinstance(end, (int, float))
+            and end <= start):
+        raise ValueError(f"mute: end({end}) は start({start}) より後にしてください")
+    return AudioEffect("mute", start=start, end=end, db=db, fade=fade, back=back)
 
 
 # --- loop(crossfade=…, tail="auto") の減衰の始まりの測定 ---

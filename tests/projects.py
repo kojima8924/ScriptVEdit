@@ -561,6 +561,11 @@ _SPECS = [
                 doc="Cue（後で解ける時刻）: obj.at(秒)・obj.end ± 秒で @ と show_until・"
                     "anchor(名前, at=)・別レイヤーの cue('名前') と pause.until(Cue)・marker(Cue)・"
                     "語の Cue（say.at('え')。tts と tts_marks は控えで代役）"),
+    ProjectSpec("test140", ["test140_mute_bgm.py", "test140_mute_marks.py"],
+                configure=_cfg(width=320, height=180, fps=15),
+                doc="mute: loop(crossfade) + avolume + duck_under に3つ（Cue とアンカー名の区間・"
+                    "数値の段・end=None で止める）。adelay の後の aeval で、式の t はタイムラインの秒",
+                assets=("audio/効果音.mp3",)),
     # --- 以下は実レンダ専用（dry_run では踏めない経路） ---
     ProjectSpec("test92", ["test92_formula_scale.py"], snapshot=False,
                 configure=_cfg(width=640, height=360, fps=15), needs=("web",),

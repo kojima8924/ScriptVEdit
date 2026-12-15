@@ -291,6 +291,7 @@ kwarg	morph_to.max_pixels	max_pixels=2000
 kwarg	morph_to.method	method='sdf'
 effect	move	move(*, x=None, y=None, from_x=None, from_y=None, to_x=None, to_y=None, anchor=None, **unknown)
 effect	move_along	move_along(points, *, easing=None, anchor='center')
+audio_effect	mute	mute(start, end=None, *, db=None, fade=2.0, back=1.0)
 factory	narrate	narrate(text_content, *, backend=None, speaker=None, speed=1.0, pitch=0.0, volume=1.0, subtitle=True, subtitle_text=None, subtitle_formatter=None, subtitle_max_chars=None, subtitle_max_lines=None, subtitle_safe_area=None, subtitle_style=None, x=0.5, y=0.9, size=36, color='white', font=None, box=True, box_color='black@0.6', box_border=10, border=0, border_color='black', shadow=(0, 0), shadow_color='black@0.6', alpha=1.0, anchor='center', **tts_kwargs)
 expr	neq	neq(a, b)
 expr	not_	not_(a)
