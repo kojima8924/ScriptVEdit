@@ -47,7 +47,7 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   （または `narrate()`）。describe の constraints（`object_registered_at_creation`）にも載せてある。
 - **priority が同じ Object は登録順に重なる**（`sorted(key=priority)` が安定ソートなので、
   `p.layer()` を呼んだ順・レイヤー内は作った順で、後が上）。
-- パッケージ本体は `src/scriptvedit/`（62モジュール）。`pip install -e .` で
+- パッケージ本体は `src/scriptvedit/`（64モジュール）。`pip install -e .` で
   どのディレクトリからでも `from scriptvedit import *`。
 
 ## 2. 最初に読むもの（最重要）
@@ -69,7 +69,7 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(41) / `transforms`(8) / `audio_effects`(7) / `factories`(50) /
+- `effects`(41) / `transforms`(8) / `audio_effects`(7) / `factories`(51) /
   `objects`(20) / `object_methods`(12) / `project_methods`(15) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
@@ -236,7 +236,7 @@ pad（SEGVバリア, §4.1）が付かないコマンドになる。**formula + 
 | レイヤーキャッシュ | `layercache.py` の `_collect_cache_cmds`（生成は `cache='make'` のときだけ。存在は見ない） |
 | compute / from_project / xfade 生成物 | `objects.py` の `compute` / `from_project`、`media.py` の `_finalize_generated_object` |
 | ラウドネス測定（`normalize_audio(mode="linear")`） | `loudness.py` の `_collect_loudness_cmds`（測定結果 JSON の有無は見ない） |
-| `stills()` / `frames()` の動画（図解アニメの `framekit.build` も） | `stillseq.py` の `_finalize_hold_object`（dry_run 分岐が存在チェックより前。`frames()` の `draw` は dry_run では呼ばない） |
+| `stills()` / `frames()` の動画（図解アニメの `framekit.build`・Blender の切り絵 `puppet_clip()` も） | `stillseq.py` の `_finalize_hold_object`（dry_run 分岐が存在チェックより前。`frames()` の `draw` は dry_run では呼ばない。`puppet_clip()` は dry_run で Blender を起動せず、連番 PNG を書く Blender のコマンドも cache 側に載せる） |
 | 区間結合（`render(video_segments=)`）の音声レグ | `segments.py` の `_collect_segments_cmds`（音声レグは `__cache__/artifacts/audio_leg/<鍵>.m4a`、concat リストは `__cache__/work/segments_<鍵>/` の決定的な名前。音声レグのキャッシュ・作業ディレクトリの有無は見ない） |
 
 compute / from_project / xfade の経路だけが存在チェックを dry_run 分岐より**前**に置いており、それが
@@ -412,7 +412,7 @@ test16 / test17 の実レンダでもデコード後の音声 MD5 が一致）�
   （長い方の stream）までで、`time(d)` で素材より長く伸ばした分は保持しない。
   `__cache__` の生成物・存在しない素材・`loop()` 付きは対象外（probe しない）。
   **例外は `stills()` / `frames()` の生成物**（`cache.py` の `_is_hold_artifact_path`。
-  `__cache__/artifacts/stills/`・`frames/`）: 絵の列なので `time(d)` で伸ばした分も最後の絵を
+  `__cache__/artifacts/stills/`・`frames/`・`blender/`（`puppet_clip()`））: 絵の列なので `time(d)` で伸ばした分も最後の絵を
   保持する。素材の尺は `Object._generated_length`（生成コマンドを組んだ時点で確定）から取り、
   probe しないので dry_run と実レンダで同じ文字列になる。Effect を焼く経路
   （checkpoint / compute）は一時 Object に尺が届かないので、`_hold_source_filters` が
@@ -985,7 +985,8 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   **唯一の例外**（パブリックドメイン。自作の大陸は不正確な地図が実データに見え、同梱しないと
   既定が陸の無い地球になるため。ユーザーの承認済み）。素材ではなくライブラリとして同梱している
   formula() 用の KaTeX（`templates/vendor/katex/`。MIT。同ディレクトリのライセンスに従う）は
-  この原則の外。出典・利用条件・元データの SHA-256 は同じフォルダの `NOTICE.md` と PNG の
+  この原則の外。`data/licenses/` も素材ではなく、同梱のワーカー `blender_runtime.py`
+  （GPL-3.0-or-later。コアは MIT のまま）のライセンス文なので、この原則の外。出典・利用条件・元データの SHA-256 は同じフォルダの `NOTICE.md` と PNG の
   tEXt。作り直しは `scripts/make_land_mask.py`（ネットに出る。`--zip <zip> --check` で再現の確認）。
   PNG を作り直したら `NOTICE.md` の SHA-256 も直す（`tests/test_fx_globe.py` が突き合わせる）。
   package-data の書き漏れは editable install のテストでは分からないので、CI の build ジョブが
@@ -1189,7 +1190,10 @@ segments → parallel の一方向で、逆向きにしない）。
   - **mux は `-copyts` と `-avoid_negative_ts disabled`**。ffmpeg は入力ごとに「入力の開始時刻」
     （全ストリームの最小）を引くので、音声つきの区間を concat すると AAC の priming（-0.021333 秒）に
     引きずられて映像が +0.021 秒遅れた（-map しない音声でも効く）。-copyts だけだと Matroska の既定が
-    全体を +0.021 秒ずらすので disabled も付ける（mkv も1本レンダと同じ「映像 0・音声 -0.021」）。
+    全体を +0.021 秒ずらすので disabled も付ける。並列の .mkv 出力は音声レグを .mka にして、
+    AAC の初期遅延を CodecDelay として保持する（FFmpeg 8.1 は AAC にも保存する。
+    .m4a 経由の stream copy では initial_padding が失われ、頭に 1024 サンプル余分に残った）。
+    mp4 / mov と区間結合の音声レグは従来どおり .m4a。
   - **mp4 / mov の出力は `-movie_timescale`**（`_mux_movie_timescale`: fps の分子を 10000 以上まで
     倍にした値＝ffmpeg が 1/fps の映像トラックに選ぶ時間単位）。既定 1000 だと結合した mp4 の
     映像の尺がミリ秒へ切り捨てられる。fps だけで決まる（dry_run と実レンダで同じ）。

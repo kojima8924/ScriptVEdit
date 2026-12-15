@@ -100,8 +100,9 @@ def _is_pending_cache_path(path):
 
 
 # 「表示が素材より長いとき最後のコマを保持する」生成物の種類
-# （__cache__/artifacts/<種類>/ のディレクトリ名。stillseq.py の stills() / frames()）。
-_HOLD_ARTIFACT_KINDS = ("stills", "frames")
+# （__cache__/artifacts/<種類>/ のディレクトリ名。stillseq.py の stills() / frames() と、
+# blender.py の puppet_clip()（artifacts/blender/））。
+_HOLD_ARTIFACT_KINDS = ("stills", "frames", "blender")
 
 
 def _is_hold_artifact_path(path):
@@ -470,7 +471,8 @@ def _particle_cache_path(img_path, particle_op, duration, fps):
 # morph.py 全体の版（_MORPH_RENDER_VER）も鍵に入るので、色の道具（mix_oklab 等）の
 # 変更はそちらで無効化される
 # 2: 粒の色に α が2回掛かって暗くなっていたのを直した・B の左上を静止画と同じ丸めにした
-_FLIGHT_VER = "2"
+# 3: OT の射影を float64・固定した積和順・安定順位にして、BLAS による粒の入れ替わりを抑えた
+_FLIGHT_VER = "3"
 
 
 def _flight_cache_path(src_path, flight_op, duration, fps):
