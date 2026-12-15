@@ -16,11 +16,14 @@
     効かない値（frame の無い frame_width・focus / zoom を積む順）は鍵に入らない
   - 範囲外・形の違い（(x, y, w, h) との取り違え）・重なりの ValueError
   - 実レンダ（ffmpeg）の生成物のコマが draw_frame と画素で一致する
-  - 金型 10 枚（tests/golden/annotate/。描き方を変えたら _ANNOTATE_VER を上げる。札の 2 枚は
+  - 金型 12 枚（tests/golden/annotate/。描き方を変えたら _ANNOTATE_VER を上げる。札の 2 枚は
     同梱の自作フォント svtm_block.ttf で描く）
   - doc M2: focus の形（rect・ellipse・band）と縁（feather）。穴の中は focus なしと同じ画素（移りの
     途中も）、feather の半分の距離で暗さが dim の半分、楕円の縁が真の楕円から 1px 以内で外へ単調。
     hide（矩形の外は不変・中の 1px の市松が消える・寄っても同じ範囲が隠れる）。鍵とエラー
+  - doc M3: focus の blur（ピント送り）。blur つきでもどの形でも穴の中は focus なしと同じ画素、余白の α は
+    0 のまま、枠線の芯は blur なしと同じ、w に合わせて3段のぼかしが単調に強まる、順に描いたコマと単独で
+    描いたコマが同じ（寄り・移り・戻しの途中も）、鍵（blur=0 の明示で同じ）、エラー、cold / warm の dry_run
   - doc M1: dur=0 のカット（5つのメソッド）・zoom(land=)・名前つきの矩形（rects=・figure.rect・
     figure.rects）・underline の矩形の並び・札（label: キャンバスに収まる・寄りの間の相対位置・
     字と part の申告・順に描いたコマと単独で描いたコマの一致・鍵・置けないときの警告）
@@ -751,7 +754,7 @@ def _inside_true_shape(hole, rho, X, Y):
 
 def _hole_pixels(a, o, t):
     """t 秒の穴の中に、1px の余白を持って収まる画素の印（キャンバスの大きさの bool）"""
-    rect, pad, amount, rho, e, feather = A._focus_at(a._spec(), t)
+    rect, pad, amount, rho, e, feather, _blur = A._focus_at(a._spec(), t)
     hx0, hy0, hx1, hy1 = o.figure.rect(rect, t)
     hole = A._focus_hole((hx0 - pad, hy0 - pad, hx1 + pad, hy1 + pad), o.figure.area(t),
                          e, feather)
@@ -987,6 +990,230 @@ def test_sequential_and_fresh_frames_match_with_focus_and_hide():
         assert np.array_equal(fk.draw_frame(make(), i), seq[i]), i
 
 
+# --- doc M3: focus の blur（ピント送り）--------------------------------------------------------
+
+@pytest.mark.parametrize("shape", ["rect", "ellipse", "band"])
+@pytest.mark.parametrize("feather", [0, 24])
+@pytest.mark.parametrize("dim", [0.0, 0.5])
+def test_focus_blur_keeps_pixels_inside_the_hole(shape, feather, dim):
+    """blur つきでも、どの形でも穴の中の画素は focus なしと同じ（現れる・移る・寄る途中も）"""
+    _dry(fps=30)
+    src = _page()
+    a = A.annotate(src, size=(320, 240), margin=12)
+    a.focus((32, 110, 400, 160), at=0.0, dur=0.2, shape=shape, feather=feather, dim=dim, blur=6)
+    a.focus((48, 260, 520, 330), at=0.4, dur=0.4, shape=shape, feather=feather, pad=12,
+            dim=dim, blur=9)
+    a.focus((40, 200, 360, 240), at=0.9, dur=0.3, shape="ellipse", dim=0.8, blur=3)
+    a.zoom((20, 180, 560, 380), at=0.5, dur=0.5)
+    o = a.build(duration=1.4)
+    plain = A.annotate(src, size=(320, 240), margin=12)
+    plain.zoom((20, 180, 560, 380), at=0.5, dur=0.5)
+    plain = plain.build(duration=1.4)
+    for i in (3, 9, 15, 18, 21, 24, 30, 33, 40):
+        t = i / 30
+        ok = _hole_pixels(a, o, t)
+        assert ok.sum() > 200, i
+        d, p = fk.draw_frame(o, i), fk.draw_frame(plain, i)
+        assert np.array_equal(d[ok], p[ok]), i
+
+
+def _view_px(o, t):
+    """t 秒に見えている範囲に掛かる画素の印（キャンバスの大きさの bool）"""
+    x0, y0, x1, y1 = o.figure.area(t)
+    CW, CH = o.figure.size
+    m = np.zeros((CH, CW), bool)
+    m[int(np.floor(y0)):int(np.ceil(y1)), int(np.floor(x0)):int(np.ceil(x1))] = True
+    return m
+
+
+def _frame_core(area, width, size):
+    """画像の枠だけを描いたとき α が 1 になる画素（枠線の芯）の印"""
+    x0, y0, x1, y1 = area
+    hw = width / 2.0
+    c = fk.canvas(*size)
+    fk.rect(c, (x0 - hw, y0 - hw, x1 + hw, y1 + hw), (255, 255, 255, 255), width=width)
+    return c[..., 3] >= 1.0
+
+
+@pytest.mark.parametrize("zoom", [False, True])
+def test_focus_blur_keeps_margin_clear_and_frame_sharp(zoom):
+    """blur つき: 余白の α は 0 のまま（紙の端がにじまない）、枠線は blur なしと同じ画素。
+    穴の外は実際にぼける（1px の市松が一様な灰になる）"""
+    _dry(fps=30)
+    src = _checker(box=(0, 0, 320, 240))
+    hole = (120, 90, 200, 150)
+
+    def make(blur, frame=None):
+        a = A.annotate(src, size=(320, 240), margin=16, frame=frame, frame_width=3)
+        a.focus(hole, at=0, dur=0, dim=0.4, blur=blur, pad=0)
+        if zoom:
+            a.zoom((10.5, 20.25, 300, 230), at=0.0, dur=0.5)
+        return a.build(duration=0.6)
+
+    o, of, on = make(8), make(8, frame="line"), make(0, frame="line")
+    for i in (0, 7, 17):
+        t = i / 30
+        f = fk.draw_frame(o, i)
+        view = _view_px(o, t)
+        assert (f[~view][..., 3] == 0).all(), i               # 余白は透明のまま
+        hx0, hy0, hx1, hy1 = o.figure.rect(hole, t)
+        ax0, ay0, ax1, _ay1 = o.figure.area(t)
+        far = f[int(ay0) + 30:int(hy0) - 30, int(ax0) + 30:int(ax1) - 30, :3].astype(float)
+        assert far.size > 0 and far.std() < 4.0, (i, far.std())
+        sharp = fk.draw_frame(on, i)[int(ay0) + 30:int(hy0) - 30, int(ax0) + 30:int(ax1) - 30]
+        assert sharp[..., :3].astype(float).std() > 15, i     # blur なしは市松の模様が残る
+        fb, fn = fk.draw_frame(of, i), fk.draw_frame(on, i)
+        core = _frame_core(o.figure.area(t), 3, o.figure.size)
+        assert core.sum() > 500, i
+        assert np.array_equal(fb[core], fn[core]), i            # 枠線はぼけない
+        assert np.array_equal(fb[~view], fn[~view]), i          # 枠の外側の半分と余白
+
+
+def test_focus_blur_mixes_three_levels_by_weight():
+    """w = 1 の所は σ = blur のぼかし、w が 0 → 1 の縁ではぼけ方が単調に強まる（3段の補間）。
+    dim=0 は暗くせずにぼかすだけ（明るさの平均は変わらない）"""
+    _dry(fps=30)
+    src = _checker(box=(0, 0, 320, 240))
+    a = A.annotate(src, size=(320, 240), margin=0)          # 倍率 1
+    a.focus((100, 100, 220, 140), at=0, dur=0, dim=0, blur=6, shape="band", feather=30, pad=0)
+    f = fk.draw_frame(a.build(duration=0.1), 0)[..., :3].astype(float).mean(axis=-1)
+    plain = fk.draw_frame(A.annotate(src, size=(320, 240), margin=0).build(duration=0.1), 0)
+    # 行ごとの市松の振れ幅（列の隣どうしの差の平均）: 穴の中は元のまま、外へ単調に減る
+    amp = np.abs(np.diff(f[:, 20:300], axis=1)).mean(axis=1)
+    p_amp = np.abs(np.diff(plain[..., :3].astype(float).mean(axis=-1)[:, 20:300], axis=1)).mean(
+        axis=1)
+    assert np.array_equal(amp[100:140], p_amp[100:140])
+    up = amp[69:100][::-1]                                  # 穴の上の縁から外へ
+    assert (np.diff(up) <= 1.0).all()                       # 丸めの揺れの分だけ許す
+    assert amp[20:60].max() < 2.0 and amp[120] > 200
+    assert abs(f[20:60, 20:300].mean() - 127.5) < 2.0       # 暗くしない
+
+
+
+@pytest.mark.parametrize("frame", [None, "line"])
+@pytest.mark.parametrize("img", [(333, 251), (251, 333), (641, 479)])
+def test_focus_blur_alpha_at_fractional_view_edge(frame, img):
+    """見えている範囲の縁が画素の途中にある（全面の切り出しで縦横比が違う画像）: blur つきでも
+    範囲の内側の α は blur なしと同じ（縁の半透明の画素を複製してぼかさない。紙の縁が薄くならない）。
+    寄りの途中（縁が画素の途中を動く）も見る"""
+    _dry(fps=30)
+    w, h = img
+    src = _white(f"white_{w}x{h}.png", w, h)
+
+    def make(blur):
+        a = A.annotate(src, size=(320, 240), margin=0, frame=frame, frame_width=3)
+        a.focus((w * 0.4, h * 0.4, w * 0.6, h * 0.6), at=0, dur=0, dim=0.3, blur=blur, pad=0)
+        a.zoom((w * 0.1 + 0.37, h * 0.1 + 0.21, w * 0.83, h * 0.9), at=0.2, dur=0.4)
+        return a.build(duration=0.7)
+
+    ob, on = make(8), make(0)
+    for i in (0, 9, 20):
+        fb, fn = fk.draw_frame(ob, i), fk.draw_frame(on, i)
+        x0, y0, x1, y1 = ob.figure.area(i / 30)
+        if i == 0:
+            assert (x0 % 1 or y0 % 1 or x1 % 1 or y1 % 1), (i, x0, y0, x1, y1)
+        da = np.abs(fb[..., 3].astype(int) - fn[..., 3].astype(int))
+        assert da.max() <= 1, (i, int(da.max()), int((da > 1).sum()))
+
+def test_fk_blur_used_for_the_layer_matches_direct_blur():
+    """w = 1 の所の画素は、画像を写して fk.blur(σ) した絵と同じ（端は複製で薄くならない）"""
+    _dry(fps=30)
+    src = _page()
+    a = A.annotate(src, size=(320, 240), margin=0)
+    a.focus((200, 200, 220, 210), at=0, dur=0, dim=0, blur=4, pad=0)
+    f = fk.draw_frame(a.build(duration=0.1), 0)
+    p = fk.draw_frame(A.annotate(src, size=(320, 240), margin=0).build(duration=0.1), 0)
+    want = fk.to_rgba8(fk.blur(p, 4))
+    near = np.zeros(f.shape[:2], bool)
+    near[60:180, 80:200] = True                             # 穴（倍率 0.5 で 100..110, 100..105）の
+    far = ~near                                             # まわりを除く
+    diff = np.abs(f.astype(int) - want.astype(int))[far]
+    assert diff.max() <= 3
+    assert (f[..., 3] == 255).all()                          # 紙の端も不透明のまま
+
+
+def test_focus_blur_pull_moves_sharpness_and_sequential_matches_fresh():
+    """ピント送り（dim=0・blur の focus から focus へ）: 順に描いたコマと単独で描いたコマが
+    画素まで同じ（ぼかし・寄り・現れる途中・戻す途中を含む）"""
+    _dry(fps=30)
+    src = _page()
+
+    def make():
+        a = A.annotate(src, size=(320, 240), margin=12, rects=_R, frame="line", frame_width=2)
+        a.focus("head", at=0.0, dur=0.3, dim=0, blur=8, shape="band", feather=40)
+        a.focus("quote", at=0.5, dur=0.5, dim=0, blur=8, shape="band", feather=40)
+        a.focus("code", at=1.2, dur=0.3, dim=0.4, blur=4, shape="ellipse")
+        a.focus(None, at=1.7, dur=0.2)
+        a.zoom("quote", at=0.6, dur=0.6)
+        return a.build(duration=2.1)
+    o = make()
+    seq = [fk.draw_frame(o, i).copy() for i in range(63)]
+    for i in (0, 4, 9, 15, 22, 29, 33, 40, 47, 53, 58, 62):
+        assert np.array_equal(fk.draw_frame(make(), i), seq[i]), i
+    back = A.annotate(src, size=(320, 240), margin=12, frame="line", frame_width=2)
+    back.zoom(_Q, at=0.6, dur=0.6)
+    assert np.array_equal(seq[62], fk.draw_frame(back.build(duration=2.1), 62))   # 戻すと元の絵
+
+
+def test_focus_blur_keys():
+    """鍵: blur の既定（0）の明示は同じ鍵で、鍵に blur のキーを作らない。blur を変えると変わる"""
+    _dry()
+    src = _page()
+
+    def make(**kw):
+        a = A.annotate(src, size=(320, 240), rects=_R)
+        a.focus("quote", at=0.2, **kw)
+        return a
+    base = make()
+    assert make(blur=0).build().source == base.build().source
+    assert make(blur=0.0, dim=0.6).build().source == base.build().source
+    (d,) = make(blur=0)._params(make(blur=0)._spec())["dims"]
+    assert "blur" not in d
+    b6 = make(blur=6)
+    (d,) = b6._params(b6._spec())["dims"]
+    assert d["blur"] == 6.0
+    keys = {base.build().source, b6.build().source, make(blur=7).build().source,
+            make(blur=6, dim=0).build().source}
+    assert len(keys) == 4
+    assert make(blur=6).build().source == b6.build().source
+
+
+def test_focus_blur_errors():
+    _dry()
+    a = A.annotate(_page(), size=(320, 240), rects=_R)
+    with pytest.raises(ValueError, match="dim と blur"):
+        a.focus("quote", dim=0, blur=0)
+    with pytest.raises(ValueError, match="blur"):
+        a.focus("quote", blur=-1)
+    with pytest.raises(ValueError, match="blur"):
+        a.focus("quote", blur=201)
+    with pytest.raises(ValueError, match="blur"):
+        a.focus("quote", blur=float("nan"))
+    a.focus("quote", dim=0, blur=4)                         # dim=0 で blur > 0 は通す
+
+
+def test_dry_run_cold_and_warm_give_same_source_with_blur(tmp_path):
+    if not _HAS_FFMPEG:
+        pytest.skip("ffmpeg / ffprobe が無い環境")
+    src = _page()
+
+    def fig():
+        a = A.annotate(src, size=(160, 120), margin=8, rects=_R)
+        a.focus("head", at=0.0, dur=0, dim=0, blur=6, shape="band", feather=20)
+        a.focus("quote", at=0.1, dur=0.2, dim=0, blur=6, shape="band", feather=20)
+        return a
+    _dry(w=160, h=120)
+    cold = fig().build(duration=0.4).source
+    assert not os.path.exists(cold)
+    p = sv.Project()
+    p.configure(width=160, height=120, fps=30)
+    made = fig().build(duration=0.4)                        # 実際に作る
+    assert made.source == cold and os.path.getsize(made.source) > 0
+    _dry(w=160, h=120)
+    assert fig().build(duration=0.4).source == cold
+    del p
+
+
 # --- 実レンダ -----------------------------------------------------------------------------
 
 def test_real_render_frames_match_draw_frame(tmp_path):
@@ -1107,4 +1334,23 @@ def test_golden_hide(request):
                    hide=[(20, 50, 200, 100), (180, 130, 460, 200)])
     a.zoom((20, 40, 440, 200), at=0.0, dur=0.4)
     assert_golden(request, "annotate", "hide", fk.draw_frame(a.build(), 6),
+                  ver=A._ANNOTATE_VER)
+
+
+def test_golden_focus_blur_band(request):
+    """focus（帯・縁のぼかし・blur）: 行だけを残して、外をぼかしてから暗く"""
+    a = _gold()
+    a.focus((32, 108, 400, 126), at=0.0, dur=0, shape="band", feather=24, pad=4, dim=0.35,
+            blur=4)
+    assert_golden(request, "annotate", "focus_blur_band",
+                  fk.draw_frame(a.build(duration=0.1), 0), ver=A._ANNOTATE_VER)
+
+
+def test_golden_focus_pull(request):
+    """ピント送り（dim=0・blur）: 見出しの帯から本文の行の帯へ移る途中、寄りの途中"""
+    a = _gold()
+    a.focus((32, 60, 300, 84), at=0.0, dur=0, dim=0, blur=5, shape="band", feather=30)
+    a.focus((32, 170, 520, 214), at=0.2, dur=0.6, dim=0, blur=5, shape="band", feather=30)
+    a.zoom((20, 40, 560, 340), at=0.2, dur=0.6)
+    assert_golden(request, "annotate", "focus_pull", fk.draw_frame(a.build(), 12),
                   ver=A._ANNOTATE_VER)

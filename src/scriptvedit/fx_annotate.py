@@ -36,8 +36,12 @@ frames() と同じ qtrle・alpha つきの .mov）。
   丸める率、e = 左右の端を見えている範囲の外まで延ばす率（rect = (0, 0)、ellipse = (1, 0)、
   band = (0, 1)）。重み（穴の中 0、外 1）は縁から外への距離 d で、feather > 0 は
   smoothstep(d / feather)、feather=0 は画素の被覆率（d は辺では正確、楕円の角では放射方向の近似）。
-  focus を重ねると穴の矩形・pad・ρ・e・feather・暗さが dur 秒で次の focus へ移る。
-  focus(None, at=) で明るさを戻す。印は暗くする層の上に描く（印は暗くならない）。
+  blur > 0 なら、暗くする前に、ぼかした絵（σ = blur×1/3・2/3・1 の3段）を重み w で混ぜる
+  （w = 0 は元の絵、1/3 ごとに次の段、1 で σ = blur。穴の中は変えない）。ぼかしは画像だけで、
+  見えている範囲の外 3σ まで画像を写してからぼかし、見えている範囲で切って枠を描く（紙の端が
+  余白へにじまず、枠はぼけない）。紙の輪郭はぼかさない（縁の画素の α はぼかさない絵と同じ）。dim=0 で blur > 0 は「ぼかすだけ」（ピント送り）。
+  focus を重ねると穴の矩形・pad・ρ・e・feather・暗さ・blur が dur 秒で次の focus へ移る。
+  focus(None, at=) で明るさ（とぼかし）を戻す。印は暗くする層の上に描く（印は暗くならない）。
 - 隠す（annotate(hide=)）: 矩形（か名前）の中を、元の画像の px で 14px の升目の平均（モザイク）→
   σ 14/3 px のぼかし、にした絵へ置き換える。画像の取り込みの最初（縮める前）に、どの矩形も元の
   画像から作って貼るので、寄っても同じ範囲が隠れ、積む順に依らない。時刻は持たない。
@@ -65,7 +69,9 @@ frames() と同じ qtrle・alpha つきの .mov）。
 重さ（実測。Windows・Python 3.10・numpy 2.0・opencv 4.13。size=(1600, 900)・1920x1080 の画像）:
 1コマの描画の中央値で、止まっている区間は前のコマの使い回しでほぼ 0、下線が伸びるコマは約 35ms、
 暗くするのが現れるコマは約 65ms、寄っている間は約 150ms（大半は framekit.blit）。1 秒の寄りで
-生成に約 5 秒かかる（初回だけ。2 回目からはキャッシュ）。
+生成に約 5 秒かかる（初回だけ。2 回目からはキャッシュ）。focus の blur（σ=10・帯・feather 120）を
+掛けて寄るコマは約 180〜300ms（素材による。ぼかしの3段を毎コマ描き直す。寄らなければ段は使い回す
+ので約 60ms）。
 """
 
 import math
@@ -91,6 +97,8 @@ _SIZE_MIN, _SIZE_MAX = 16, 4096    # size の一辺（px）。キャンバスは
 _MARGIN = 24                       # 枠の外の透明な余白（印がはみ出せる幅）
 _OUT_DUR = 0.25                    # until の後に消えるまでの秒
 _FOCUS_DIM = 0.6                   # focus の既定の暗さ（黒の不透明度）
+_BLUR_MAX = 200                    # focus の blur（σ。キャンバスの px）の上限
+_BLUR_LEVELS = 3                   # ぼかしの段の数（σ × 1/3・2/3・1）
 # focus の形 → (ρ, e)。ρ = 角を楕円の弧で丸める率、e = 左右の端を見えている範囲の外まで延ばす率
 _FOCUS_SHAPES = {"rect": (0.0, 0.0), "ellipse": (1.0, 0.0), "band": (0.0, 1.0)}
 _HIDE_CELL = 14                    # hide の升目（元の画像の px）。ぼかしの σ は _HIDE_CELL / 3
@@ -285,14 +293,15 @@ def _mark_state(ev, t):
 
 
 def _focus_at(spec, t):
-    """t 秒の照らし: (穴の矩形（元の画像の px）or None, 穴の広げ幅 px, 暗さ 0..1, ρ, e, feather)。
+    """t 秒の照らし: (穴の矩形（元の画像の px）or None, 穴の広げ幅 px, 暗さ 0..1, ρ, e, feather,
+    blur)。
 
-    照らしていない所から: 穴は次の focus の形のまま暗さだけが増える。照らしている所から別の
-    focus へ: 穴の矩形・広げ幅・暗さ・ρ・e・feather がなめらかに移る。focus(None) へ: 穴は
-    そのまま暗さだけが減る。
+    照らしていない所から: 穴は次の focus の形のまま暗さと blur（効き目）だけが増える。照らして
+    いる所から別の focus へ: 穴の矩形・広げ幅・暗さ・ρ・e・feather・blur がなめらかに移る。
+    focus(None) へ: 穴はそのまま暗さと blur だけが減る。
     """
     rect, pad, amount = None, 0.0, 0.0
-    rho, e, feather = 0.0, 0.0, 0.0
+    rho, e, feather, blur = 0.0, 0.0, 0.0, 0.0
     for d in spec["dims"]:
         if not _started(t, d["t"], d["dur"]):
             break
@@ -300,12 +309,14 @@ def _focus_at(spec, t):
         if d["rect"] is None:
             if rect is not None:
                 amount *= 1.0 - p
+                blur *= 1.0 - p
                 if p >= 1.0:
                     rect, pad, amount = None, 0.0, 0.0
-                    rho, e, feather = 0.0, 0.0, 0.0
+                    rho, e, feather, blur = 0.0, 0.0, 0.0, 0.0
         elif rect is None:
             rect, pad, amount = tuple(d["rect"]), d["pad"], d["amount"] * p
             rho, e, feather = d["rho"], d["e"], d["feather"]
+            blur = d["blur"] * p
         else:
             rect = _lerp_rect(rect, d["rect"], p)
             pad += (d["pad"] - pad) * p
@@ -313,9 +324,10 @@ def _focus_at(spec, t):
             rho += (d["rho"] - rho) * p
             e += (d["e"] - e) * p
             feather += (d["feather"] - feather) * p
+            blur += (d["blur"] - blur) * p
         if p < 1.0:
             break
-    return rect, pad, amount, rho, e, feather
+    return rect, pad, amount, rho, e, feather, blur
 
 
 def _focus_hole(hole, view, e, feather):
@@ -624,17 +636,22 @@ class Annotate:
         self._marks.extend(rows)
         return self
 
-    def focus(self, rect, at=0, *, dim=_FOCUS_DIM, shape="rect", feather=0, pad=8, dur=0.3):
-        """rect の外を at 秒から dur 秒で暗くする（照らし）。None で明るさを戻す。
+    def focus(self, rect, at=0, *, dim=_FOCUS_DIM, blur=0, shape="rect", feather=0, pad=8,
+              dur=0.3):
+        """rect の外を at 秒から dur 秒で暗くする・ぼかす（照らし）。None で元に戻す。
 
         rect: 明るいまま残す矩形（元の画像の px の (x0, y0, x1, y1) か rects= の名前）か None。
-          すでに照らしているときは、穴の矩形・pad・形・feather・暗さが dur 秒で次の focus へ移る。
-        dim: 暗さ（黒の不透明度。0 より大きく 1 以下）。
+          すでに照らしているときは、穴の矩形・pad・形・feather・暗さ・blur が dur 秒で次の
+          focus へ移る。
+        dim: 暗さ（黒の不透明度。0〜1）。
+        blur: 穴の外をぼかす強さ（ガウスの σ px。0〜200。0 はぼかさない）。重み w（穴の中 0、
+          外 1）で、ぼかした絵（σ × 1/3・2/3・1 の3段）を混ぜてから黒を dim·w で重ねる。
+          dim=0 で blur > 0 は暗くせずにぼかすだけ（ピント送り）。dim と blur の両方が 0 は ValueError。
         shape: 穴の形 'rect'（矩形）・'ellipse'（pad 込みの矩形に内接する楕円）・'band'（左右を
           見えている範囲の外まで延ばした帯。行だけ残して暗くする）。
         feather: 縁のぼかしの幅 px（0 は鋭い縁。> 0 は穴の縁から外へ feather px で
           smoothstep により暗さが dim に達する）。
-        pad: 穴を矩形より広げる px（囲みの枠が穴に入る）。feather・pad はキャンバスの px
+        pad: 穴を矩形より広げる px（囲みの枠が穴に入る）。feather・blur・pad はキャンバスの px
           （図の中の寄りで変わらない）。
         dur: 移るのにかける秒（0 は at のコマから移り終えている）。
         暗くするのは画像の見えている範囲だけ（余白は透明のまま）。focus は区間を重ねずに順に積む。
@@ -644,8 +661,11 @@ class Annotate:
         at = fk.sec(fn, "at", at)
         dur = fk.dur(fn, "dur", dur, zero=True)
         dim = _num(fn, "dim", dim, 0, 1)
-        if dim <= 0:
-            raise ValueError(f"{fn}: dim は 0 より大きくしてください（戻すときは focus(None)）")
+        blur = _num(fn, "blur", blur, 0, _BLUR_MAX)
+        if dim <= 0 and blur <= 0:
+            raise ValueError(
+                f"{fn}: dim と blur のどちらかは 0 より大きくしてください"
+                f"（暗くするなら dim、ぼかすなら blur。戻すときは focus(None)）")
         _require_choice(fn, "shape", shape, tuple(_FOCUS_SHAPES))
         feather = _num(fn, "feather", feather, 0, 2000)
         pad = _num(fn, "pad", pad, 0, 200)
@@ -659,7 +679,7 @@ class Annotate:
         else:
             rho, e = _FOCUS_SHAPES[shape]
             self._dims.append({"rect": list(r), "t": at, "dur": dur, "amount": dim, "pad": pad,
-                               "rho": rho, "e": e, "feather": feather})
+                               "rho": rho, "e": e, "feather": feather, "blur": blur})
         return self
 
     def zoom(self, rect, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic"):
@@ -763,16 +783,17 @@ class Annotate:
         札（labels）は札があるときだけ入れる（札の無い図の鍵は札を入れる前と同じ）。札は字と
         書式を入れず Sprite.sig（描いた絵の署名）と置き方を入れる（既定値を書いても同じ鍵）。
         build で決めた側と part は入れない（決め方を変えたら _ANNOTATE_VER を上げる）。
-        focus の鍵の中の名前は dim の頃のまま（dims・amount）。形と縁（rho・e・feather）は既定の 0 と
-        違うときだけ入れ（矩形・鋭い縁の focus の鍵は dim の頃と同じ）、hide は並べ替えて、
-        あるときだけ入れる。
+        focus の鍵の中の名前は dim の頃のまま（dims・amount）。形と縁とぼかし（rho・e・feather・
+        blur）は既定の 0 と違うときだけ入れ（矩形・鋭い縁の focus の鍵は dim の頃と同じ）、hide は
+        並べ替えて、あるときだけ入れる。
         """
         params = {
             "size": list(spec["size"]), "margin": spec["margin"], "crop": list(spec["crop"]),
             "frame": None if spec["frame"] is None else list(spec["frame"]),
             "frame_width": spec["frame_width"] if spec["frame"] is not None else None,
             "marks": spec["marks"],
-            "dims": [{k: v for k, v in d.items() if k not in ("rho", "e", "feather") or v != 0}
+            "dims": [{k: v for k, v in d.items()
+                      if k not in ("rho", "e", "feather", "blur") or v != 0}
                      for d in spec["dims"]],
             "zooms": [{k: v for k, v in z.items() if k != "_f"} for z in spec["zooms"]],
         }
@@ -914,6 +935,20 @@ def _axis_cov(np, lo, hi, n):
     return np.clip(np.minimum(idx + 1.0, hi) - np.maximum(idx, lo), 0.0, 1.0).astype(np.float32)
 
 
+def _full_span(x, n, s):
+    """幅 n px の絵を左端 x・倍率 s で写したとき、画像が丸ごと掛かる画素の範囲 [lo, hi)。
+
+    warp_patch と同じ写し方（縮めるときは INTER_AREA で整数の寸法 m へ縮めてから INTER_LINEAR）で、
+    画素の中心の標本が絵の外（透明）を混ぜない画素だけ。縮めた絵の1画素は画面の e = n·s/m px。
+    画素 d の中心 d + 0.5 が x + 0.5·e 以上、x + (m − 0.5)·e 以下なら外を混ぜない。
+    """
+    m = max(1, int(round(n * s))) if s < 1.0 else n
+    e = n * s / m
+    lo = int(math.ceil(x + 0.5 * e - 0.5 - 1e-9))
+    hi = int(math.floor(x + (m - 0.5) * e - 0.5 + 1e-9)) + 1
+    return lo, hi
+
+
 def _hide_patch(np, cv2, im, rect):
     """隠す矩形の絵: (左上 x, 左上 y, 事前乗算の float32 の配列)（元の画像の px）。
 
@@ -992,6 +1027,9 @@ class _Renderer:
         self.frame_rgba = None if spec["frame"] is None else tuple(spec["frame"])
         self.label_imgs = [self._label_image(lab) for lab in spec.get("labels", ())]
         self.base = fk.layer_cache()
+        # ぼかしの段（σ × 1/3・2/3・1）ごとの層（(切り出し, σ, 段) で描き直す）と、ぼかす前の写し
+        self.blurred = [fk.layer_cache() for _ in range(_BLUR_LEVELS)]
+        self.blur_src = (None, None)
         self.last_sig = None
         self.last = None
 
@@ -1010,6 +1048,14 @@ class _Renderer:
         img.flags.writeable = False
         return img
 
+    def _frame_line(self, dst, crop):
+        """画像のまわりの細い枠（_base とぼかしの層で同じ線を描く）"""
+        if self.frame_rgba is not None:
+            _k, ox, oy, dw, dh = _fit(self.spec, crop)
+            hw = self.spec["frame_width"] / 2.0
+            fk.rect(dst, (ox - hw, oy - hw, ox + dw + hw, oy + dh + hw), self.frame_rgba,
+                    width=self.spec["frame_width"])
+
     def _base(self, crop):
         """画像（と枠）だけの層。切り出しが変わったときだけ描き直す"""
         def paint():
@@ -1020,25 +1066,164 @@ class _Renderer:
             # 縮めた絵の画素 s' は元の画像の rx + s'/f にあたる → 画面では k/f 倍で置く
             fk.blit(dst, self.src, ox + (rx - crop[0]) * k, oy + (ry - crop[1]) * k,
                     scale=k / self.f, pivot=(0.0, 0.0), clip=(ox, oy, ox + dw, oy + dh))
-            if self.frame_rgba is not None:
-                hw = spec["frame_width"] / 2.0
-                fk.rect(dst, (ox - hw, oy - hw, ox + dw + hw, oy + dh + hw), self.frame_rgba,
-                        width=spec["frame_width"])
+            self._frame_line(dst, crop)
             return dst
         return self.base(tuple(round(v, 6) for v in crop), paint)
 
-    def _focus_layer(self, dst, crop, hole, amount, rho, e, feather):
-        """見えている範囲のうち、穴の外を黒で暗くする。
+    def _view_box(self, crop):
+        """見えている範囲 (x0, y0, x1, y1)（連続座標）と、それに掛かる画素の範囲（キャンバスの内）"""
+        _k, ox, oy, dw, dh = _fit(self.spec, crop)
+        ix0, iy0 = max(0, int(math.floor(ox))), max(0, int(math.floor(oy)))
+        ix1, iy1 = min(self.CW, int(math.ceil(ox + dw))), min(self.CH, int(math.ceil(oy + dh)))
+        return (ox, oy, ox + dw, oy + dh), (ix0, iy0, ix1, iy1)
+
+    def _blur_source(self, crop, reach):
+        """ぼかす前の画像の写し: (左上 x, 左上 y, 事前乗算の配列)（キャンバスの px）。
+
+        見えている範囲の画素の外 reach px までを写す。写すのは画像が丸ごと掛かる画素だけ
+        （_full_span。縁の画素は画像が一部しか掛からず半透明なので、そのまま fk.blur の端の
+        複製に渡すと、紙の縁から内側へ約 3σ の幅で α が下がる）で、_base と同じ変換で切らずに
+        写す。見えている範囲の画素に足りない所は、写した端の画素を複製して埋める（その外は
+        fk.blur が端を複製する）。(切り出し, reach) ごとに1つ持つ（ぼかしの3段で使い回す）。
+        """
+        np = self.np
+        key = (tuple(round(v, 6) for v in crop), reach)
+        if self.blur_src[0] == key:
+            return self.blur_src[1]
+        k, ox, oy, _dw, _dh = _fit(self.spec, crop)
+        _view, (ix0, iy0, ix1, iy1) = self._view_box(crop)
+        rx, ry = self.origin
+        x, y = ox + (rx - crop[0]) * k, oy + (ry - crop[1]) * k
+        s = k / self.f
+        sh, sw = self.src.shape[:2]
+        fx0, fx1 = _full_span(x, sw, s)
+        fy0, fy1 = _full_span(y, sh, s)
+        bx0, bx1 = max(ix0 - reach, fx0), min(ix1 + reach, fx1)
+        by0, by1 = max(iy0 - reach, fy0), min(iy1 + reach, fy1)
+        if bx1 <= bx0 or by1 <= by0:          # 丸ごと掛かる画素が無い（ごく小さい絵）
+            bx0, by0, bx1, by1 = ix0, iy0, ix1, iy1
+        px, py, patch = fk.warp_patch(self.src, x, y, scale=s, pivot=(0.0, 0.0),
+                                      box=(bx0, by0, bx1, by1))
+        pl, pt = max(0, px - ix0), max(0, py - iy0)
+        pr = max(0, ix1 - (px + patch.shape[1]))
+        pb = max(0, iy1 - (py + patch.shape[0]))
+        if pl or pt or pr or pb:
+            patch = np.pad(patch, ((pt, pb), (pl, pr), (0, 0)), mode="edge")
+            px, py = px - pl, py - pt
+        out = (px, py, patch)
+        self.blur_src = (key, out)
+        return out
+
+    def _edge_alpha(self, lay, crop):
+        """ぼかしの層 lay（見えている範囲の画素）のうち、画像が丸ごと掛からない画素（紙の縁の
+        帯。_full_span の外）の α を、ぼかさない画像の α に戻す（色は事前乗算のまま同じ比で）。
+
+        紙の輪郭はぼかさない: ぼかしの写しは丸ごと掛かる画素の複製で縁を埋めるので、帯の画素は
+        α が 1 に近い。_base の縁は画像が一部しか掛からず半透明なので、そのままだと縁の α が
+        blur なしと食い違う。帯は縁から e/2 + 1 px 以内（e は画面での画像の1画素）。
+        """
+        np = self.np
+        k, ox, oy, _dw, _dh = _fit(self.spec, crop)
+        _view, (ix0, iy0, ix1, iy1) = self._view_box(crop)
+        rx, ry = self.origin
+        x, y = ox + (rx - crop[0]) * k, oy + (ry - crop[1]) * k
+        s = k / self.f
+        sh, sw = self.src.shape[:2]
+        fx0, fx1 = _full_span(x, sw, s)
+        fy0, fy1 = _full_span(y, sh, s)
+        fx0, fx1 = min(max(fx0, ix0), ix1), max(min(fx1, ix1), ix0)
+        fy0, fy1 = min(max(fy0, iy0), iy1), max(min(fy1, iy1), iy0)
+        if fx1 <= fx0 or fy1 <= fy0:
+            fx0 = fx1 = ix0
+            fy0 = fy1 = iy0
+        strips = [(ix0, iy0, ix1, fy0), (ix0, max(fy0, fy1), ix1, iy1),
+                  (ix0, fy0, fx0, fy1), (max(fx0, fx1), fy0, ix1, fy1)]
+        for sx0, sy0, sx1, sy1 in strips:
+            if sx1 <= sx0 or sy1 <= sy0:
+                continue
+            _px, _py, img = fk.warp_patch(self.src, x, y, scale=s, pivot=(0.0, 0.0),
+                                          box=(sx0, sy0, sx1, sy1))
+            part = lay[sy0 - iy0:sy1 - iy0, sx0 - ix0:sx1 - ix0]
+            la = part[..., 3]
+            ratio = np.where(la > 1e-6, img[..., 3] / np.maximum(la, 1e-6), 0.0)
+            part *= ratio[..., None].astype(np.float32)
+
+    def _blurred(self, crop, sigma, level):
+        """ぼかしの段 level（1..3。σ × level/3）の層（見えている範囲の画素の大きさ）。
+
+        画像をぼかして見えている範囲で切り、枠を描く（枠はぼけない。_base と同じ線の、
+        見えている範囲の画素の中にある部分）。(切り出し, σ, 段) が変わったときだけ描き直す
+        （fk.layer_cache）。
+        """
+        sigma = round(sigma, 6)            # 鍵と同じ値で描く（順に描いても単独で描いても同じ画素）
+        key = (tuple(round(v, 6) for v in crop), sigma, level)
+
+        def paint():
+            np = self.np
+            reach = int(math.ceil(3.0 * sigma))
+            px, py, patch = self._blur_source(crop, reach)
+            b = fk.blur(patch, sigma * level / _BLUR_LEVELS)
+            (ax0, ay0, ax1, ay1), (ix0, iy0, ix1, iy1) = self._view_box(crop)
+            lay = b[iy0 - py:iy1 - py, ix0 - px:ix1 - px]
+            self._edge_alpha(lay, crop)
+            # 見えている範囲の被覆率で切る（1 未満は縁の行・列だけなので、そこだけ掛ける）
+            cy = _axis_cov(np, ay0 - iy0, ay1 - iy0, iy1 - iy0)
+            cx = _axis_cov(np, ax0 - ix0, ax1 - ix0, ix1 - ix0)
+            for i in np.flatnonzero(cy < 1.0):
+                lay[i] *= cy[i]
+            for j in np.flatnonzero(cx < 1.0):
+                lay[:, j] *= cx[j]
+            if self.frame_rgba is not None:
+                _k, ox, oy, dw, dh = _fit(self.spec, crop)
+                hw = self.spec["frame_width"] / 2.0
+                fk.rect(lay, (ox - hw - ix0, oy - hw - iy0, ox + dw + hw - ix0,
+                              oy + dh + hw - iy0), self.frame_rgba,
+                        width=self.spec["frame_width"])
+            lay.flags.writeable = False
+            return lay
+        return self.blurred[level - 1](key, paint)
+
+    def _blur_mix(self, dst, crop, sigma, view_px, wbox):
+        """dst の見えている範囲の画素 view_px へ、重み w（穴の中 0、外 1）でぼかしの段を混ぜる。
+
+        w ∈ [(n−1)/3, n/3] は段 n−1 と段 n の間の線形の補間（段 0 は元の絵）。w = 0 の画素は
+        変えない（base + 0·(段 − base)）。wbox: (x0, y0, x1, y1, 重み)（キャンバスの px の箱と、
+        その中の w）か None。箱の外は w = 1 なので、いちばん強い段をそのまま写す（補間は
+        穴のまわりの箱の中だけ）。
+        """
+        np = self.np
+        ix0, iy0, ix1, iy1 = view_px
+        part = dst[iy0:iy1, ix0:ix1]
+        top = self._blurred(crop, sigma, _BLUR_LEVELS)
+        if wbox is None:
+            part[...] = top
+            return
+        bx0, by0, bx1, by1, wgt = wbox
+        bx0, by0, bx1, by1 = bx0 - ix0, by0 - iy0, bx1 - ix0, by1 - iy0
+        part[:by0] = top[:by0]
+        part[by1:] = top[by1:]
+        part[by0:by1, :bx0] = top[by0:by1, :bx0]
+        part[by0:by1, bx1:] = top[by0:by1, bx1:]
+        sub = part[by0:by1, bx0:bx1]
+        t = wgt * np.float32(_BLUR_LEVELS)
+        for level in range(1, _BLUR_LEVELS + 1):
+            f = np.clip(t - np.float32(level - 1), 0.0, 1.0)
+            if not f.any():
+                break
+            lay = self._blurred(crop, sigma, level)[by0:by1, bx0:bx1]
+            sub += f[..., None] * (lay - sub)
+
+    def _focus_layer(self, dst, crop, hole, amount, rho, e, feather, blur=0.0):
+        """見えている範囲のうち、穴の外をぼかし（blur > 0）、黒で暗くする（amount > 0）。
 
         ρ = feather = 0（矩形・帯の鋭い縁）は被覆率を「範囲 − 穴∩範囲」で正確に出す（dim の頃と
         同じ画素）。それ以外は画素の中心の重み（_focus_weight）を範囲の被覆率に掛ける。重みが
         1 未満になりうるのは穴を feather（0 なら 1px）+ 1px 広げた箱の中だけなので、そこだけ計算する。
+        ぼかしの重み w は範囲の被覆率を掛けない値（_base もぼかしの層も見えている範囲で切ってある）。
+        鋭い縁では 1 − 穴の被覆率、それ以外は _focus_weight（箱の外は 1）。
         """
         np = self.np
-        _k, ox, oy, dw, dh = _fit(self.spec, crop)
-        ax0, ay0, ax1, ay1 = ox, oy, ox + dw, oy + dh
-        ix0, iy0 = max(0, int(math.floor(ax0))), max(0, int(math.floor(ay0)))
-        ix1, iy1 = min(self.CW, int(math.ceil(ax1))), min(self.CH, int(math.ceil(ay1)))
+        (ax0, ay0, ax1, ay1), (ix0, iy0, ix1, iy1) = self._view_box(crop)
         if ix0 >= ix1 or iy0 >= iy1:
             return
         hole = _focus_hole(hole, (ax0, ay0, ax1, ay1), e, feather)
@@ -1051,15 +1236,33 @@ class _Renderer:
             by0 = max(iy0, int(math.floor(hole[1] - reach)))
             bx1 = min(ix1, int(math.ceil(hole[2] + reach)))
             by1 = min(iy1, int(math.ceil(hole[3] + reach)))
+            wgt = None
             if bx0 < bx1 and by0 < by1:
                 X = np.arange(bx0, bx1, dtype=np.float64) + 0.5
                 Y = np.arange(by0, by1, dtype=np.float64) + 0.5
-                a[by0 - iy0:by1 - iy0, bx0 - ix0:bx1 - ix0] *= _focus_weight(
-                    np, X, Y, hole, rho, feather)
+                wgt = _focus_weight(np, X, Y, hole, rho, feather)
+                a[by0 - iy0:by1 - iy0, bx0 - ix0:bx1 - ix0] *= wgt
+            if blur > 0:
+                self._blur_mix(dst, crop, blur, (ix0, iy0, ix1, iy1),
+                               None if wgt is None else (bx0, by0, bx1, by1, wgt))
+            if amount <= 0:
+                return
             a *= np.float32(amount)
             part = dst[iy0:iy1, ix0:ix1]
             part *= (np.float32(1.0) - a)[..., None]
             part[..., 3] += a
+            return
+        if blur > 0:
+            # 鋭い縁: w = 1 − 穴の被覆率（1 未満は穴に掛かる画素の箱の中だけ）
+            bx0, by0 = max(ix0, int(math.floor(hole[0]))), max(iy0, int(math.floor(hole[1])))
+            bx1, by1 = min(ix1, int(math.ceil(hole[2]))), min(iy1, int(math.ceil(hole[3])))
+            wbox = None
+            if bx0 < bx1 and by0 < by1:
+                wbox = (bx0, by0, bx1, by1, np.float32(1.0) - np.outer(
+                    _axis_cov(np, hole[1] - by0, hole[3] - by0, by1 - by0),
+                    _axis_cov(np, hole[0] - bx0, hole[2] - bx0, bx1 - bx0)))
+            self._blur_mix(dst, crop, blur, (ix0, iy0, ix1, iy1), wbox)
+        if amount <= 0:
             return
         hx0, hy0 = max(hole[0], ax0), max(hole[1], ay0)
         hx1, hy1 = min(hole[2], ax1), min(hole[3], ay1)
@@ -1130,7 +1333,7 @@ class _Renderer:
     def frame(self, t):
         spec = self.spec
         crop = _crop_at(spec, t)
-        hole, pad, amount, rho, e, feather = _focus_at(spec, t)
+        hole, pad, amount, rho, e, feather, blur = _focus_at(spec, t)
         states = [_mark_state(ev, t) for ev in spec["marks"]]
         labs = []
         for lab in spec.get("labels", ()):
@@ -1139,16 +1342,17 @@ class _Renderer:
             labs.append((round(alpha, 6), round(x, 6), round(y, 6)) if alpha > 0 and seen
                         else None)
         sig = (tuple(round(v, 6) for v in crop),
-               None if hole is None else tuple(round(v, 6) for v in hole + (pad, rho, e, feather)),
+               None if hole is None else tuple(round(v, 6)
+                                               for v in hole + (pad, rho, e, feather, blur)),
                round(amount, 6), tuple((round(a, 6), round(p, 6)) for a, p in states),
                tuple(labs))
         if sig == self.last_sig:
             return self.last
         dst = self._base(crop).copy()
-        if hole is not None and amount > 0:
+        if hole is not None and (amount > 0 or blur > 0):
             hx0, hy0, hx1, hy1 = _to_canvas(spec, crop, hole)
             self._focus_layer(dst, crop, (hx0 - pad, hy0 - pad, hx1 + pad, hy1 + pad), amount,
-                              rho, e, feather)
+                              rho, e, feather, blur)
         self._marks(dst, crop, states)
         for img, st in zip(self.label_imgs, labs):
             if st is not None:
@@ -1188,9 +1392,10 @@ def annotate(image, *, size=None, crop=None, margin=_MARGIN, frame=None, frame_w
       a.box(rect, at=0, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)
       a.underline(rect, at=0, color="accent", width=5, gap=6, dur=0.4, until=None)
                                                         rect は矩形の並びも受ける（1行ずつに展開）
-      a.focus(rect, at=0, dim=0.6, shape="rect", feather=0, pad=8, dur=0.3)
+      a.focus(rect, at=0, dim=0.6, blur=0, shape="rect", feather=0, pad=8, dur=0.3)
                                                         rect=None で明るさを戻す。shape は
-                                                        'rect' / 'ellipse' / 'band'
+                                                        'rect' / 'ellipse' / 'band'。blur は
+                                                        穴の外をぼかす σ px（dim=0 でピント送り）
       a.zoom(rect, at=None, land=None, dur=1.0, easing="ease_in_out_cubic")  land は寄り終える秒
       a.label(rect, text, at=0, side="top", align="start", inside=False, look="plate", size=36,
               gap=8, dur=0.25, until=None, **fmt)       rect=None は見えている範囲

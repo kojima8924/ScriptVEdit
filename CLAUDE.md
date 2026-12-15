@@ -1022,7 +1022,8 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   n_frames, fps_frac)`（最初の呼び出しで make()、`renderer.frame(i/fps 秒)` を返し、最後のコマの
   後に手放す）、板つきの字 `fk.plate(fn, content, *, fill=None, width=None, **fmt)`（既定の板は
   `_PLATE`。字の色は板の明るさで決まる。chart の今の値の札もこれ）、折れ線を弧長で切る
-  `fk.cut_path`、`fk.clamp01`・`fk.ease_io`（ease_in_out_cubic）。秒と長さの検証は
+  `fk.cut_path`、`fk.clamp01`・`fk.ease_io`（ease_in_out_cubic）、絵のぼかし `fk.blur(src, sigma)`
+  （事前乗算のまま4チャンネルを同じガウスで。端は複製。σ=0 は恒等の写し。annotate の focus の blur）。秒と長さの検証は
   `validate._require_number`。
 - 依存は numpy・opencv-python・Pillow（extra は `figures`。`framekit.need()` が遅延 import）。
   dry_run は `draw` を呼ばない。
@@ -1167,6 +1168,21 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   **鍵の中の名前は dim の頃のまま**（`dims`・`amount`。`"t"`）で、`rho`・`e`・`feather` は 0 でない
   ときだけ入れる（矩形・鋭い縁の focus は dim の頃と同じ鍵・同じ画素。版は上げていない）。
   dim の名前は残していない（`a.dim` は AttributeError、`amount=` は TypeError）。
+- **focus の blur**（σ px。キャンバスの px）: 暗くする前に `_blur_mix` が、重み w（穴の中 0、外 1。
+  範囲の被覆率は掛けない。鋭い縁は 1 − 穴の被覆率、それ以外は `_focus_weight`）でぼかしの段
+  （σ × 1/3・2/3・1。`_BLUR_LEVELS`）を混ぜる: w ∈ [(n−1)/3, n/3] は段 n−1 と段 n の線形の補間（段 0 は
+  `_base`）。`base + f·(段 − base)` の形で、w = 0 の画素は1ビットも変えない。w = 1 の箱の外はいちばん強い
+  段をそのまま写し、補間は穴のまわりの箱の中だけ。段の層（`_blurred`）は `_base` と別の
+  `fk.layer_cache` に (切り出し, σ, 段) で持つ: 見えている範囲の画素の外 ceil(3σ) px まで、画像が丸ごと
+  掛かる画素だけ（`_full_span`）を `fk.warp_patch` で `_base` と同じ変換で写し、見えている範囲に足りない所は
+  写した端の画素を複製して埋める → `fk.blur` → 紙の縁の帯（画像が丸ごと掛からない画素）の α をぼかさない
+  画像の α へ戻す（`_edge_alpha`。紙の輪郭はぼかさない） → 見えている範囲の被覆率で切る → 枠を同じ線で
+  描く（紙の端が余白へにじまず、縁が画素の途中にあっても範囲の内側の α は blur なしと同じ、枠の芯は
+  blur なしと同じ画素）。**縁の半透明の画素を写しに入れて複製しないこと**（紙の縁から内側へ約 3σ の幅で
+  α が下がった）。σ は 6 桁に
+  丸めた値で描く（順に描いても単独で描いても同じ画素）。暗くする部分は blur なしと同じ式。`_focus_at` は
+  blur も補間し（照らしていない所からは σ × 進み具合、focus(None) で減る）、dim=0 で blur > 0 を通す
+  （両方 0 は ValueError）。鍵の `blur` は 0 でないときだけ（blur=0 の focus は前と同じ鍵・同じ画素）。
 - **hide**（`annotate(hide=)`）: `_Renderer.__init__` が取り込みの最初（縮める前・端を複製して広げる前）に、
   どの矩形も元の画像から作った絵（`_hide_patch`: 矩形の左上の画素から数えた 14px の升目の平均 →
   σ 14/3 の GaussianBlur。範囲の外の画素は混ぜない）を、並べ替えた順に貼る（積む順に依らない）。

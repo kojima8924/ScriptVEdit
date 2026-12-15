@@ -1408,18 +1408,21 @@ _MANIFEST_NOTES = {
         "（at は現れ終わる秒。出ている間に切り出しが動かない札だけ rect にキャンバスの px の箱）",
         "キャンバスは size の上下左右に margin（既定 24px）の透明な余白を足した大きさ。"
         "move(x=0.5, y=0.5, anchor='center') で枠が画面の中央に来る",
-        "focus(rect, at=0, *, dim=0.6, shape='rect'|'ellipse'|'band', feather=0, pad=8, dur=0.3): 画像の"
-        "見えている範囲のうち、穴（矩形を pad px 広げた形）の外を黒で dim の濃さに暗くする。ellipse は"
+        "focus(rect, at=0, *, dim=0.6, blur=0, shape='rect'|'ellipse'|'band', feather=0, pad=8, dur=0.3): "
+        "画像の見えている範囲のうち、穴（矩形を pad px 広げた形）の外を黒で dim の濃さに暗くする。ellipse は"
         "矩形に内接する楕円、band は左右を見えている範囲の外まで延ばした帯（行だけ残す）。feather > 0 は"
-        "縁から外へ feather px で smoothstep に暗くなる（0 は鋭い縁）。feather・pad はキャンバスの px",
-        "focus は1つずつ順に積む（穴の矩形・pad・形・feather・暗さが次の focus へ移る。focus(None) で"
+        "縁から外へ feather px で smoothstep に暗くなる（0 は鋭い縁）。feather・blur・pad はキャンバスの px",
+        "focus の blur > 0 は暗くする前に穴の外をぼかす（ガウスの σ px。σ×1/3・2/3・1 の3段を縁の重みで"
+        "混ぜる。穴の中は変えない。紙の端は余白へにじまず、枠はぼけない）。dim=0 で blur > 0 は暗くせずに"
+        "ぼかすだけ（ピント送り）。dim と blur の両方が 0 は ValueError",
+        "focus は1つずつ順に積む（穴の矩形・pad・形・feather・暗さ・blur が次の focus へ移る。focus(None) で"
         "戻す。区間の重なりは ValueError）。zoom も区間を重ねない",
         "annotate(hide=[矩形か名前, …]): 矩形の中を元の画像の px で 14px の升目の平均 → σ 14/3 px の"
         "ぼかしにして隠す（氏名など）。時刻は無く、寄っても同じ範囲が隠れる。画像の外は ValueError。"
         "鍵には並べ替えた数値が入る",
         "寄りでは印と照らしの穴が画像の座標についていく。矩形が見えている範囲の外へ出た印は描かない",
         "印が出そろって止まっている区間は前のコマを使い回すので、time() で長く出しても軽い",
-        "矢印・照らしのぼかし（focus の blur）は持たない",
+        "矢印は持たない",
         "numpy・opencv-python・Pillow が要る（framekit と同じ。描画のときに遅延 import）",
     ],
     "glint": [
@@ -1802,7 +1805,10 @@ _MANIFEST_EXAMPLES = {
                  "b = annotate('shots/doc.png', rects=R, hide=['name'])   # 氏名を隠す\n"
                  "b.focus('quote', at=1.0, shape='band', feather=40)   # 行の帯の外を暗く\n"
                  "b.label('quote', '2019年の声明', at=1.2)      # 引用の上に札\n"
-                 "b.zoom('quote', land=4.0, dur=2.5)           # 4.0 秒に寄り終える"),
+                 "b.zoom('quote', land=4.0, dur=2.5)           # 4.0 秒に寄り終える\n"
+                 "c = annotate('shots/doc.png', rects=R)       # ピント送り（暗くせずにぼかすだけ）\n"
+                 "c.focus((200, 40, 1400, 120), at=0, dur=0, dim=0, blur=10, shape='band', feather=120)\n"
+                 "c.focus('quote', at=1.0, dur=1.5, dim=0, blur=10, shape='band', feather=120)"),
     "glint": ("g = glint('logos/acme.png', size=(640, 240))   # 枠に収めて中央。白地の JPEG は角丸の板\n"
               "g.enter(at=0.0)                                  # 0.5 秒で現れる（96% から等倍へ）\n"
               "g.sweep(at=0.7)                                  # 0.7 秒から光が一度走る\n"

@@ -5,7 +5,7 @@
   - norm（鍵の正規形）・easing（数値と鍵）・pace（拍の時刻）・sec_frame
   - 図が共有する小物: sec・dur の範囲（dur は 0 で ValueError、zero=True で 0.0、負と 3600 超は
     ValueError）・renderer_draw（最初の呼び出しで作り、最後のコマの後に手放して作り直す）・
-    cut_path（長さ 0・途中・全長超）・clamp01・ease_io
+    cut_path（長さ 0・途中・全長超）・clamp01・ease_io・blur（σ=0 は恒等・事前乗算のまま・端は複製）
   - label の画素が text_image の PNG と一致する（3書体）
   - plate の札が chart の今の値の札（plate を入れる前の作り）と画素まで同じ（明るい板・
     暗い板）。fill の既定は _PLATE。width= は板の幅を固定して字を中央に置く
@@ -948,6 +948,46 @@ def test_warp_patch_is_the_blit_kernel(scale, angle, pivot):
     assert two.shape == patch[..., 2:4].shape
     assert float(np.abs(two - patch[..., 2:4]).max()) <= 0.03
     assert float(two.sum()) == pytest.approx(float(patch[..., 2:4].sum()), rel=1e-3)
+
+
+def test_blur_identity_premultiplied_and_replicated_edges():
+    """blur: σ=0 は恒等（写し）、事前乗算のままぼかす（4チャンネルを同じ重みで）、端は複製"""
+    rng = np.random.default_rng(3)
+    a = rng.random((40, 60, 1)).astype(np.float32)
+    rgb = rng.random((40, 60, 3)).astype(np.float32)
+    src = np.concatenate([rgb * a, a], axis=-1)            # 事前乗算の絵
+    same = fk.blur(src, 0)
+    assert np.array_equal(same, src) and same is not src and same.flags.writeable
+    # 事前乗算のまま: 各チャンネルを同じガウスで別々にぼかしたものと同じ
+    out = fk.blur(src, 2.5)
+    assert out.shape == src.shape and out.dtype == np.float32 and out.flags.writeable
+    for c in range(4):
+        one = fk.blur(np.repeat(src[..., c:c + 1], 4, axis=-1), 2.5)[..., 0]
+        assert np.allclose(out[..., c], one, atol=1e-6)
+    assert (out[..., :3] <= out[..., 3:4] + 1e-6).all()   # 色は α を超えない
+    # 同じ色・α が変わる絵: ぼかしても色（ストレート）は変わらない（事前乗算なので縁が黒ずまない）
+    col = np.array([0.9, 0.3, 0.1], np.float32)
+    alpha = np.zeros((30, 30, 1), np.float32)
+    alpha[10:20, 10:20] = 1.0
+    b = fk.blur(np.concatenate([col * alpha, alpha], axis=-1), 3)
+    seen = b[..., 3] > 1e-3
+    assert np.allclose(b[seen][:, :3] / b[seen][:, 3:4], col, atol=1e-4)
+    # 端は複製: 一様な不透明の絵は端までそのまま（外を透明とみなさない）
+    flat = np.ones((20, 30, 4), np.float32) * np.array([0.2, 0.4, 0.6, 1.0], np.float32)
+    assert np.allclose(fk.blur(flat, 6), flat, atol=1e-6)
+    # 半分が白・半分が黒の絵: 端の列は複製された外を見るので、左右の端でも段の形が保たれる
+    half = np.zeros((10, 40, 4), np.float32)
+    half[..., 3] = 1.0
+    half[:, 20:, :3] = 1.0
+    h = fk.blur(half, 3)
+    assert h[:, 0, 0].max() < 1e-4 and h[:, -1, 0].min() > 1 - 1e-4
+    assert abs(float(h[5, 19, 0]) + float(h[5, 20, 0]) - 1.0) < 1e-4   # 段の中央で対称
+    # uint8 のストレートの絵も受ける。負・NaN・数でないものは ValueError
+    u8 = (np.ones((8, 8, 4)) * 255).astype(np.uint8)
+    assert np.allclose(fk.blur(u8, 1), 1.0)
+    for bad in (-1, float("nan"), None):
+        with pytest.raises(ValueError, match="sigma"):
+            fk.blur(src, bad)
 
 
 def test_figure_modules_do_not_use_framekit_internals():

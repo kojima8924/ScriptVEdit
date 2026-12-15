@@ -1144,6 +1144,26 @@ def blit(dst, sprite, x, y, *, alpha=1.0, scale=1.0, angle=0.0, clip=None, pivot
     return dst
 
 
+def blur(src, sigma):
+    """絵（Sprite・uint8 の RGBA・事前乗算の float 配列・PIL.Image）を σ px のガウスでぼかす。
+
+    事前乗算のまま4チャンネルを同じ重みでぼかす（透明な画素の色が縁へにじまない）。
+    端は複製（cv2.BORDER_REPLICATE。絵の外を透明とみなさないので、紙の端が薄くならない）。
+    カーネルの大きさは σ から決める（cv2.GaussianBlur の ksize=(0, 0)）。
+    戻り値は新しい float32 の事前乗算 HxWx4（書き込み可）。σ=0 は恒等（同じ値の写し）。
+    重みは正なので色は α を超えない（浮動小数の丸めの分だけ超えうる。to_rgba8 が 255 で切る）。
+    重さは 1700x1000 で σ=10 が約 16ms。
+    """
+    deps = need("blur")
+    np, cv2 = deps.np, deps.cv2
+    sigma = _num("blur", "sigma", sigma, 0.0)
+    s = _as_premul(src)
+    if sigma <= 0.0:
+        return np.array(s, dtype=np.float32, copy=True)
+    return cv2.GaussianBlur(np.ascontiguousarray(s, dtype=np.float32), (0, 0), sigma,
+                            borderType=cv2.BORDER_REPLICATE)
+
+
 # --- 色の引数 ---
 
 def _rgba_arg(fn, rgba):

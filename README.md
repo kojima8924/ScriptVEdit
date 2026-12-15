@@ -1249,7 +1249,7 @@ fig.time(5)                                        # 3 秒より後は最後の�
 - `dash=(0, 隙間)` は点線（丸い端なら点・`cap="square"` なら正方形。SVG と同じ）
 - 合成の前の絵だけが欲しいとき（何チャンネルでもよい）は `fk.warp_patch(src, x, y, scale=, angle=, pivot=)` が `blit` と同じ変換で写した `(x0, y0, 絵)` を返す（`text_transition` の字もこれで写す）
 - 時刻は `fk.sec_frame(秒, fps)`（stills と同じ丸め）、拍の並びは `fk.pace(n, first=, ratio=, total=)`（だんだん速くなる数え上げ）
-- 図を組むときの小物（本体の図と同じもの）: `fk.sec(fn, 名前, 値)`・`fk.dur(fn, 名前, 値, zero=False)`（秒と長さの検証。sec は 0 以上で上限なし、dur は 0 より大きく 3600 以下。`zero=True` で 0 も通す）、`fk.plate(fn, 字, fill=None, width=None, **書式)`（角丸の板に載せた字の Sprite。`fill` を省くと暗い灰の板で、字の色は板の明るさで決まる。`width=` で板の幅を固定して字を中央に置く。chart の今の値の札もこれ）、`fk.renderer_draw(make, n, fps)`（描画役を最初のコマで作り、最後のコマの後に手放す `draw`）、`fk.cut_path(点の列, 長さ)`（折れ線を始点から弧長で切る）、`fk.clamp01`・`fk.ease_io`
+- 図を組むときの小物（本体の図と同じもの）: `fk.sec(fn, 名前, 値)`・`fk.dur(fn, 名前, 値, zero=False)`（秒と長さの検証。sec は 0 以上で上限なし、dur は 0 より大きく 3600 以下。`zero=True` で 0 も通す）、`fk.plate(fn, 字, fill=None, width=None, **書式)`（角丸の板に載せた字の Sprite。`fill` を省くと暗い灰の板で、字の色は板の明るさで決まる。`width=` で板の幅を固定して字を中央に置く。chart の今の値の札もこれ）、`fk.renderer_draw(make, n, fps)`（描画役を最初のコマで作り、最後のコマの後に手放す `draw`）、`fk.cut_path(点の列, 長さ)`（折れ線を始点から弧長で切る）、`fk.clamp01`・`fk.ease_io`、`fk.blur(絵, sigma)`（σ px のガウスのぼかし。事前乗算のまま、端は複製。σ=0 は写し。annotate の focus の blur もこれ）
 
 ### 合成・コンポジション
 
@@ -1637,15 +1637,22 @@ a.zoom("quote", land=say.at("声明") - t0 - 0.7, dur=2.5)  # 語の 0.7 秒前�
 doc = a.build() @ t0
 ```
 
+```python
+# ピント送り: 題だけをくっきり（ほかはぼかす）→ 本文の行へピントを移す（暗くしない）
+b = annotate("shots/doc.png", rects={"title": (110, 70, 900, 160), "l2": (110, 325, 1100, 375)})
+b.focus("title", at=0, dur=0, dim=0, blur=10, shape="band", feather=120)
+b.focus("l2", at=1.0, dur=1.5, dim=0, blur=10, shape="band", feather=120)
+```
+
 - **矩形はどれも元の画像の画素座標 `(x0, y0, x1, y1)`**（左上と右下。画像を開いて読んだ値をそのまま書ける）か、`annotate(rects={名前: 矩形})` の名前（`crop=`・`obj.figure.rect` にも渡せる。知らない名前は近い名前つきの ValueError。`obj.figure.rects` が名前 → 矩形）。`ken_burns` の `(x, y, w, h)` とは形が違う（取り違えは ValueError で案内する）。線の太さ・あき（`width` / `pad` / `gap` / `radius`）は画面の px で、寄っても太さは変わらない
 - 印（`at` は Object の先頭からの秒）: `box(rect, at, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)`（`dur` 秒で現れる角丸の枠）・`underline(rect, at, width=5, gap=6, dur=0.4, until=None)`（左から右へ引く。終わりで減速）。`until` の秒から 0.25 秒で消える。色の既定は図の赤（`accent` = `#e0241b`。`colors=` で差し替え）。`underline([r1, r2], at, dur=)` は矩形の並びを1行ずつの下線にする（行 i は `dur` × 幅 i ÷ 幅の合計の秒で、前の行の終わりに始まる）
 - `dur=0` はカット: `at` 以降の最初のコマから終わった状態（box・underline・focus・zoom・label に共通。静止画として積むときにも使う）
-- 照らし: `focus(rect, at=0, *, dim=0.6, shape="rect", feather=0, pad=8, dur=0.3)` は画像の見えている範囲のうち、穴（`rect` を `pad` px 広げた形）の外を黒で `dim` の濃さに暗くする（印は暗くならない）。`shape` は `"rect"`（矩形）・`"ellipse"`（矩形に内接する楕円）・`"band"`（左右を見えている範囲の外まで延ばした帯。行だけ残して暗く）。`feather` > 0 は穴の縁から外へ `feather` px でなめらかに（smoothstep）暗くなる（0 は鋭い縁）。`feather`・`pad` は画面の px。続けて `focus(別の矩形, at=)` を積むと穴の矩形・形・縁・暗さがその focus へ移り、`focus(None, at=)` で戻る。focus は区間を重ねずに順に積む（重なりは ValueError）
+- 照らし: `focus(rect, at=0, *, dim=0.6, blur=0, shape="rect", feather=0, pad=8, dur=0.3)` は画像の見えている範囲のうち、穴（`rect` を `pad` px 広げた形）の外を黒で `dim` の濃さに暗くする（印は暗くならない）。`shape` は `"rect"`（矩形）・`"ellipse"`（矩形に内接する楕円）・`"band"`（左右を見えている範囲の外まで延ばした帯。行だけ残して暗く）。`feather` > 0 は穴の縁から外へ `feather` px でなめらかに（smoothstep）暗くなる（0 は鋭い縁）。`blur` > 0 は暗くする前に穴の外をぼかす（ガウスの σ px。縁の重みに合わせて σ×1/3・2/3・1 の3段を混ぜる。穴の中は変えず、紙の端は余白へにじまず、画像の枠はぼけない）。`dim=0` で `blur` > 0 は暗くせずにぼかすだけ（ピント送り。両方 0 は ValueError）。`feather`・`blur`・`pad` は画面の px。続けて `focus(別の矩形, at=)` を積むと穴の矩形・形・縁・暗さ・ぼかしがその focus へ移り、`focus(None, at=)` で戻る。focus は区間を重ねずに順に積む（重なりは ValueError）
 - 隠す: `annotate(hide=[矩形か名前, …])` は矩形の中を、元の画像の px で 14px の升目の平均（モザイク）→ σ 14/3 px のぼかし、にする（氏名・アカウント名などを隠す）。時刻は無く、寄っても同じ範囲が隠れる。画像の外に出る矩形は ValueError。升目の平均とぼかしは矩形の内側の画素だけで計算するので、矩形は隠したい字そのものに掛ける（一様な塗りの帯にちょうど合わせると、隠しても見た目はほとんど変わらない）。同じ矩形を2回書いても1回と同じ
 - 寄り: `zoom(rect, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic")` はいまの切り出しから `rect` へ切り出しを動かす（寄る・引く・横へ動く）。`land` は寄り終える秒（`land` だけ → 始まりは `land − dur`、`at` と両方 → `dur = land − at`。`dur` を 1.0 以外にして食い違えば ValueError）。縦横比は保って枠に収める。`annotate(crop=…)` が最初の切り出し。矩形が見えている範囲の外へ出た印は描かない
 - 札: `label(rect, text, at=0, *, side="top", align="start", inside=False, look="plate", size=36, gap=8, dur=0.25, until=None, **fmt)` は矩形の辺（`side`: top / bottom / left / right、`align`: 辺に沿って start / center / end）から `gap` px 外（`inside=True` は内）に板つきの字（`fk.plate`。`fmt` は `fill`・`font`・`weight`・`color`・`border` などの書式）を出す。`rect=None` は見えている範囲（出典・注記）。`look="stripe"` は板の外へ黄と黒の 45° の縞を張り出す。大きさは一定で位置だけ矩形を追い（寄りの間も消さない。止まっている間は整数の位置）、矩形が見えている範囲から外れたコマは描かない。置く側は `build()` のときに1回だけ決める（出ている間の全コマでキャンバスに収まる最初の候補: 指定の側 → 同じ側の内外の逆 → 反対の側の外。どれも収まらなければ警告して内へ寄せる。札どうしの重なりも警告）。字は `p.audit()` へ申告し、札ごとに `obj.part("label1"…)`（`at` は現れ終わる秒。寄りで動く札は `rect=None`）を申告する（一度も描かれない札＝矩形がずっと見えている範囲の外・出始めが図の尺以降は申告しない。後者は警告）。`rect=None` の札は寄ると見えている範囲が狭くなって本文に重なるので、寄る前に `until` で消すか、寄った先では使わない
 - キャンバスは `size`（既定は画面の大きさ）の上下左右に `margin`（既定 24px）の透明な余白を足した大きさで、印と `frame`（画像のまわりの細い枠）がはみ出せる。`obj.figure.area(t)`（画像が見えている範囲）・`obj.figure.rect(r, t)`（元の画像の矩形がキャンバスのどこに来るか）で、別の Object を横に置ける
-- `build()` の尺の既定は最後の印・寄りが終わるまで。`time()` で長く出すと最後のコマが残る。止まっている区間は前のコマを使い回すので軽い（1600×900 で、下線が伸びるコマ 約 35ms・寄りのコマ 約 150ms。1 秒の寄りの生成に約 5 秒。2 回目からはキャッシュ）
+- `build()` の尺の既定は最後の印・寄りが終わるまで。`time()` で長く出すと最後のコマが残る。止まっている区間は前のコマを使い回すので軽い（1600×900 で、下線が伸びるコマ 約 35ms・寄りのコマ 約 150ms・focus の blur を掛けて寄るコマ 約 180〜300ms（素材による）。1 秒の寄りの生成に約 5 秒。2 回目からはキャッシュ）
 - 鍵は画像の**内容指紋**（パスは入らない）と、枠・切り出し・印と寄りと札の並び（名前は解いた数値、`land` は解いた始まり、下線の並びは1行ずつに展開した印で入るので、書き方を変えても同じ鍵。札は字の絵の署名と置き方。`hide` は並べ替えた数値）。矢印は持たない
 
 ### ロゴに光の帯が一度走る（glint）
