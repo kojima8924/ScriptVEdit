@@ -511,6 +511,14 @@ class Object:
         self._web_name = None
         self._web_debug_frames = False
         self._web_deps = []
+        # 生成物の寸法（偶数へ切り上げた後の実寸 (w, h)。stills / frames / 図・text_image・
+        # 生成物の Object 化が置く。T6・T30）。カメラの的の箱が probe せずに読む
+        self._generated_dims = None
+        # カメラつきの場面で画面に固定するか（sc.screen(obj) が True にする。drawtext 系は
+        # 書かなくても固定）。鍵には入らないが、重ねる先（_canvas_dims）が画面になる
+        self._on_screen = False
+        # compute() で焼いたときの重ねる先の寸法（_canvas_dims。焼いていなければ None）
+        self._compute_canvas = None
 
     @classmethod
     def _bare(cls, source, media_type, *, has_video, has_audio):
@@ -1055,6 +1063,10 @@ class Object:
         # 素の動画でも、未生成の compute 生成物を probe せずに time() 省略が通る
         # （cold / warm で尺が変わらない）。静止画（duration なし）は尺を持たない。
         self._generated_length = duration if duration else None
+        # 生成物の宣言した寸法は元の生成物のもの（compute の出力の寸法は宣言されない）
+        self._generated_dims = None
+        # 焼いたときの重ねる先（カメラつきの場面の screen() が world と食い違いを検査する）
+        self._compute_canvas = _canvas_dims(self)
         # plan pass: source差し替えのみ
         if proj is not None and proj._mode == "plan":
             return self._apply_compute_result(cache_path)
@@ -1259,9 +1271,11 @@ class Object:
         # Project解像度/fpsを鍵に含める（blur_background_fill 等の一部Effectは
         # Projectのwidth/heightでフィルタが変わるため、解像度違いの出力が
         # 同一pathへ衝突していた。issue #16 P1。checkpoint側も同じ書式で対応）
+        # 重ねる先の寸法（カメラつきの場面のメンバーは world。world＝画面なら今までと同じ鍵）
         proj = current_project()
         if proj is not None:
-            sigs.append(f"pctx={proj.width}x{proj.height}@{proj.fps}")
+            cw, ch = _canvas_dims(self)
+            sigs.append(f"pctx={cw}x{ch}@{proj.fps}")
         else:
             sigs.append("pctx=1280x720@30")
         sigs.append(f"ev={_ENGINE_VER}")
@@ -1322,7 +1336,8 @@ class Object:
         pre_filters = _build_video_pre_filters(temp)
         # stills() / frames() の生成物は最後のコマを保持してから焼く（-t が尺を切る）
         filters = pre_filters + _hold_source_filters(self.source) + filters
-        eff_filters, _ = _build_effect_filters(temp, 0, duration, base_dims=base_dims)
+        eff_filters, _ = _build_effect_filters(temp, 0, duration, base_dims=base_dims,
+                                               canvas=_canvas_dims(self))
         filters.extend(eff_filters)
         cmd = ["ffmpeg", "-y"]
         cmd.extend(_decoder_input_args(self.source, self.media_type, fps))
@@ -1743,6 +1758,6 @@ def group(*objects):
 # --- 循環 import の回避（同一 SCC のモジュールのみ末尾で束縛。scripts/check_import_cycles.py で計測）---
 from scriptvedit.cache import _alpha_cmd_sigs, _build_unified_ops, _fold_time_effects, _op_prefix_fingerprint, _ops_effective_quality, _sig_key, _src_bucket, _src_signature, _web_cache_path
 from scriptvedit.ffmpeg import _decoder_input_args, _run_ffmpeg_to_cache, _unique_tmp_path
-from scriptvedit.filters.video import _build_effect_filters, _build_transform_filters, _build_video_pre_filters, _get_base_dimensions, _hold_source_filters
+from scriptvedit.filters.video import _build_effect_filters, _build_transform_filters, _build_video_pre_filters, _canvas_dims, _get_base_dimensions, _hold_source_filters
 from scriptvedit.plugins import _EFFECT_PLUGINS
 from scriptvedit.timeline import Cue, _apply_tag, _cue_seconds, _link_after, _require_info, _require_when, _scope_info, _scope_scene, _until_target, _user_site, pause

@@ -24,7 +24,7 @@ import builtins as _builtins
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.cache import _apply_time_effects_to_duration, _build_morph_frame_extract_cmd, _build_unified_ops, _checkpoint_cache_path, _compute_save_points, _flight_cache_path, _is_bakeable, _morph_cache_path, _morph_input_frame_path, _particle_cache_path, _split_ops, _validate_morph_position
 from scriptvedit.ffmpeg import _decoder_input_args
-from scriptvedit.filters.video import _build_effect_filters, _build_transform_filters, _build_video_pre_filters, _get_base_dimensions, _hold_source_filters, _optimize_filter_chain
+from scriptvedit.filters.video import _build_effect_filters, _build_transform_filters, _build_video_pre_filters, _canvas_dims, _get_base_dimensions, _hold_source_filters, _optimize_filter_chain
 from scriptvedit.objects import Object, _text_terminal_effect_message
 from scriptvedit.state import _BAKE_PIX_FMT, _TERMINAL_FRAME_EFFECTS, _TIME_LIVE_EFFECTS, _detect_media_type
 
@@ -55,8 +55,11 @@ def _build_checkpoint_image_cmd(source, transforms, cache_path):
 
 
 def _build_checkpoint_video_cmd(source, media_type, transforms, effects,
-                                cache_path, dur, fps):
-    """動画チェックポイント: Transform+Effect適用→FFV1(bgra) mkv（映像専用）"""
+                                cache_path, dur, fps, canvas=None):
+    """動画チェックポイント: Transform+Effect適用→FFV1(bgra) mkv（映像専用）
+
+    canvas: 重ねる先の寸法（本物の Object の _canvas_dims。一時 Object は文脈を持たない）。
+    """
     cmd = ["ffmpeg", "-y"]
     cmd.extend(_decoder_input_args(source, media_type, fps))
 
@@ -71,7 +74,7 @@ def _build_checkpoint_video_cmd(source, media_type, transforms, effects,
     pre_filters = _build_video_pre_filters(temp)
     # stills() / frames() の生成物は最後のコマを保持してから焼く（-t が尺を切る）
     filters = pre_filters + _hold_source_filters(source) + filters
-    eff_filters, _ = _build_effect_filters(temp, 0, dur, base_dims=base_dims)
+    eff_filters, _ = _build_effect_filters(temp, 0, dur, base_dims=base_dims, canvas=canvas)
     filters.extend(eff_filters)
     filters = _optimize_filter_chain(filters)
 
@@ -338,6 +341,9 @@ def _plan_object_checkpoints(project, obj):
     original_source = obj.source
     dur = _checkpoint_bake_duration(project, obj, original_source)
     fps = project.fps
+    # 重ねる先の寸法（カメラつきの場面のメンバーは world）。鍵の pctx / pframe と
+    # blur_background_fill 等のフィルタに入る（world＝画面なら今までと同じ鍵）
+    canvas = _canvas_dims(obj)
     _require_morph_duration(bakeable_ops, dur, original_source)
 
     is_video = _detect_media_type(original_source) in ("video",)
@@ -352,7 +358,7 @@ def _plan_object_checkpoints(project, obj):
             return lambda: _build_checkpoint_image_cmd(
                 src, transforms, path)
         return lambda: _build_checkpoint_video_cmd(
-            src, mt, transforms, effects, path, cp_dur, fps)
+            src, mt, transforms, effects, path, cp_dur, fps, canvas)
 
     def _plan_pre_bake(pre_ops, pre_segment, sp_idx, label):
         """morph/explode直前の未ベイクopsを中間チェックポイントへ計画する
@@ -362,7 +368,7 @@ def _plan_object_checkpoints(project, obj):
         pre_dur = dur if (pre_has_effects or is_video) else None
         pre_fps = fps if pre_dur is not None else None
         pre_path = _checkpoint_cache_path(
-            original_source, pre_segment, pre_dur, pre_fps)
+            original_source, pre_segment, pre_dur, pre_fps, canvas=canvas)
         steps.append({
             "kind": "pre_bake", "sp_idx": sp_idx, "path": pre_path,
             "label": label,
@@ -439,7 +445,7 @@ def _plan_object_checkpoints(project, obj):
             if _detect_media_type(img_path) == "video":
                 img_path = _plan_frame_extract(
                     img_path, sp_idx, "粒子入力フレーム抽出")
-            part_path = _particle_cache_path(img_path, sp_op, dur, fps)
+            part_path = _particle_cache_path(img_path, sp_op, dur, fps, canvas=canvas)
             _terminal_frame_plan(sp_op, dur, fps)   # 尺に収まらない指定はここで止める
             terminal_bake = (sp_op, img_path)
             steps.append({
@@ -486,7 +492,7 @@ def _plan_object_checkpoints(project, obj):
             current_media_type = "video"
         else:
             cache_path = _checkpoint_cache_path(
-                original_source, segment_ops, cp_dur, cp_fps)
+                original_source, segment_ops, cp_dur, cp_fps, canvas=canvas)
             local_ops = bakeable_ops[seg_start:sp_idx + 1]
             steps.append({
                 "kind": "checkpoint", "sp_idx": sp_idx, "path": cache_path,
@@ -519,6 +525,7 @@ def _plan_object_checkpoints(project, obj):
         "final": final,
         "resume_args": (original_source, bakeable_ops, dur, fps,
                         save_points),
+        "canvas": canvas,
     }
 
 
@@ -573,7 +580,8 @@ def _process_checkpoints(project, obj):
     # 復元点チェック（bakeable_opsベース）: 復元点以前のステップは既存
     # キャッシュを使うため実行しない（後続が参照する入力パスは計画が
     # 同一規則で解決済みなので、実行の有無でコマンドは変わらない）
-    resume_idx, _resume_path = _find_resume_point(*plan["resume_args"])
+    resume_idx, _resume_path = _find_resume_point(*plan["resume_args"],
+                                                  canvas=plan.get("canvas"))
     for step in plan["steps"]:
         if resume_idx is not None and step["sp_idx"] <= resume_idx:
             continue
@@ -587,7 +595,7 @@ def _step_context(step, obj):
     return f"{step['label']}{who} → {step['path']}"
 
 
-def _find_resume_point(original_source, ops, duration, fps, save_points):
+def _find_resume_point(original_source, ops, duration, fps, save_points, canvas=None):
     """force地点より左のauto保存点のみresume候補"""
     # 最左force位置
     first_force = None
@@ -610,7 +618,8 @@ def _find_resume_point(original_source, ops, duration, fps, save_points):
         has_effects = any(t == "effect" for t, _ in segment_ops)
         cp_dur = duration if (has_effects or is_video) else None
         cp_fps = fps if cp_dur is not None else None
-        path = _checkpoint_cache_path(original_source, segment_ops, cp_dur, cp_fps)
+        path = _checkpoint_cache_path(original_source, segment_ops, cp_dur, cp_fps,
+                                      canvas=canvas)
         if os.path.exists(path):
             return idx, path
     return None, None

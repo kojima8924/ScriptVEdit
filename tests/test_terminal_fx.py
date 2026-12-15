@@ -668,7 +668,7 @@ def test_move_exprs_subtract_terminal_margin(tmp_path):
     pytest.importorskip("PIL")
     if shutil.which("ffprobe") is None:
         pytest.skip("ffprobe が無い環境")
-    from scriptvedit.filters.video import _build_move_exprs, _terminal_inner_dims
+    from scriptvedit.filters.video import _plan_placement, _terminal_inner_dims
     a = _img(tmp_path, "a.png", (40, 20))
     b = _img(tmp_path, "b.png", (30, 50))
 
@@ -686,17 +686,17 @@ def test_move_exprs_subtract_terminal_margin(tmp_path):
     assert _terminal_inner_dims(obj_with("topleft", (morph, a))) == (40, 50)
     assert _terminal_inner_dims(obj_with("topleft", None)) == (None, None)
 
-    x, y = _build_move_exprs(obj_with("topleft", (explode, a)), 0, 1)
+    x, y = _plan_placement(obj_with("topleft", (explode, a)), None, 0, 1).exprs()
     assert x.endswith("-(w-40)/2)") and y.endswith("-(h-20)/2)")
-    x, y = _build_move_exprs(obj_with("right", (explode, a)), 0, 1)
+    x, y = _plan_placement(obj_with("right", (explode, a)), None, 0, 1).exprs()
     assert x.endswith("-(w+40)/2)") and y.endswith("-h/2)")
-    x, y = _build_move_exprs(obj_with("bottom", (explode, a)), 0, 1)
+    x, y = _plan_placement(obj_with("bottom", (explode, a)), None, 0, 1).exprs()
     assert x.endswith("-w/2)") and y.endswith("-(h+20)/2)")
     # 中心基準と、終端フレーム Effect の無い Object は従来の式のまま
-    plain = _build_move_exprs(obj_with("topleft", None), 0, 1)
+    plain = _plan_placement(obj_with("topleft", None), None, 0, 1).exprs()
     assert "(w-" not in plain[0] and "(h-" not in plain[1]
-    center = _build_move_exprs(obj_with("center", (explode, a)), 0, 1)
-    assert center == _build_move_exprs(obj_with("center", None), 0, 1)
+    center = _plan_placement(obj_with("center", (explode, a)), None, 0, 1).exprs()
+    assert center == _plan_placement(obj_with("center", None), None, 0, 1).exprs()
 
 
 @pytest.mark.parametrize("anchor", ["topleft", "right", "bottom", "center"])

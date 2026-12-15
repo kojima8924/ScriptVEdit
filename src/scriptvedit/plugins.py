@@ -324,7 +324,7 @@ def unregister_plugin(name):
     return True
 
 
-def _plugin_ctx(obj, e, eff_idx, start, dur, base_dims, label_prefix, pad_state):
+def _plugin_ctx(obj, e, eff_idx, start, dur, base_dims, label_prefix, pad_state, canvas=None):
     """ビルダーに渡すコンテキストを構築する"""
     proj = current_project()
     base_w, base_h = (base_dims if base_dims else (None, None))
@@ -345,8 +345,8 @@ def _plugin_ctx(obj, e, eff_idx, start, dur, base_dims, label_prefix, pad_state)
         "start": start,
         "dur": dur,
         "fps": (proj.fps if proj else 30),
-        "width": (proj.width if proj else 1920),
-        "height": (proj.height if proj else 1080),
+        "width": (canvas[0] if canvas else (proj.width if proj else 1920)),
+        "height": (canvas[1] if canvas else (proj.height if proj else 1080)),
         "base_w": base_w,
         "base_h": base_h,
         "label": f"{label_prefix}e{eff_idx}",
@@ -362,10 +362,14 @@ def _plugin_ctx(obj, e, eff_idx, start, dur, base_dims, label_prefix, pad_state)
 
 
 def _build_plugin_effect_filters(obj, e, eff_idx, start, dur, base_dims,
-                                 label_prefix, pad_state):
-    """プラグインEffectのフィルタ列を生成する（_build_effect_filters から呼ばれる）"""
+                                 label_prefix, pad_state, canvas=None):
+    """プラグインEffectのフィルタ列を生成する（_build_effect_filters から呼ばれる）。
+
+    canvas: 重ねるキャンバスの寸法（ctx の width / height。カメラつきの場面のメンバーは world）。
+    """
     spec = _EFFECT_PLUGINS[e.name]
-    ctx = _plugin_ctx(obj, e, eff_idx, start, dur, base_dims, label_prefix, pad_state)
+    ctx = _plugin_ctx(obj, e, eff_idx, start, dur, base_dims, label_prefix, pad_state,
+                      canvas=canvas)
     try:
         result = spec.builder(dict(e.params), ctx)
     except Exception as exc:

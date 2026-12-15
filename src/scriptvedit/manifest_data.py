@@ -1022,6 +1022,12 @@ _MANIFEST_PARAM_META = {
                                 "中で作った Object の名札の info へ継ぐ（内側が勝つ）。鍵には入らない"},
     ("Project.scene", "info"): {"type": "any", "default": None,
                                 "desc": "名札の info（JSON にできる値の dict）。scene(info=) と同じ"},
+    ("scene", "size"): {"type": "any", "default": None, "unit": "px",
+                        "desc": "world の寸法 (幅, 高さ)（各辺 8192・2000万画素まで）。None は画面と同じ。"
+                                "size か sc.zoom(...) があればカメラつきの場面（メンバーを world へ"
+                                "重ねて sc.zoom の範囲で画面へ映す）"},
+    ("Project.scene", "size"): {"type": "any", "default": None, "unit": "px",
+                                "desc": "world の寸法。scene(size=) と同じ"},
     ("Project.marker", "label"): {
         "type": "string", "required": True, "desc": "チャプター名（YouTube 目次の見出し）"},
     # choices は実装（audio.py の audio_viz）と同じ集合を参照する
@@ -1171,6 +1177,18 @@ _MANIFEST_NOTES = {
         "場面の名前は名札の ID と同じ名前空間（同じ文脈の名札の葉・場面の名前と重なれば ValueError）",
         "duration の省略は、中身の終わり（順次カーソル）を µs へ丸めて次のコマの格子へ切り上げた所まで。"
         "明示の duration と場面の頭は動かさない",
+        "カメラ: size=(幅, 高さ) か sc.zoom(target, at=None, *, land=None, dur=1.0, "
+        "easing='ease_in_out_cubic', margin=0) があると、with の中で作った映像の Object（メンバー）を"
+        "透明な world へ重ね、見る範囲を画面へ映す（中間ファイルは作らない）。メンバーの move は "
+        "world への比率。drawtext 系（text・字幕・counter）と sc.screen(obj) した物は画面に固定で、"
+        "場面の画の上に作った順で重なる",
+        "sc.zoom の target は None（world 全体）・world の矩形 (x0, y0, x1, y1)・メンバー・"
+        "(メンバー, その画素の矩形)。margin を足し、画面の縦横比でそれを含む最小の範囲を映す。"
+        "at だけ → [at, at+dur]・land だけ → [land−dur, land]・両方 → dur = land − at。数値は場面の頭からの"
+        "秒、アンカー名・Cue も受ける。省略は直前の動きの終わりから。dur=0 はカット。重なりは ValueError。"
+        "幅は等比・中心は幅の変化に比例して動く。最初の画は world 全体",
+        "カメラつきの場面の入れ子・blend_mode のメンバー・with の外の物がメンバーの重なり順の間に入る・"
+        "カメラつきの場面を含むレイヤーの cache= は ValueError",
     ],
     "tag": [
         "with tag('名前', **info): は名札の文脈。中で作った Object の名札の ID は「名前/葉」"
@@ -1807,7 +1825,11 @@ _MANIFEST_EXAMPLES = {
             "bgm2 @ (cue('十二倍') - 0.8)               # 別のレイヤーで（cue は名前から）"),
     "scene": ("with scene('導入', 5.0, info={'src': '台本.md:12'}):\n    ...\n"
               "with scene('本編'):          # duration の省略は中身の終わり（コマの格子へ切り上げ）まで\n    ...\n"
-              "bgm.until('本編.end')        # 場面の頭と終わりはアンカー '名前.start' / '名前.end'"),
+              "bgm.until('本編.end')        # 場面の頭と終わりはアンカー '名前.start' / '名前.end'\n"
+              "with scene('資料', 12, size=(3840, 2160)) as sc:   # カメラつきの場面（world は 2倍）\n"
+              "    paper = Object(asset('images/paper.png')).show(12) <= move(x=0.3, y=0.5)\n"
+              "    sc.zoom((paper, (200, 300, 1100, 520)), at=1.5, dur=3)   # 止め → 3秒で寄る → 止め\n"
+              "    sc.zoom(None, at=8, dur=1.2)                            # 全体へ引く"),
     "tag": ("with scene('sales', 10):\n"
             "    with tag('図', block='A'):\n"
             "        doc = Object(asset('images/report.png')).time(3).tag('報告書')   # ID 'sales/図/報告書'\n"

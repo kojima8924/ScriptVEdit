@@ -31,7 +31,7 @@ from scriptvedit.chapters import _chapters_metadata_path, _write_chapters_metada
 from scriptvedit.ffmpeg import _atomic_write_text, _run_ffmpeg, _unique_tmp_path
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
-from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_input_args, _build_video_overlay_parts, _fps_fraction, _output_frame_count, _unwrap_raw_stream_ref, _visible_window, _t_enable_from, _t_ceil
+from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_input_args, _build_overlay_chain, _fps_fraction, _output_frame_count, _unwrap_raw_stream_ref, _t_enable_from, _t_ceil
 from scriptvedit.objects import Object
 
 
@@ -236,17 +236,10 @@ def _build_chunk_ffmpeg_cmd(project, chunk_path, k0, k1, threads,
     margin = 2.0 / fps
     chunk_from = _builtins.max(0.0, t0 - margin)
     chunk_to = w_end + margin
-    for obj in chunk_objs:
-        input_idx = input_map[id(obj)]
-        dur_o = project._resolve_obj_duration(obj)
-        # 可視区間 ∩ チャンク区間だけを後段の重いフィルタへ通す
-        obj_from, obj_to = _visible_window(obj, fps)
-        win_from = _builtins.max(obj_from, chunk_from)
-        win_to = chunk_to if obj_to is None else _builtins.min(obj_to, chunk_to)
-        parts, out_label = _build_video_overlay_parts(
-            obj, input_idx, current_base, dur_o, visible_window=(win_from, win_to))
-        filter_parts.extend(parts)
-        current_base = out_label
+    # 可視区間 ∩ チャンク区間だけを後段の重いフィルタへ通す（合成のループは3経路で共通。T8）
+    parts, current_base = _build_overlay_chain(
+        project, chunk_objs, input_map, current_base, clip=(chunk_from, chunk_to), k0=k0)
+    filter_parts.extend(parts)
     video_map = current_base
     if k0 > 0:
         # 出力PTSをチャンク先頭=0へ戻す（concatで連続再生になる）

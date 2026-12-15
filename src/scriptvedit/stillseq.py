@@ -339,8 +339,11 @@ def _ffconcat_text(paths, starts, n_total, fps_frac):
     return "\n".join(lines) + "\n"
 
 
-def _finalize_hold_object(cache_path, cmd, origin_sources, n_frames, fps_frac, generate):
+def _finalize_hold_object(cache_path, cmd, origin_sources, n_frames, fps_frac, generate,
+                          dims=None):
     """生成物の Object 化（plan / dry_run / 実生成の分岐）。
+
+    dims: 生成物の寸法 (w, h)（Object._generated_dims。カメラの的の箱が probe せずに読む）。
 
     media.py の _finalize_generated_object と同じ分岐。dry_run は存在チェックより
     **先**に置く（「キャッシュが空の状態で何を実行するか」を返す契約。CLAUDE.md §3）。
@@ -374,6 +377,7 @@ def _finalize_hold_object(cache_path, cmd, origin_sources, n_frames, fps_frac, g
     # 素材の尺。length() と「最後のコマの保持」（_video_tail_hold）が、生成物を
     # probe せずにこの値を使う（未生成の dry_run でも同じ値になる）。
     obj._generated_length = total
+    obj._generated_dims = None if dims is None else (int(dims[0]), int(dims[1]))
     obj._has_audio = False
     return obj
 
@@ -422,7 +426,8 @@ def stills(items, *, total=None, size=None, fps=None):
         size = _resolve_size("stills", size)
     paths, starts_f, n_total = _stills_schedule(items, total, fps_frac)
     _check_same_codec(paths)
-    if _check_same_size(paths) == size:
+    src_size = _check_same_size(paths)
+    if src_size == size:
         size = None     # 画像と同じ寸法の size は何もしない（同一出力なら同一鍵）
     counts = [b - a for a, b in zip(starts_f, starts_f[1:] + [n_total])]
     fps_text = _fps_text(fps_frac)
@@ -484,7 +489,8 @@ def stills(items, *, total=None, size=None, fps=None):
             except OSError:
                 pass
 
-    obj = _finalize_hold_object(cache_path, cmd, paths, n_total, fps_frac, generate)
+    obj = _finalize_hold_object(cache_path, cmd, paths, n_total, fps_frac, generate,
+                                dims=size or src_size)
     obj.starts = [_grid_seconds(f, fps_frac) for f in starts_f]
     obj.frame_counts = counts
     return obj
@@ -661,4 +667,4 @@ def _frames_object(draw, n_frames, key_text, w, h, fps_frac, origin_sources=()):
         _pipe_frames_to_cache(cmd, cache_path, draw, n_frames, w, h)
 
     return _finalize_hold_object(
-        cache_path, cmd, list(origin_sources), n_frames, fps_frac, generate)
+        cache_path, cmd, list(origin_sources), n_frames, fps_frac, generate, dims=(w, h))

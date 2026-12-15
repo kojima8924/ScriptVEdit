@@ -368,8 +368,11 @@ def _alpha_cmd_sigs(ops, duration):
     return []
 
 
-def _checkpoint_cache_path(original_source, ops, duration=None, fps=None):
-    """チェックポイントのキャッシュファイルパスを計算（signature方式）"""
+def _checkpoint_cache_path(original_source, ops, duration=None, fps=None, canvas=None):
+    """チェックポイントのキャッシュファイルパスを計算（signature方式）
+
+    canvas: 重ねる先の寸法（filters.video._canvas_dims。省略は Project の画面）。
+    """
     # 素材=内容指紋 / キャッシュ生成物(web webm 等)=パス署名（dry_runと実レンダで鍵一致）
     sigs = [_src_signature(original_source)]
     opfp = _op_prefix_fingerprint(ops)
@@ -396,9 +399,12 @@ def _checkpoint_cache_path(original_source, ops, duration=None, fps=None):
     # Project解像度も鍵に含める。blur_background_fill 等、Project寸法に依存する
     # フィルタを焼くopがあり、320pと1080pで異なる出力が同一パスへ衝突していた
     # （監査 issue #16 P1）。解像度非依存opでも分かれるが正しさを優先する
+    # カメラつきの場面のメンバーは重ねる先が world なので world の寸法を入れる（world＝画面
+    # なら今までと同じ鍵。違えば分かれる。blur_background_fill の出力が world の寸法になる）
     proj = current_project()
     if proj is not None:
-        sigs.append(f"pctx={proj.width}x{proj.height}@{proj.fps}")
+        cw, ch = canvas if canvas is not None else (proj.width, proj.height)
+        sigs.append(f"pctx={cw}x{ch}@{proj.fps}")
     key = _sig_key(sigs)
     # video入力 + transform-only でも動画ならmkv (ffv1)
     ext = ".mkv" if (duration is not None or is_video) else ".png"
@@ -439,7 +445,7 @@ def _morph_cache_path(src_path, morph_op, duration, fps):
     return os.path.join(cache_dir, f"{key}.mkv")
 
 
-def _particle_cache_path(img_path, particle_op, duration, fps):
+def _particle_cache_path(img_path, particle_op, duration, fps, canvas=None):
     """explode_to/assemble_from の粒子アニメmkvキャッシュパスを計算
 
     img_path: 粒子化する単一画像（explode=直前ソース, assemble=集合元）
@@ -452,10 +458,12 @@ def _particle_cache_path(img_path, particle_op, duration, fps):
     # 画面寸法を使う（project.py の _execute_frames_step が expand_limit を渡す）。
     # 出力が画面寸法で変わるのはこの場合だけなので、鍵にもこの場合だけ入れる
     # （expand を明示した粒子は画面寸法が違っても同じ出力＝同じ鍵）
+    # 上限は重ねる先の寸法（canvas。カメラつきの場面のメンバーは world）
     if particle_op.params.get("expand") is None:
         proj = current_project()
         if proj is not None:
-            sigs.append(f"pframe={proj.width}x{proj.height}")
+            cw, ch = canvas if canvas is not None else (proj.width, proj.height)
+            sigs.append(f"pframe={cw}x{ch}")
     # 品質は op から導出する（_morph_cache_path と同じ方針）。
     sigs.append(f"q={_effective_quality(particle_op)}")
     # 中間物は draft/本番で同一内容のため rq(_ACTIVE_QUALITY)は鍵に含めない

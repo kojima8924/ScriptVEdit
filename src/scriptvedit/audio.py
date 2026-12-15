@@ -931,7 +931,7 @@ def audio_viz(source, *, kind="waves", color="white", size=None, duration=None):
            "-filter_complex", f"[0:a]{viz}[v]", "-map", "[v]",
            "-c:v", "ffv1", "-level", "3", "-pix_fmt", "yuv420p",
            "-t", str(dur), cache_path]
-    return _finalize_generated_object(cache_path, cmd, [source], dur)
+    return _finalize_generated_object(cache_path, cmd, [source], dur, dims=(w, h))
 
 
 def beat_sync(audio_source, *, min_bpm=60, max_bpm=200):

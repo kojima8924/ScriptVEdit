@@ -321,7 +321,7 @@ def test_declared_choices_are_accepted_by_implementation(factory, param, values)
 def test_anchor_choices_produce_distinct_placements():
     """anchor の全候補が互いに異なる overlay 座標式を返す（公称＝実装）"""
     from scriptvedit import Object, asset, move
-    from scriptvedit.filters.video import _build_move_exprs
+    from scriptvedit.filters.video import _plan_placement
 
     p = Project()
     p.configure(width=1280, height=720, fps=30)
@@ -329,7 +329,7 @@ def test_anchor_choices_produce_distinct_placements():
     for a in describe()["enums"]["anchor"]:
         o = Object(asset("images/shape_badge.png"))
         o <= move(x=0.5, y=0.5, anchor=a)
-        exprs[a] = _build_move_exprs(o, 0, 3)
+        exprs[a] = _plan_placement(o, None, 0, 3).exprs()
     assert len(set(map(str, exprs.values()))) == len(exprs), (
         f"互いに同じ式を返す anchor がある（公称だけ増やしていないか）: {exprs}")
 

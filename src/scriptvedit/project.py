@@ -25,7 +25,7 @@ from scriptvedit.cache import _FFP_MEMO, _fold_time_effects, _is_cache_artifact_
 from scriptvedit.expr import Expr, _UValue, max, min
 from scriptvedit.ffmpeg import FFmpegError, _atomic_write_text, _decoder_input_args, _ffmpeg_available_encoders, _normalize_ffmpeg_cmd, _run_ffmpeg, _run_ffmpeg_to_cache, _unique_tmp_path
 from scriptvedit.filters.audio import _MIX_AUDIO_FORMAT, _SIDECHAIN_FORMAT, _SIDECHAIN_MIX_FORMAT, _build_audio_effect_filters, _build_audio_pre_filters, _build_mute_filters, _loop_crossfade_graph, _sidechain_hold_filter
-from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_effect_filters, _fps_fraction, _build_input_args, _build_move_exprs, _build_transform_filters, _build_video_overlay_parts, _get_base_dimensions, _optimize_filter_chain, _unwrap_raw_stream_ref, _visible_window
+from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_effect_filters, _fps_fraction, _build_input_args, _build_overlay_chain, _canvas_dims, _build_transform_filters, _get_base_dimensions, _optimize_filter_chain, _plan_placement, _unwrap_raw_stream_ref
 from scriptvedit.formula import _render_formula_png
 from scriptvedit.objects import Object, _web_frames_dir
 from scriptvedit.assets import resolve_layer_path
@@ -34,7 +34,7 @@ from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORM
 from scriptvedit.timeline import (
     Cue, Pause, Scene, _AnchorMarker, _ScenePad, _abs_seconds, _anchor_definers, _anchor_hint,
     _check_until_zero_duration, _cue_sig, _item_anchor_bases, _offline_tag_owners,
-    _placement_value, _start_dependency, _when_text)
+    _placement_value, _resolve_camera_scenes, _start_dependency, _when_text)
 from scriptvedit.validate import _require_number, _require_time, _validate_ffmpeg_color
 from scriptvedit.warn import _warn
 # 分割サブシステム（audit.py と同じ「project を第1引数に受ける自由関数」方式）
@@ -122,6 +122,9 @@ class Project:
         # （p.audit() の cue-approx が読む）。どちらもレイヤーを実行し直すたびに作り直す
         self._scenes = []
         self._word_cues = []
+        # カメラつきの場面の合成の役（id(Object) → (場面, "member" / "fixed")。
+        # timeline._resolve_camera_scenes が Render pass の終わりに置く。空なら今までと同じグラフ）
+        self._cam_roles = {}
         # 名札（base M2）。_serial_next は Object を登録した連番の次の値（パスの頭で 0 に戻す。
         # objects._register_object）。_layer_tag_sites は実行中のレイヤー1回分の名札・場面の ID →
         # (Object か Scene, ファイル, 行, 書き方)、_tag_defined_in は名札・場面の ID → レイヤーファイル
@@ -389,7 +392,7 @@ class Project:
 
     # --- シーン ---
 
-    def scene(self, name, duration=None, *, info=None):
+    def scene(self, name, duration=None, *, size=None, info=None):
         """シーンのコンテキストマネージャを返す（with p.scene("intro", 5): ...）。
 
         with 内で定義したObjectはシーン相対の時刻になり、シーンは時間軸上に
@@ -397,8 +400,9 @@ class Project:
         duration までパディングする。省略は場面の終わりを次のコマの格子へ切り上げた所まで）。
         場面の頭と終わりはアンカー "intro.start" / "intro.end"。返す Scene の start / end / at(秒) は Cue。
         info は中の Object の名札の info へ継ぐ（JSON にできる値の dict。鍵には入らない）。
+        size は world の寸法（カメラつきの場面。scriptvedit.scene の docstring）。
         """
-        return Scene(self, name, duration, info=info)
+        return Scene(self, name, duration, size=size, info=info)
 
     # --- デバッグ ---
 
@@ -460,7 +464,8 @@ class Project:
             chain = _optimize_filter_chain(list(tfs) + list(eff_filters))
             for f in chain:
                 lines.append(f"    {f}")
-            x_expr, y_expr = _build_move_exprs(obj, start, dur or 5, pad_size=pad_size)
+            x_expr, y_expr = _plan_placement(
+                obj, None, start, dur or 5, pad_size=pad_size).exprs()
             lines.append(f"  overlay位置: x={x_expr}")
             lines.append(f"               y={y_expr}")
         except Exception as e:
@@ -483,6 +488,7 @@ class Project:
         self._anchor_defined_in = {}
         self._layer_anchor_sites = {}
         self._scenes = []
+        self._cam_roles = {}
         self._word_cues = []
         self._serial_next = 0
         self._layer_tag_sites = {}
@@ -644,6 +650,9 @@ class Project:
         # _forget_layer_markers が外して打ち直す（これまでの動きは変わらない）
         _settle_layer_marker_cues(self)
         self._verify_plan_structure(used_cache_files)
+        # カメラつきの場面（size・zoom）を数値に解く（_resolve_anchors の後、チェックポイントの前。
+        # 箱は素材の probe と _generated_dims だけで決める）
+        _resolve_camera_scenes(self)
         # 全レイヤーの実行が終わった時点で、CLI/環境変数から渡されたのに
         # どのレイヤーからも参照されなかった param を報告する（綴り間違いの検出）
         check_unconsumed_params(self)
@@ -911,6 +920,10 @@ class Project:
                     _cue_sig(getattr(item, "_until", None)),
                     # 名札の ID（アンカー「ID.start」「ID.end」を兼ねる）
                     getattr(item, "_tag", None),
+                    # カメラつきの場面の指定（size・zoom・screen。場面の終わりのマーカーが持つ）
+                    (item.scene._camera_sig(self.objects[start_idx:end_idx])
+                     if isinstance(item, _ScenePad) and item.scene is not None
+                     and item.scene._has_camera() else None),
                 ))
             sig[spec["filename"]] = items
         return sig
@@ -1690,10 +1703,12 @@ class Project:
                                    generate_assemble_frames)
                 gen = (generate_explode_frames if op.name == "explode_to"
                        else generate_assemble_frames)
-                # 自動 expand（expand 省略）の上限に画面寸法を渡す。素材の中心が
-                # 画面内にある限り、画面の外になる範囲までキャンバスを広げない
+                # 自動 expand（expand 省略）の上限に重ねる先の寸法（画面。カメラつきの
+                # 場面のメンバーは world。_canvas_dims）を渡す。素材の中心がその中にある限り、
+                # 外になる範囲までキャンバスを広げない
+                limit = _canvas_dims(obj) if obj is not None else (self.width, self.height)
                 gen(step["src"], tmpdir, n_frames, blend_fn=blend_fn,
-                    expand_limit=(self.width, self.height), **gen_kw)
+                    expand_limit=limit, **gen_kw)
             frame_pattern = os.path.join(tmpdir, "frame_%05d.png")
             os.makedirs(os.path.dirname(path), exist_ok=True)
             cmd = _build_morph_webm_cmd(frame_pattern, path, dur, fps, op)
@@ -2151,14 +2166,10 @@ class Project:
         video_objects = [] if audio_only \
             else [o for o in sorted_objects if o.has_video]
 
-        for obj in video_objects:
-            input_idx = input_map[id(obj)]
-            dur = self._resolve_obj_duration(obj)
-            parts, out_label = _build_video_overlay_parts(
-                obj, input_idx, current_base, dur,
-                visible_window=_visible_window(obj, self.fps))
-            filter_parts.extend(parts)
-            current_base = out_label
+        # 合成のループは3経路（本レンダ・並列チャンク・レイヤーキャッシュ）で共通（T8）
+        parts, current_base = _build_overlay_chain(
+            self, video_objects, input_map, current_base)
+        filter_parts.extend(parts)
 
         # --- 音声チェーン ---
         # サムネイル等の映像専用出力では音声枝を構築しない（audio_objects は

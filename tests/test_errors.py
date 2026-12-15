@@ -5090,7 +5090,7 @@ def check_move_edge_anchors_accepted():
     ValueError で拒否していた。実装後は受理され、かつ各辺に応じた
     オフセット（右辺なら幅ぶん・下辺なら高さぶん）が引かれる。
     """
-    from scriptvedit.filters.video import _build_move_exprs
+    from scriptvedit.filters.video import _plan_placement
     _mk_project()
     expected = {
         # anchor: (x式に含まれるべき引き算, y式に含まれるべき引き算)
@@ -5102,7 +5102,7 @@ def check_move_edge_anchors_accepted():
     for a, (want_x, want_y) in expected.items():
         o = Object(asset("images/shape_badge.png"))
         o <= move(x=0.9, y=0.5, anchor=a)
-        x_expr, y_expr = _build_move_exprs(o, 0, 3)
+        x_expr, y_expr = _plan_placement(o, None, 0, 3).exprs()
         if want_x and want_x not in x_expr:
             return False, f"anchor={a}: x式に {want_x} がない: {x_expr}"
         if not want_x and ("-w/2" in x_expr or "-w)" in x_expr):
@@ -5146,16 +5146,16 @@ def check_anchor_choices_produce_distinct_exprs():
     """公称する anchor の値はそれぞれ互いに異なる overlay 座標式を返す
 
     「6値公称・1値実装」の再発防止。manifest の choices を増やすときは
-    実装（_build_move_exprs）が実際に区別できることをここで担保する。
+    実装（_plan_placement）が実際に区別できることをここで担保する。
     """
-    from scriptvedit.filters.video import _build_move_exprs
+    from scriptvedit.filters.video import _plan_placement
     from scriptvedit.state import _PLACEMENT_ANCHORS
     _mk_project()
     exprs = {}
     for a in _PLACEMENT_ANCHORS:
         o = Object(asset("images/shape_badge.png"))
         o <= move(x=0.5, y=0.5, anchor=a)
-        exprs[a] = _build_move_exprs(o, 0, 3)
+        exprs[a] = _plan_placement(o, None, 0, 3).exprs()
     if len(set(map(str, exprs.values()))) != len(exprs):
         return False, f"互いに同じ式を返す anchor がある: {exprs}"
     if sorted(exprs) != sorted(describe()["enums"]["anchor"]):
@@ -7512,6 +7512,216 @@ ALL_TESTS += [
     ("audit 設定の不正な重さ", check_audit_configure_bad_level),
     ("audit 設定の不正な min_show", check_audit_configure_bad_min_show),
     ("audit 設定が dict でない", check_audit_configure_not_dict),
+]
+
+
+# --- カメラつきの場面（scene の size・zoom・screen。scene M1）---------------------
+
+_CAM_IMG = "asset('images/shape_badge.png')"
+
+
+def _expect_camera_render_raise(name, body, exc, must_contain, *, cache="off"):
+    """本文のレイヤー1つの Project を dry_run して exc を期待する（レイヤーは消す）"""
+    tmp = _tmp_file(name)
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("from scriptvedit import *\n" + body)
+    p = _mk_project()
+    p.layer(tmp, priority=0, cache=cache)
+    try:
+        return _expect_raise(lambda: p.render("_tmp.mp4", dry_run=True), exc, must_contain)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def check_scene_size_errors():
+    """scene(size=): 型・0 以下・各辺 8192 超・2000万画素超 → TypeError / ValueError"""
+    _mk_project()
+    return _expect_each_raises([
+        ("size が数1つ", lambda: sv.scene("s", 1, size=1920), TypeError, "size"),
+        ("size の小数", lambda: sv.scene("s", 1, size=(1920.5, 1080)), TypeError, "整数"),
+        ("size の 0", lambda: sv.scene("s", 1, size=(0, 1080)), ValueError, "1 以上"),
+        ("各辺の上限", lambda: sv.scene("s", 1, size=(8193, 100)), ValueError, "8192"),
+        ("画素数の上限", lambda: sv.scene("s", 1, size=(8000, 3000)), ValueError, "20000000"),
+    ])
+
+
+def check_camera_zoom_argument_errors():
+    """sc.zoom: target・at・land・dur・margin・easing の型と範囲（構築時）"""
+    _mk_project()
+    sc = sv.scene("s", 3)
+    return _expect_each_raises([
+        ("target が文字列", lambda: sc.zoom("全体"), TypeError, "target"),
+        ("矩形が3つ", lambda: sc.zoom((0, 0, 10)), TypeError, "target"),
+        ("x1 ≤ x0（幅と高さの取り違え）", lambda: sc.zoom((100, 0, 50, 10)), ValueError, "x1 > x0"),
+        ("矩形に NaN", lambda: sc.zoom((0, 0, float("nan"), 10)), ValueError, "NaN"),
+        ("負の at", lambda: sc.zoom(None, -1), ValueError, "at"),
+        ("bool の land", lambda: sc.zoom(None, land=True), TypeError, "land"),
+        ("負の dur", lambda: sc.zoom(None, 0, dur=-1), ValueError, "dur"),
+        ("文字列の dur", lambda: sc.zoom(None, 0, dur="1"), TypeError, "dur"),
+        ("負の margin", lambda: sc.zoom(None, 0, margin=-5), ValueError, "margin"),
+        ("知らない easing", lambda: sc.zoom(None, 0, easing="ease_wobble"), ValueError, "easing"),
+        ("数値の easing", lambda: sc.zoom(None, 0, easing=2), TypeError, "easing"),
+    ])
+
+
+def check_camera_zoom_limit():
+    """sc.zoom は1場面 32 個まで（33 個目で ValueError）"""
+    _mk_project()
+    sc = sv.scene("s", 40)
+    for i in range(32):
+        sc.zoom(None, i, dur=0.5)
+    return _expect_raise(lambda: sc.zoom(None, 33, dur=0.5), ValueError, ("32",))
+
+
+def check_camera_zoom_overlap():
+    """動きどうしの重なり → ValueError（書き出すとき。dry_run でも）"""
+    return _expect_camera_render_raise(
+        "_tmp_cam_overlap.py",
+        "with scene('s', 4, size=(1280, 720)) as sc:\n"
+        f"    a = Object({_CAM_IMG}).show(4)\n"
+        "    sc.zoom((0, 0, 640, 360), 1, dur=2)\n"
+        "    sc.zoom(None, 2, dur=1)\n",
+        ValueError, ("重なっています",))
+
+
+def check_camera_zoom_span_mismatch():
+    """at・land・dur の食い違い（dur を既定以外で書いて land − at と違う）→ ValueError"""
+    return _expect_camera_render_raise(
+        "_tmp_cam_span.py",
+        "with scene('s', 4) as sc:\n"
+        f"    a = Object({_CAM_IMG}).show(4)\n"
+        "    sc.zoom((0, 0, 640, 360), 1, land=2, dur=3)\n",
+        ValueError, ("dur",))
+
+
+def check_camera_zoom_before_scene_head():
+    """Cue の at が場面の頭より前 → ValueError"""
+    return _expect_camera_render_raise(
+        "_tmp_cam_head.py",
+        "pause.time(1)\nanchor('mark')\npause.time(1)\n"
+        "with scene('s', 4) as sc:\n"
+        f"    a = Object({_CAM_IMG}).show(4)\n"
+        "    sc.zoom((0, 0, 640, 360), cue('mark'))\n",
+        ValueError, ("場面の頭", "より前"))
+
+
+def check_camera_target_not_member():
+    """的の Object が場面のメンバーでない（場面の外・字幕・screen した物）→ ValueError"""
+    for body in (
+            f"b = Object({_CAM_IMG}).show(4)\n"
+            "with scene('s', 4, size=(1280, 720)) as sc:\n"
+            f"    a = Object({_CAM_IMG}).show(4)\n"
+            "    sc.zoom(b, 1)\n",
+            "with scene('s', 4, size=(1280, 720)) as sc:\n"
+            f"    a = Object({_CAM_IMG}).show(4)\n"
+            "    sc.screen(a)\n"
+            "    sc.zoom(a, 1)\n"):
+        ok, msg = _expect_camera_render_raise(
+            "_tmp_cam_member.py", body, ValueError, ("メンバーではありません",))
+        if not ok:
+            return False, msg
+    return True, msg
+
+
+def check_camera_target_box_undetermined():
+    """的のメンバーの箱が決まらない（式の move・式の scale）→ ValueError（理由つき）"""
+    for body, why in (
+            ("    a = Object({img}).show(4) <= move(x=lambda u: u, y=0.5)\n", "move"),
+            ("    a = Object({img}).show(4) <= scale(lambda u: 1 + u)\n", "scale")):
+        ok, msg = _expect_camera_render_raise(
+            "_tmp_cam_box.py",
+            "with scene('s', 4, size=(1280, 720)) as sc:\n"
+            + body.format(img=_CAM_IMG) + "    sc.zoom(a, 1)\n",
+            ValueError, ("箱が決まりません", why))
+        if not ok:
+            return False, msg
+    return True, msg
+
+
+def check_camera_nested_scenes():
+    """カメラつきの場面の入れ子 → ValueError"""
+    return _expect_camera_render_raise(
+        "_tmp_cam_nest.py",
+        "with scene('outer', 4, size=(1280, 720)):\n"
+        "    with scene('inner', 4, size=(1280, 720)):\n"
+        f"        a = Object({_CAM_IMG}).show(4)\n",
+        ValueError, ("入れ子",))
+
+
+def check_camera_blend_mode_member():
+    """blend_mode のメンバー → ValueError（screen で固定するよう案内）"""
+    return _expect_camera_render_raise(
+        "_tmp_cam_blend.py",
+        "with scene('s', 4, size=(1280, 720)) as sc:\n"
+        f"    a = Object({_CAM_IMG}).show(4) <= blend_mode('screen')\n",
+        ValueError, ("blend_mode", "screen"))
+
+
+def check_camera_outside_object_between_members():
+    """with の外の物（別のレイヤー）がメンバーの重なり順の間に入る → ValueError"""
+    tmp_a = _tmp_file("_tmp_cam_order_a.py")
+    tmp_b = _tmp_file("_tmp_cam_order_b.py")
+    with open(tmp_a, "w", encoding="utf-8") as f:
+        f.write("from scriptvedit import *\n"
+                "with scene('s', 4, size=(1280, 720)) as sc:\n"
+                f"    a = Object({_CAM_IMG}).show(4)\n"
+                f"    b = Object({_CAM_IMG}).show(4)\n"
+                "    b.priority = 2\n"
+                "    b._priority_override = 2\n")
+    with open(tmp_b, "w", encoding="utf-8") as f:
+        f.write("from scriptvedit import *\n"
+                f"c = Object({_CAM_IMG}).show(4)\n")
+    p = _mk_project()
+    p.layer(tmp_a, priority=0)
+    p.layer(tmp_b, priority=1)
+    try:
+        return _expect_raise(lambda: p.render("_tmp.mp4", dry_run=True), ValueError,
+                             ("場面の外の物", "間"))
+    finally:
+        for t in (tmp_a, tmp_b):
+            if os.path.exists(t):
+                os.unlink(t)
+
+
+def check_camera_layer_cache_rejected():
+    """カメラつきの場面を含むレイヤーの cache= → ValueError（M4 まで）"""
+    return _expect_camera_render_raise(
+        "_tmp_cam_cache.py",
+        "with scene('s', 4) as sc:\n"
+        f"    a = Object({_CAM_IMG}).show(4)\n"
+        "    sc.zoom((0, 0, 320, 180), 1)\n",
+        ValueError, ("cache=",), cache="make")
+
+
+def check_camera_screen_errors():
+    """sc.screen: Object でない・場面の外の物・world ≠ 画面で compute 済み → TypeError / ValueError"""
+    _mk_project()
+    outside = Object(asset("images/shape_badge.png"))
+    with sv.scene("s", 3, size=(1280, 720)) as sc:
+        inner = Object(asset("images/shape_badge.png"))
+        inner._compute_canvas = (1280, 720)   # world の寸法で焼いた印（compute の実行は省く）
+    return _expect_each_raises([
+        ("Object でない", lambda: sc.screen("dots.png"), TypeError, "Object"),
+        ("場面の外の物", lambda: sc.screen(outside), ValueError, "with の中"),
+        ("world ≠ 画面で compute 済み", lambda: sc.screen(inner), ValueError, "compute"),
+    ])
+
+
+ALL_TESTS += [
+    ("scene の size の型と上限", check_scene_size_errors),
+    ("camera zoom 引数エラー", check_camera_zoom_argument_errors),
+    ("camera zoom は32個まで", check_camera_zoom_limit),
+    ("camera zoom の重なり", check_camera_zoom_overlap),
+    ("camera zoom の at・land・dur の食い違い", check_camera_zoom_span_mismatch),
+    ("camera zoom が場面の頭より前", check_camera_zoom_before_scene_head),
+    ("camera 的がメンバーでない", check_camera_target_not_member),
+    ("camera 的の箱が決まらない", check_camera_target_box_undetermined),
+    ("camera 場面の入れ子", check_camera_nested_scenes),
+    ("camera blend_mode のメンバー", check_camera_blend_mode_member),
+    ("camera 場面の外の物がメンバーの間", check_camera_outside_object_between_members),
+    ("camera レイヤーの cache= の拒否", check_camera_layer_cache_rejected),
+    ("camera screen の引数エラー", check_camera_screen_errors),
 ]
 
 

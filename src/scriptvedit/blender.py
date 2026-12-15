@@ -298,7 +298,7 @@ def puppet_clip(rig, motion=None, *, duration=None, fps=None, size=None,
     deps.extend([str(_RUNTIME), __file__])
     obj = _finalize_hold_object(
         cache_path, cmd, deps, n_frames, fps_frac,
-        lambda: _render_batch(job, executable, cache_path, cmd, timeout))
+        lambda: _render_batch(job, executable, cache_path, cmd, timeout), dims=size)
     obj._puppet = {"schema": 1, "frames": n_frames, "fps": _fps_text(fps_frac),
                    "size": list(size), "renderer": identity, "cache_key": key}
     return obj

@@ -1179,6 +1179,8 @@ def text_image(content, *, size=64, font=None, font_index=0, weight=None,
         _WRITTEN_MEMO.add(key)
 
     obj = Object(path)
+    # 描いた PNG の寸法（カメラの的の箱が probe せずに読む。T6）
+    obj._generated_dims = (int(size_px[0]), int(size_px[1]))
     # p.audit() への申告（画像の中の文字の大きさ・装飾・寸法）
     obj._text_image = {
         "content": layout["plain"],

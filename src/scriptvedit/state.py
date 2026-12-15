@@ -164,7 +164,7 @@ _REVERSE_MAX_SEC = 30.0
 
 # --- 配置基準点（anchor）の語彙 ---------------------------------------------
 # move 系 Effect（move / move_along / path_bezier / throw / inertia / pip）の
-# anchor。座標式を分岐するのは filters/video.py の _build_move_exprs だけで、
+# anchor。座標式を分岐するのは filters/video.py の _plan_placement だけで、
 # 6値すべてが互いに異なる overlay 座標式を生む（辺の中点／角／中心）。
 # ファクトリが複数あるため検証は Effect 構築側（objects.py の Effect.__init__）に
 # 置く。ファクトリ単位で書くと必ず抜ける。

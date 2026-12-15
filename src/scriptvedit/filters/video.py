@@ -14,7 +14,7 @@ from scriptvedit.context import current_project
 from scriptvedit.expr import Const, Expr, Var, _BinOp, _FuncCall, _TimeVar, _UnOp, _UStr, _UValue
 from scriptvedit.expr_scan import (_compile_u_eval, _pl_clip01, _pl_ends, _pl_max_abs,
                                    _pl_pieces, _pl_sub)
-from scriptvedit.state import _REVERSE_MAX_SEC
+from scriptvedit.state import _REVERSE_MAX_SEC, _TERMINAL_FRAME_EFFECTS
 from scriptvedit.validate import _parse_color_rgb
 
 
@@ -156,7 +156,12 @@ def _get_base_dimensions(obj):
     src_w, src_h = _get_media_dimensions(obj.source)
     if src_w is None:
         return None, None
-    for t in obj.transforms:
+    return _apply_transform_dims(src_w, src_h, obj.transforms)
+
+
+def _apply_transform_dims(src_w, src_h, transforms):
+    """Transform の列を通した後の寸法（_get_base_dimensions と配置の計画 _placed_base_dims の共通）"""
+    for t in transforms:
         if t.name == "resize":
             sx = t.params.get("sx", 1)
             sy = t.params.get("sy", 1)
@@ -189,6 +194,31 @@ def _get_base_dimensions(obj):
             src_w = src_w * cols + gap * (cols - 1)
             src_h = src_h * rows + gap * (rows - 1)
     return src_w, src_h
+
+
+def _screen_dims():
+    """画面（Project）の寸法。Project が無ければ 1920x1080"""
+    proj = current_project()
+    if proj is not None:
+        return proj.width, proj.height
+    return 1920, 1080
+
+
+def _canvas_dims(obj):
+    """obj を重ねるキャンバスの寸法（カメラつきの場面のメンバーは world、ほかは画面）。
+
+    world は文脈の列（obj._scope）の一番内側の、size を持つ場面の size。drawtext 系と
+    sc.screen(obj) した物は画面。world が画面と同じ（size の省略）なら画面と同じ値なので、
+    blur_background_fill・プラグインの width / height・粒子の expand の上限・
+    チェックポイントと compute の鍵（pctx / pframe）は、カメラの無い Project と同じになる。
+    """
+    if getattr(obj, "media_type", None) == "text" or getattr(obj, "_on_screen", False):
+        return _screen_dims()
+    for entry in reversed(getattr(obj, "_scope", ()) or ()):
+        size = getattr(entry, "size", None)
+        if size is not None:
+            return int(size[0]), int(size[1])
+    return _screen_dims()
 
 
 def _build_input_args(obj, fps):
@@ -414,7 +444,8 @@ def _visible_window(obj, fps):
             obj.start_time + obj.duration + margin)
 
 
-def _build_video_overlay_parts(obj, input_idx, current_base, dur, visible_window=None):
+def _build_video_overlay_parts(obj, input_idx, current_base, dur, visible_window=None,
+                               overlay_format=None):
     """1オブジェクト分の映像フィルタチェーン + overlay行を構築
     （本レンダとレイヤーキャッシュで共通利用し、両経路の乖離を防ぐ）
 
@@ -429,6 +460,8 @@ def _build_video_overlay_parts(obj, input_idx, current_base, dur, visible_window
         通常は `_visible_window(obj, fps)` の戻り値を渡す。時間分割並列レンダ
         （Project.render(parallel=N)）はそれとチャンク区間の積集合を渡す。
         None（既定）なら挿入しない。t_to が None なら終端を打ち切らない。
+    overlay_format: overlay の format（カメラつきの場面のメンバーを world へ重ねるときは
+        "gbrp"。world は gbrap でまっすぐなαを持つ）。None は書かない（今までと同じ）。
 
     Returns: (filter_parts, out_label)
     """
@@ -503,7 +536,11 @@ def _build_video_overlay_parts(obj, input_idx, current_base, dur, visible_window
     else:
         obj_label = f"[{input_idx}:v]"
 
-    x_expr, y_expr = _build_move_exprs(obj, start, dur, pad_size=pad_size)
+    x_expr, y_expr = _plan_placement(obj, None, start, dur, pad_size=pad_size).exprs()
+    if overlay_format == "gbrp":
+        # world（gbrp）の overlay は位置を偶数へ丸めない。画面（yuv420）の overlay と同じ
+        # 位置に置くため、同じ丸め（(int)x & ~1）を式に書く（場面へ入れても 1px ずれない）
+        x_expr, y_expr = _even_xy(x_expr), _even_xy(y_expr)
 
     enable_expr = None
     if obj.duration is not None:
@@ -520,10 +557,146 @@ def _build_video_overlay_parts(obj, input_idx, current_base, dur, visible_window
             parts, blend_eff, input_idx, obj_label, current_base,
             x_expr, y_expr, enable_expr, enable_str, start, dur, out_label)
         return parts, out_label
+    fmt_str = f":format={overlay_format}" if overlay_format else ""
     parts.append(
-        f"{current_base}{obj_label}overlay={x_expr}:{y_expr}:eof_action=pass{enable_str}{out_label}"
+        f"{current_base}{obj_label}overlay={x_expr}:{y_expr}{fmt_str}:eof_action=pass"
+        f"{enable_str}{out_label}"
     )
     return parts, out_label
+
+
+def _even_xy(expr):
+    """overlay の位置の式を、yuv420 の overlay の丸め（(int)x & ~1）と同じ値にする"""
+    return f"2*floor(trunc({expr})/2)"
+
+
+def _overlay_one(project, obj, input_map, base, clip=None, overlay_format=None):
+    """1つの Object を base へ重ねる部分（尺 → 可視区間（clip との積）→ overlay）"""
+    dur = project._resolve_obj_duration(obj)
+    # 可視区間（∩ 並列チャンクの区間）だけを後段の重いフィルタへ通す
+    win_from, win_to = _visible_window(obj, project.fps)
+    if clip is not None:
+        win_from = _builtins.max(win_from, clip[0])
+        win_to = clip[1] if win_to is None else _builtins.min(win_to, clip[1])
+    return _build_video_overlay_parts(
+        obj, input_map[id(obj)], base, dur, visible_window=(win_from, win_to),
+        overlay_format=overlay_format)
+
+
+def _build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0):
+    """映像の Object の列 objs を base へ順に重ねる（T8）。
+
+    本レンダ・時間分割並列レンダのチャンク・レイヤーキャッシュの3経路が通る合成のループ。
+    clip: 並列チャンクの区間 (秒の始まり, 秒の終わり)（可視区間との積を取る）。None は全編。
+    k0: 並列チャンクの最初のコマ（カメラの枝の最初のコマの下限）。
+    カメラつきの場面（project._cam_roles。timeline._resolve_camera_scenes）のメンバーは飛ばし、
+    一番上のメンバーの位置で場面の画（_scene_branch）を1枚重ねる。その場面の画面に固定の物の
+    うち、一番上のメンバーより下に並ぶものは場面の画の直後へ回す（固定の物は場面の画の上に
+    作った順）。カメラつきの場面が無ければ、今までの3経路のループと同じ文字列になる。
+    背景の setpts とチャンクの枝刈りは呼ぶ側に残す。
+    Returns: (filter_parts, out_label)
+    """
+    roles = getattr(project, "_cam_roles", None) or {}
+    parts = []
+    cur = base
+    last_member = {}
+    if roles:
+        for i, o in enumerate(objs):
+            r = roles.get(id(o))
+            if r is not None and r[1] == "member":
+                last_member[id(r[0])] = i
+    deferred = {}
+    for i, obj in enumerate(objs):
+        r = roles.get(id(obj)) if roles else None
+        if r is not None:
+            sc, role = r
+            li = last_member.get(id(sc))
+            if role == "fixed":
+                if li is not None and i < li:
+                    deferred.setdefault(id(sc), []).append(obj)
+                    continue
+            else:
+                if i != li:
+                    continue
+                members = [o for o in objs[:li + 1]
+                           if roles.get(id(o)) is not None and roles[id(o)][0] is sc
+                           and roles[id(o)][1] == "member"]
+                p, cur = _scene_branch(project, sc, members, input_map, cur, clip=clip, k0=k0)
+                parts.extend(p)
+                for f in deferred.pop(id(sc), []):
+                    p, cur = _overlay_one(project, f, input_map, cur, clip)
+                    parts.extend(p)
+                continue
+        p, cur = _overlay_one(project, obj, input_map, cur, clip)
+        parts.extend(p)
+    return parts, cur
+
+
+# 場面の画を画面へ重ねる前の形式の変換（_scene_branch）
+_SCENE_TO_YUVA = "scale=flags=area,format=yuva420p"
+
+
+def _scene_branch(project, sc, members, input_map, base, *, clip=None, k0=0):
+    """カメラつきの場面の画を base へ重ねる部分（CLAUDE.md「カメラ」の節）。
+
+    透明な world（color → gbrap。setpts で枝の最初のコマ K へ送る）へメンバーを
+    overlay(format=gbrp) で重ね、camera.Camera.filters(F) で画面の絵にして base へ重ねる。
+    枝のコマはメンバーの表示のコマ（enable と同じ丸め。前後1コマの余白）で、並列チャンクでは
+    チャンクの区間との積。F = K − 場面の頭のコマ（perspective の in から場面の頭からの
+    コマ数を求める）。ラベルは一番上のメンバーの入力番号 N で scwN・scN・scvN。
+    """
+    fps = project.fps
+    fr = _fps_fraction(fps)
+    total = _output_frame_count(project.duration, fps) if project.duration else None
+    first, last, unbounded = None, 0, False
+    for o in members:
+        if o.duration is None:
+            # 尺の無い物は enable が無く全編に映る
+            a, unbounded = 0, True
+        else:
+            a = _tpad_first_frame(o.start_time, fps)
+            # enable の終わり（閉区間）に入る最後のコマ
+            b = _math.floor(Fraction(repr(float(_t_ceil(o.start_time + o.duration)))) * fr)
+            last = _builtins.max(last, b)
+        first = a if first is None else _builtins.min(first, a)
+    K = _builtins.max(0, first - 1)
+    if unbounded and total:
+        L = total - 1
+    else:
+        L = last + 1
+        if total:
+            L = _builtins.min(L, total - 1)
+    if clip is not None:
+        K = _builtins.max(K, k0)
+        L = _builtins.min(L, _math.floor(clip[1] * float(fr)))
+    if K > L:
+        return [], base
+    n = L - K + 1
+    F = K - sc._head_frame
+    cam = sc._cam
+    Ww, Hw = cam.world
+    N = input_map[id(members[-1])]
+    world = f"[scw{N}]"
+    shift = f",setpts=PTS+{K}" if K else ""
+    parts = [f"color=c=black@0.0:s={Ww}x{Hw}:r={fps}:d={_t_floor(n / float(fps))},"
+             f"format=gbrap{shift}{world}"]
+    cur = world
+    for o in members:
+        p, cur = _overlay_one(project, o, input_map, cur, clip, overlay_format="gbrp")
+        parts.extend(p)
+    # 画面へ重ねる前に yuva420p へ自分で揃える（色差は 2x2 の面積平均）。overlay の自動の変換
+    # （bicubic）に任せると、色差の間引きが透明な world の黒を縁へ混ぜ、メンバーの縁の色が
+    # 場面なしより最大 8 階調ずれる（FFmpeg 8 実測。面積平均では 2x2 に揃った縁は混ざらない）
+    flt = cam.filters(F) + [_SCENE_TO_YUVA]
+    out = f"[sc{N}]"
+    parts.append(f"{cur}{','.join(flt)}{out}")
+    cur = out
+    t_from = _builtins.max(0.0, (K - 0.5) / float(fps))
+    t_to = (L + 0.5) / float(fps)
+    en = f"between(t\\,{_t_floor(t_from)}\\,{_t_ceil(t_to)})"
+    out = f"[scv{N}]"
+    parts.append(f"{base}{cur}overlay=0:0:eof_action=pass:enable='{en}'{out}")
+    return parts, out
 
 
 def _build_blend_mode_overlay(parts, blend_eff, input_idx, obj_label, current_base,
@@ -651,10 +824,13 @@ class _FxCtx:
         経由で更新する（Effectの並び順どおりに反映される）。
     """
     __slots__ = ("obj", "filters", "pad_size", "start", "dur",
-                 "base_dims", "current_dims", "label_prefix")
+                 "base_dims", "current_dims", "label_prefix", "canvas")
 
-    def __init__(self, obj, start, dur, base_dims, label_prefix):
+    def __init__(self, obj, start, dur, base_dims, label_prefix, canvas=None):
         self.obj = obj
+        # 重ねるキャンバスの寸法（_canvas_dims。メンバーは world）。blur_background_fill と
+        # プラグインの width / height が読む。焼く経路は一時 Object なので本物の値を渡す
+        self.canvas = canvas if canvas is not None else _canvas_dims(obj)
         self.filters = []
         self.pad_size = None
         self.start = start
@@ -1343,9 +1519,8 @@ def _fx_rounded(e, eff_idx, ctx):
 def _fx_blur_background_fill(e, eff_idx, ctx):
     """ぼかし背景フィル（縦動画変換の定番。出力はキャンバスサイズ固定）"""
     # ぼかした自分自身をキャンバス全面に敷き、中央に本体を fit で重ねる
-    proj = current_project()
-    cw = proj.width if proj else 1920
-    ch = proj.height if proj else 1080
+    # （キャンバスは重ねる先。カメラつきの場面のメンバーは world）
+    cw, ch = ctx.canvas
     sigma = e.params.get("blur", 20)
     p = f"{ctx.label_prefix}e{eff_idx}"
     ctx.filters.append("format=rgba")
@@ -1367,14 +1542,14 @@ def _fx_plugin(e, eff_idx, ctx):
     pad_state = [ctx.pad_size]
     ctx.filters.extend(_build_plugin_effect_filters(
         ctx.obj, e, eff_idx, ctx.start, ctx.dur, ctx.base_dims,
-        ctx.label_prefix, pad_state))
+        ctx.label_prefix, pad_state, canvas=ctx.canvas))
     ctx.pad_size = pad_state[0]
 
 
 # _build_effect_filters が扱わない Effect = 「他の段で処理される Effect」の全集合。
 # _FX_BUILDERS との和が、実行時に現れうる Effect 名を過不足なく覆っていなければならない
 # （tests/test_fx_dispatch.py のメタテストが manifest 由来の実構築名で検証する）。
-#   move / shake        … overlay 座標の変調（_build_move_exprs）
+#   move / shake        … overlay 座標の変調（_plan_placement）
 #   trim / speed / reverse / freeze_frame / repeat … 前処理（_build_video_pre_filters）
 #   delete              … 入力段で映像ごと捨てる
 #   blend_mode          … overlay 合成段（_build_video_overlay_parts）
@@ -1413,7 +1588,7 @@ _FX_BUILDERS = {
 }
 
 
-def _build_effect_filters(obj, start, dur, base_dims=None, label_prefix="fx"):
+def _build_effect_filters(obj, start, dur, base_dims=None, label_prefix="fx", canvas=None):
     """scale/fade等のeffectフィルタリストを生成（move/trim/delete以外）
     base_dims指定時、scaleエフェクトにpadを追加して固定サイズ出力にする。
     label_prefix: 複合フィルタ（split/blend等）の中間ラベル接頭辞。
@@ -1423,24 +1598,46 @@ def _build_effect_filters(obj, start, dur, base_dims=None, label_prefix="fx"):
     注意: glow/drop_shadow/outline は split を含む複合サブグラフ文字列を
     1要素として返す（"split[a][b];[b]...[c];[a][c]blend=..." 形式）。
     カンマ結合されたチェーンに埋め込んでも有効な filtergraph になる。
+    canvas: 重ねるキャンバスの寸法（省略は _canvas_dims(obj)）。焼く経路（checkpoint /
+    compute）の一時 Object は文脈を持たないので、本物の Object の値を渡す。
     """
-    ctx = _FxCtx(obj, start, dur, base_dims, label_prefix)
+    ctx = _effect_ctx(obj, start, dur, base_dims, label_prefix, canvas)
+    return ctx.filters, ctx.pad_size
+
+
+def _effect_ctx(obj, start, dur, base_dims=None, label_prefix="fx", canvas=None,
+                resized=None):
+    """Effect のビルダーを順に通した _FxCtx（filters・pad_size・current_dims）
+
+    resized に list を渡すと、scale 以外で pad_size / current_dims を変えた Effect の名前を
+    そこへ足す（カメラの的の矩形を写せるかの判定。フィルタは変えない）。
+    """
+    ctx = _FxCtx(obj, start, dur, base_dims, label_prefix, canvas)
     for eff_idx, e in enumerate(obj.effects):
         if e.name in _FX_HANDLED_ELSEWHERE:
             continue
-        builder = _FX_BUILDERS.get(e.name)
-        if builder is not None:
-            builder(e, eff_idx, ctx)
-        elif e.name in _EFFECT_PLUGINS:
-            _fx_plugin(e, eff_idx, ctx)
-        else:
-            # 未登録名を黙って捨てると「フィルタが出ないコマンド」がそのまま
-            # スナップショットに焼かれ、以後永久に緑のまま絵だけが消える。
-            # プラグイン未ロードの場合も同様に落とす（黙って消えるより明示的に失敗させる）
-            raise ValueError(
-                f"未登録の Effect 名です: {e.name}"
-                f"（_FX_BUILDERS か _FX_HANDLED_ELSEWHERE へ登録してください）")
-    return ctx.filters, ctx.pad_size
+        before = (ctx.pad_size, ctx.current_dims)
+        _apply_effect_builder(e, eff_idx, ctx)
+        if resized is not None and e.name != "scale" \
+                and (ctx.pad_size, ctx.current_dims) != before:
+            resized.append(e.name)
+    return ctx
+
+
+def _apply_effect_builder(e, eff_idx, ctx):
+    """Effect 1つのビルダーを ctx へ通す（_effect_ctx の1歩）"""
+    builder = _FX_BUILDERS.get(e.name)
+    if builder is not None:
+        builder(e, eff_idx, ctx)
+    elif e.name in _EFFECT_PLUGINS:
+        _fx_plugin(e, eff_idx, ctx)
+    else:
+        # 未登録名を黙って捨てると「フィルタが出ないコマンド」がそのまま
+        # スナップショットに焼かれ、以後永久に緑のまま絵だけが消える。
+        # プラグイン未ロードの場合も同様に落とす（黙って消えるより明示的に失敗させる）
+        raise ValueError(
+            f"未登録の Effect 名です: {e.name}"
+            f"（_FX_BUILDERS か _FX_HANDLED_ELSEWHERE へ登録してください）")
 
 
 # anchor（配置基準点）ごとの、指定座標からオブジェクト左上へのオフセット量。
@@ -1491,15 +1688,101 @@ def _terminal_inner_dims(obj):
 
 
 def _terminal_is_flight(obj):
-    """焼いた終端フレーム生成Effect が fly_to か（_build_move_exprs の配置の式を分ける）"""
+    """焼いた終端フレーム生成Effect が fly_to か（_plan_placement の配置の式を分ける）"""
     bake = getattr(obj, "_terminal_bake", None)
     return bake is not None and getattr(bake[0], "name", None) == "fly_to"
 
 
-def _build_move_exprs(obj, start, dur, pad_size=None):
-    """objのeffectsからmoveを探し、overlay用のx_expr/y_exprを返す
-    pad_size: (max_w, max_h) padで固定サイズ化済みの場合、定数で位置を計算
+class _Placement:
+    """配置の計画（overlay の x / y。T7・T24）。
+
+    exprs() は overlay に書く式（x, y）。数値（xy_at / box_at）は canvas（重ねる先の寸法）と
+    dims（overlay へ入る絵の寸法。pad で固定したなら pad の寸法）があるときだけ求まり、
+    overlay と同じく trunc してから偶数へ丸める（yuv420 の画面の overlay は色差の格子へ
+    「(int)x & ~1」で丸める。gbrp の world でも _even_xy で同じ丸めを書く）。
+    constant: 位置が時刻で変わらない（move が無いか定数で、shake が無く、終端フレーム Effect の
+    余白の補正が無い）。
     """
+    __slots__ = ("obj", "canvas", "start", "dur", "pad_size", "dims",
+                 "_x", "_y", "_move", "_shake", "_terminal", "constant")
+
+    def __init__(self, obj, canvas, start, dur, pad_size, dims, x, y, move, shake, terminal):
+        self.obj = obj
+        self.canvas = canvas
+        self.start = start
+        self.dur = dur
+        self.pad_size = pad_size
+        self.dims = dims
+        self._x = x
+        self._y = y
+        self._move = move
+        self._shake = shake
+        self._terminal = terminal
+        self.constant = (not terminal and shake is None
+                         and (move is None or (isinstance(move.params.get("x", Const(0.5)), Const)
+                                               and isinstance(move.params.get("y", Const(0.5)), Const))))
+
+    def exprs(self):
+        """overlay の (x 式, y 式)"""
+        return self._x, self._y
+
+    def _u(self, t):
+        if not self.dur:
+            return _UValue(0.0, self.dur or 0)
+        u = _builtins.min(1.0, _builtins.max(0.0, (t - self.start) / self.dur))
+        return _UValue(u, self.dur)
+
+    def xy_at(self, t):
+        """時刻 t（タイムラインの秒）の左上 (x, y)（整数。求まらなければ None）"""
+        if self.canvas is None or self.dims is None or self._terminal:
+            return None
+        W, H = self.canvas
+        w, h = self.pad_size or self.dims
+        u = self._u(t)
+        if self._move is None:
+            x, y = _math.trunc((W - w) / 2), _math.trunc((H - h) / 2)
+        else:
+            p = self._move.params
+            off_x, off_y = _ANCHOR_OFFSETS[p.get("anchor", "center")]
+
+            def size(off, full):
+                if off is None:
+                    return 0
+                if self.pad_size:
+                    return full // 2 if off == "half" else full
+                return full / 2 if off == "half" else full
+            bx = float(p.get("x", Const(0.5)).eval_at(u)) * W
+            by = float(p.get("y", Const(0.5)).eval_at(u)) * H
+            x = _math.trunc(bx - size(off_x, w))
+            y = _math.trunc(by - size(off_y, h))
+        if self._shake is not None:
+            amp = self._shake.params.get("amplitude", 0.02)
+            freq = self._shake.params.get("frequency", 10)
+            x = _math.trunc(x + amp * W * _math.sin(freq * 2 * _math.pi * u + 0.7))
+            y = _math.trunc(y + amp * H * _math.cos(freq * 2.3 * _math.pi * u + 1.3))
+        return int(x) & ~1, int(y) & ~1
+
+    def box_at(self, t):
+        """時刻 t の箱 (x0, y0, x1, y1)（canvas の座標。求まらなければ None）"""
+        xy = self.xy_at(t)
+        if xy is None:
+            return None
+        w, h = self.pad_size or self.dims
+        return (xy[0], xy[1], xy[0] + w, xy[1] + h)
+
+
+def _plan_placement(obj, canvas, start=None, dur=None, pad_size=None, dims=None):
+    """obj の配置の計画（_Placement）。
+
+    canvas: 重ねる先の寸法（_canvas_dims。式だけが要るなら None でよい）。
+    start / dur: 表示の開始と尺（u の正規化。省略は obj.start_time と obj.duration）。
+    pad_size: (max_w, max_h) pad で固定サイズ化済みの場合、定数で位置を計算する。
+    dims: overlay へ入る絵の寸法（数値の計画用。_placed_dims）。
+    """
+    if start is None:
+        start = obj.start_time
+    if dur is None:
+        dur = obj.duration
     move_effect = None
     for e in obj.effects:
         if e.name == "move":
@@ -1517,6 +1800,7 @@ def _build_move_exprs(obj, start, dur, pad_size=None):
         full_w = "w"
         full_h = "h"
 
+    terminal = False
     if move_effect is None:
         # move なしでも shake は適用できるよう、中央配置をベースにして続行する
         x_result = f"(W-{pad_size[0]})/2" if pad_size else "(W-w)/2"
@@ -1542,6 +1826,7 @@ def _build_move_exprs(obj, start, dur, pad_size=None):
         # 対称なので、中心基準（half）は余白があっても絵の位置が変わらない。
         # 辺・角の基準は「余白を除いた元の絵の箱」に合わせる（_terminal_inner_dims）。
         inner_w, inner_h = (None, None) if pad_size else _terminal_inner_dims(obj)
+        terminal = inner_w is not None
         if inner_w is not None and _terminal_is_flight(obj):
             # fly_to: 元の絵の箱（A）の基準点を静止画と同じ式で丸めてから、対称な余白
             # （偶数の余白の半分＝整数）を引く。中心基準も同じ形にする。余白を trunc の
@@ -1580,7 +1865,81 @@ def _build_move_exprs(obj, start, dur, pad_size=None):
         x_result = f"trunc({x_result}+{x_shake})"
         y_result = f"trunc({y_result}+{y_shake})"
 
-    return x_result, y_result
+    return _Placement(obj, canvas, start, dur, pad_size, dims, x_result, y_result,
+                      move_effect, shake_effect, terminal)
+
+
+def _placed_base_dims(obj):
+    """配置の計画に使う、Transform 後・Effect 前の寸法（決まらなければ (None, 理由)）。
+
+    _get_base_dimensions と同じ寸法だが、生成物は Object._generated_dims（宣言した寸法）を使い、
+    __cache__ の生成物を probe しない（キャッシュの有無で変わらない）。素材は probe する。
+    戻り値は ((w, h), None) か (None, 理由)。
+    """
+    if obj.media_type == "text":
+        return _screen_dims(), None
+    gd = getattr(obj, "_generated_dims", None)
+    if gd:
+        w, h = gd
+    elif obj.media_type == "web" and getattr(obj, "_web_size", None):
+        w, h = obj._web_size
+    elif _is_cache_artifact_path(obj.source) or _is_pending_cache_path(obj.source):
+        return None, "生成物の寸法が宣言されていません"
+    else:
+        w, h = _get_media_dimensions(obj.source)
+        if w is None:
+            return None, "素材の寸法を取得できません"
+    w, h = _apply_transform_dims(w, h, obj.transforms)
+    if w is None:
+        return None, "Transform 後の寸法が決まりません"
+    return (w, h), None
+
+
+def _member_box(obj, canvas):
+    """カメラの的にするメンバーの箱（canvas の座標の (x0, y0, x1, y1)）と、メンバーの画素 →
+    canvas の倍率 (sx, sy)。決まらなければ (None, None, 理由)。
+
+    メンバーの画素は Transform 後・scale Effect 前の絵の画素。箱は scale の後の絵（pad の中央）。
+    scale 以外で寸法を変える Effect（outline・drop_shadow の縁、rotate_to・ken_burns・
+    blur_background_fill のキャンバスなど）があれば、絵が箱のどこにあるかが決まらないので、
+    箱だけを返し倍率は None、3つ目に理由を返す（矩形つきの的は _zoom_rect がその理由で止める）。
+    その箱は scale の有無によらず Effect をすべて掛けた後のキャンバス（縁・余白を含む）にそろえる
+    （scale があるときだけ縁を除いた絵の箱にすると、scale の有無で寄りの大きさが変わる）。
+    """
+    base, reason = _placed_base_dims(obj)
+    if base is None:
+        return None, None, reason
+    s = 1.0
+    for e in obj.effects:
+        if e.name in _TERMINAL_FRAME_EFFECTS:
+            return None, None, f"終端フレーム Effect（{e.name}）があります"
+        if e.name == "scale":
+            v = e.params.get("value", Const(1))
+            if not isinstance(v, Const):
+                return None, None, "式で寸法を変える scale があります"
+            s *= float(v.value)
+    proj = current_project()
+    dur = proj._resolve_obj_duration(obj) if proj is not None else (obj.duration or 5)
+    resized = []
+    ctx = _effect_ctx(obj, obj.start_time, dur, base_dims=base, canvas=canvas,
+                      resized=resized)
+    dims = ctx.pad_size or ctx.current_dims
+    plan = _plan_placement(obj, canvas, obj.start_time, dur, pad_size=ctx.pad_size, dims=dims)
+    if not plan.constant:
+        return None, None, "move が定数ではありません（式の move・shake）"
+    x0, y0, x1, y1 = plan.box_at(obj.start_time)
+    if s != 1.0 and not resized:
+        cw = _math.trunc(base[0] * s / 2) * 2
+        ch = _math.trunc(base[1] * s / 2) * 2
+    else:
+        cw, ch = dims
+    cx0 = x0 + ((x1 - x0) - cw) / 2.0
+    cy0 = y0 + ((y1 - y0) - ch) / 2.0
+    box = (cx0, cy0, cx0 + cw, cy0 + ch)
+    if resized:
+        names = "・".join(dict.fromkeys(resized))
+        return box, None, f"scale 以外で寸法を変える Effect（{names}）があります"
+    return box, (cw / float(base[0]), ch / float(base[1])), None
 
 
 # 固定格子サンプリングが格子間ピークを取りこぼしうる振動系関数。

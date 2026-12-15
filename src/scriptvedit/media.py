@@ -54,7 +54,7 @@ def _xfade_scale_chain(w, h):
             f"setsar=1,format={_BAKE_PIX_FMT}")
 
 
-def _finalize_generated_object(cache_path, cmd, origin_sources, total_dur):
+def _finalize_generated_object(cache_path, cmd, origin_sources, total_dur, dims=None):
     """xfade生成物のObject化共通処理（plan/dry_run/実生成の分岐、compute()と同機構）"""
     proj = current_project()
     # レイヤー依存として元素材を記録（キャッシュ鮮度検証から漏れるのを防ぐ）
@@ -81,6 +81,8 @@ def _finalize_generated_object(cache_path, cmd, origin_sources, total_dur):
     obj._resolved_length = total_dur
     # time() 省略（length()）が未生成の生成物を probe しないための合成尺
     obj._generated_length = total_dur
+    # 生成物の寸法（映像を持つ生成物だけ。カメラの的の箱が probe せずに読む。T6）
+    obj._generated_dims = None if dims is None else (int(dims[0]), int(dims[1]))
     return obj
 
 
@@ -146,7 +148,7 @@ def slideshow(images, each=3.0, transition="fade", t_dur=0.5, size=None):
     cmd.extend(["-filter_complex", ";".join(parts), "-map", cur,
                 "-c:v", "ffv1", "-level", "3", "-pix_fmt", _BAKE_PIX_FMT,
                 "-t", str(total), cache_path])
-    return _finalize_generated_object(cache_path, cmd, list(images), total)
+    return _finalize_generated_object(cache_path, cmd, list(images), total, dims=(w, h))
 
 
 def transition(obj_a, obj_b, kind="fade", duration=1.0):
@@ -226,7 +228,7 @@ def transition(obj_a, obj_b, kind="fade", duration=1.0):
     cmd.extend(["-filter_complex", ";".join(parts), "-map", "[tout]",
                 "-c:v", "ffv1", "-level", "3", "-pix_fmt", _BAKE_PIX_FMT,
                 "-t", str(total), cache_path])
-    return _finalize_generated_object(cache_path, cmd, origin_sources, total)
+    return _finalize_generated_object(cache_path, cmd, origin_sources, total, dims=(w, h))
 
 
 def video_sequence(*objs, transition="fade", t_dur=0.5):
@@ -382,7 +384,7 @@ def video_sequence(*objs, transition="fade", t_dur=0.5):
     if all_audio:
         cmd.extend(["-c:a", "pcm_s16le"])
     cmd.extend(["-t", str(total), cache_path])
-    obj = _finalize_generated_object(cache_path, cmd, list(sources), total)
+    obj = _finalize_generated_object(cache_path, cmd, list(sources), total, dims=(w, h))
     # dry_run では未生成キャッシュのprobeができないため音声有無を明示確定する
     obj._has_audio = all_audio
     # 尺は全入力の probe 時に確定済み。audio_sequence と同じく time(total) を

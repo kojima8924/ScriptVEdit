@@ -78,7 +78,7 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 - ken_burns は M3 で消す（README §7）。置き換えは `sc.zoom((obj, 矩形), dur=0)` → `sc.zoom((obj, 矩形2), at=…, dur=…)`。消す所は Effect の定義・`_fx_ken_burns`・鍵の分岐（cache.py）・manifest・test47 ほか。図の zoom は残す。
 
 ## 7. テストと受け入れ条件
-- 共通: README §6.2 の検査。エラーは `check_scene_*`。
+- 共通: README §6.2 の検査。エラーは `check_scene_*`（カメラの zoom・screen・的は `check_camera_*`。§12）。
 - M1: スナップショット1件（zoom 2つ・screen・字幕）。cold / warm の dry_run が一致。text_image を的にした main が dry_run と実レンダで同じ。world ≠ 画面で blur_background_fill を焼いたメンバーの鍵が分かれる。実レンダ（PNG 連番）: ①world＝画面の全体の止めが場面なしと各チャンネル差 2 以内 ②2倍の world の2倍寄りで印の重心 ±0.1px ③land 以降は同じ絵・直前は違う ④字幕と screen の物はカメラの有無で同じ画素 ⑤enable の有無で全コマ一致 ⑥白地に白い物の縁が 250 以上 ⑦部分レンダ＝全編の同じコマ ⑧並列＝1本レンダ（既存の画素テストの許し方）。
 - M2: 語りの文を変えると、着地のコマと `@ mv.end` の物が同じだけ動く。
 - M3: `screen(on=)` の基準点が ±0.5px。`camera-upscale` が 1.5倍の前後で出る / 出ない。
@@ -106,3 +106,17 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 ## 11. 他の領域との取り決めと、未解決
 - 取り決め: T1・T2・T12（着地は land。`sc.look`・`sc.box`・`sc.pin` は無い）／T3（場面は1クラス）／T5・T10（moves は時刻表へ。`label-during-move` は点検 M4）／T6〜T8（M1 が入れる。`_on_screen`・`_generated_dims` は M1 が `_init_fields` に足す。`_scope`・`_scene` は base M2 が置く）／T9（doc M4 は M6 の後。立った札は `sc.screen(on=)`）／T19（時刻の決め方）／T23・T24（時刻表の列・配置の計画）／T27・T28（場面の一覧・`_abs_seconds`）。
 - 未解決: 無し（旧1 は T28、旧2 は T30（scene M1 が置き点検 M3 は読む）、旧3 は T23、旧4 は T29 で決着）。
+
+## 12. M1 で決めた細部（実装の記録）
+- 解く所は `timeline._resolve_camera_scenes(project)`（Render pass の終わり。チェックポイントの前）。結果は場面の `_cam`・`_head_frame` と `project._cam_roles`。`camera.py` の import は expr・state・validate だけ（context・warn は要らなかった）。
+- M1 の `screen` は `screen(obj)` だけ（`on=`・`anchor=` は M3 で足す）。`zoom` の戻り値は控え（`_ZoomSpec`）で、`.start` / `.end` は M2。
+- world の中の overlay（gbrp）は位置を偶数へ丸めないので、画面と同じ「(int)x & ~1」を式に書く（`_even_xy`）。world＝画面の止めが場面なしと一致する条件。
+- 画面へ重ねる前に `scale=flags=area,format=yuva420p`。自動の変換（bicubic）の色差の間引きが透明な黒を縁へ混ぜ、8 階調ずれた。
+- world の枝のコマは、メンバーの表示のコマ（enable と同じ丸め）の前後1コマまで。並列チャンクではチャンクの区間との積（K はチャンクの頭との大きい方）。
+- 恒等の判定は、止めの4隅を小数3桁にした文字列が (0,0)…(w,h) と同じこと。`enable` の式は枝の頭で 0 の `n` で書く。
+- 動く間の隅は「C0 + D·(wB/wA)^e」（流しは「C0 + D·e」）の1次式に畳む（中心が幅に比例するので、隅は幅の1次式）。
+- 的が world を出る（大きいメンバー・margin）場面だけ pad と crop が付く。
+- 連番 PNG・alpha=True の下地への overlay はスライスの並列で 1〜2 階調揺れる（カメラに依らない）。画素のテストは `-filter_complex_threads 1`。
+- §4 の `_placed_dims(obj)` は `filters/video.py` の `_placed_base_dims(obj)`（Transform 後・Effect 前の寸法。生成物は `_generated_dims`、`__cache__` の生成物は probe しない）として足し、Effect 後の箱は `_member_box` が `_effect_ctx` の pad_size / current_dims から求める。本レンダの overlay が使う `_get_base_dimensions` は替えていない（カメラの無い Project の出力を変えないため）。時刻表・点検 M4 はこの名前を読む。
+- メンバーの中の矩形の的（`sc.zoom((obj, (x0, y0, x1, y1)))`）は、scale 以外で寸法を変える Effect（outline・drop_shadow・rotate_to・ken_burns・blur_background_fill・プラグインの expand_pad / set_pad）があれば ValueError（絵が箱のどこにあるかが決まらない）。判定は `_effect_ctx(…, resized=)` が Effect ごとに pad_size / current_dims の変化を見る。メンバーそのものの的は縁を含んだ箱で受ける。
+- エラーのテストは場面の検証を `check_scene_*`、カメラ（zoom・screen・的）の検証を `check_camera_*` とする（どちらも `tests/test_errors.py` の `ALL_TESTS` へ）。

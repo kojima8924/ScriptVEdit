@@ -194,7 +194,7 @@ def test_trim_removal_restores_pre_trim_command(tmp_path, monkeypatch):
         return _filter_complex(p.render(str(tmp_path / "o.mp4"), dry_run=True)["main"])
 
     with_trim = build()
-    monkeypatch.setattr("scriptvedit.project._visible_window",
+    monkeypatch.setattr("scriptvedit.filters.video._visible_window",
                         lambda obj, fps: (0.0, None))
     without_trim = build()
     assert _TRIM_RE.search(with_trim), with_trim

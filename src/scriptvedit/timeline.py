@@ -12,7 +12,9 @@ from scriptvedit.context import current_project, current_scope, pop_scope, push_
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS, _suggest_hint
-from scriptvedit.validate import _require_time
+from scriptvedit.validate import _require_span, _require_time
+from scriptvedit.camera import (Camera, _MAX_MOVES as _CAM_MAX_MOVES, _require_rect as _require_cam_rect,
+                                _require_world, _resolve_easing as _resolve_cam_easing)
 
 
 # --- Cue（後で解ける時刻）----------------------------------------------------
@@ -646,13 +648,52 @@ class _ScenePad:
     µs へ丸め、次のコマの格子へ切り上げた所まで詰める（格子に乗っていれば詰めない）。
     scene_id は場面の ID（アンカー「ID.start」で場面の頭を引く）。
     """
-    def __init__(self, scene_name, target_duration, scene_id=None):
+    def __init__(self, scene_name, target_duration, scene_id=None, scene=None):
         self.scene_name = scene_name
         self.scene_id = scene_name if scene_id is None else scene_id
         self.target_duration = target_duration
         self.duration = None
         self.start_time = 0
         self.priority = 0
+        # 場面そのもの（構造の比較がカメラの指定を読む）
+        self.scene = scene
+
+
+# --- カメラ（scene の world・zoom。数値の計算とフィルタは camera.py）---------------
+
+class _ZoomSpec:
+    """sc.zoom(...) の控え（解くのは _resolve_camera_scenes。書いた値をそのまま持つ）"""
+    __slots__ = ("target", "at", "land", "dur", "easing", "ease", "margin", "k0", "k1")
+
+    def __init__(self, target, at, land, dur, easing, ease, margin):
+        self.target = target
+        self.at = at
+        self.land = land
+        self.dur = dur
+        self.easing = easing
+        self.ease = ease
+        self.margin = margin
+        # 解いた後の場面の頭からのコマ（_resolve_camera_scenes が置く）
+        self.k0 = None
+        self.k1 = None
+
+    def __repr__(self):
+        return f"<zoom at={self.at!r} land={self.land!r} dur={self.dur!r}>"
+
+
+def _require_zoom_target(fn, target):
+    """zoom の的の検証: None／world の矩形／Object／(Object, 矩形)。正規化した値を返す"""
+    from scriptvedit.objects import Object as _Object
+    if target is None or isinstance(target, _Object):
+        return target
+    if isinstance(target, (tuple, list)):
+        if len(target) == 2 and isinstance(target[0], _Object):
+            return (target[0], _require_cam_rect(fn, "target の矩形", target[1]))
+        if len(target) == 4:
+            return _require_cam_rect(fn, "target", target)
+    raise TypeError(
+        f"{fn}: target は None・world の矩形 (x0, y0, x1, y1)・メンバーの Object・"
+        f"(メンバー, 矩形) のどれかです: {target!r}")
 
 
 class Scene:
@@ -670,7 +711,7 @@ class Scene:
     名札の ID と同じ名前空間に入る（同じ文脈の名札の葉・場面の名前と重なれば ValueError）。
     info（JSON にできる値の dict）は中の Object の名札の info へ継ぐ（内側が勝つ）。どの鍵にも入らない。
     """
-    def __init__(self, project, name, duration=None, *, info=None):
+    def __init__(self, project, name, duration=None, *, size=None, info=None):
         # 場面の名前は名札の ID の段になる（'/' と ':' は区切りなので使えない）
         _require_tag_name("scene", name, what="場面の名前")
         if duration is not None:
@@ -679,11 +720,110 @@ class Scene:
         self.project = project
         self.name = name
         self.duration = duration
+        # world の寸法（None は画面と同じ）。size か zoom があればカメラつきの場面
+        self.size = None if size is None else _require_world(f"scene '{name}'", size)
         # 場面の ID（作ったときの文脈＋名前。名札の ID と同じ作り方）
         self.id = _tag_id(current_scope(), name)
         # 名札の info（中の Object へ継ぐ。JSON に通した写し）
         self.info = {} if info is None else _require_info(f"scene '{name}'", info)
         self._start_index = None
+        # カメラの指定（zoom を呼んだ順の _ZoomSpec）と、画面に固定した Object（screen を呼んだ順）
+        self._zooms = []
+        self._screen = []
+        # 作ったときの文脈（カメラつきの場面の入れ子の検査）とレイヤー（cache= の検査）
+        self._outer_scope = current_scope()
+        self._layer_file = getattr(project, "_current_layer_file", None)
+        # _resolve_camera_scenes が置く（Camera・場面の頭のコマ）
+        self._cam = None
+        self._head_frame = None
+
+    def _has_camera(self):
+        """カメラつきの場面か（size か zoom がある。どちらも無ければ今までと同じグラフ）"""
+        return self.size is not None or bool(self._zooms)
+
+    def zoom(self, target, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic",
+             margin=0):
+        """場面の画（world）の見る範囲を target へ動かす（止め → 動き → 止め）。
+
+        target: None（world 全体）／world の矩形 (x0, y0, x1, y1)／メンバーの Object／
+          (メンバー, その画素の矩形 (x0, y0, x1, y1))。margin（world の px）を四方へ足し、
+          画面の縦横比でそれを含む最小の範囲を映す。メンバーを的にできるのは、move が定数で、
+          寸法が宣言で決まり（素材・text_image・stills / frames / 図）、式で寸法を変える Effect
+          （式の scale）が無い物だけ（他は書き出すときに ValueError）。
+        at・land・dur（秒）: at だけ → [at, at+dur]、land だけ → [land−dur, land]、両方 →
+          dur = land − at（dur を既定以外で書いて食い違えば ValueError）。数値は場面の頭からの秒、
+          アンカー名・Cue はタイムラインの時刻。at・land の両方を省くと直前の動きの終わりから
+          （最初の動きなら場面の頭から）。dur=0 はカット。動きどうしが重なれば ValueError。
+          時刻は最も近いコマへ丸める。
+        easing: イージングの名前・関数・Expr（None は線形）。
+        幅は等比、中心は幅の変化に比例して動く（幅が同じ流しは線形）。最初の画は world 全体。
+        with を出た後も呼べる。1場面 32 個まで。戻り値は動きの控え（M2 で .start / .end を持つ）。
+        """
+        fn = f"scene '{self.name}'.zoom"
+        if len(self._zooms) >= _CAM_MAX_MOVES:
+            raise ValueError(f"{fn}: zoom は1つの場面に {_CAM_MAX_MOVES} 個までです")
+        target = _require_zoom_target(fn, target)
+        if at is not None:
+            _require_when(fn, "at", at)
+        if land is not None:
+            _require_when(fn, "land", land)
+        if isinstance(dur, bool) or not isinstance(dur, (int, float)):
+            raise TypeError(f"{fn}: dur は秒（数値）で指定してください: {dur!r}")
+        _require_time(fn, "dur", dur, lo=0)
+        if isinstance(margin, bool) or not isinstance(margin, (int, float)):
+            raise TypeError(f"{fn}: margin は world の px（数値）で指定してください: {margin!r}")
+        _require_time(fn, "margin", margin, lo=0)
+        ease = _resolve_cam_easing(fn, easing)
+        spec = _ZoomSpec(target, at, land, dur, easing, ease, margin)
+        self._zooms.append(spec)
+        return spec
+
+    def screen(self, obj):
+        """with の中で作った Object を画面に固定する（カメラで動かさず、場面の画の上に重ねる）。
+
+        字幕・text などの drawtext 系は書かなくても固定される。world ≠ 画面の場面で、
+        compute() 済みの Object は固定できない（compute が world の寸法で焼いているため。ValueError）。
+        """
+        from scriptvedit.objects import Object as _Object
+        fn = f"scene '{self.name}'.screen"
+        if not isinstance(obj, _Object):
+            raise TypeError(f"{fn}: 固定する物は Object で指定してください: {obj!r}")
+        if not any(e is self for e in (getattr(obj, "_scope", ()) or ())):
+            raise ValueError(
+                f"{fn}: この場面の with の中で作った Object ではありません（{obj.source}）。"
+                f"画面に固定できるのは、その場面の中で作った Object だけです")
+        cc = getattr(obj, "_compute_canvas", None)
+        proj = self.project
+        if cc is not None and tuple(cc) != (proj.width, proj.height):
+            raise ValueError(
+                f"{fn}: compute() 済みの Object は、world（{cc[0]}x{cc[1]}）が画面"
+                f"（{proj.width}x{proj.height}）と違う場面では固定できません（compute が world の"
+                f"寸法で焼いています）。screen() を compute() より前に呼んでください")
+        obj._on_screen = True
+        if not any(o is obj for o in self._screen):
+            self._screen.append(obj)
+        return obj
+
+    def _camera_sig(self, items):
+        """構造の比較（_layer_structure_signature）に入れるカメラの指定（items はそのレイヤーの列）"""
+        def ref(o):
+            for i, it in enumerate(items):
+                if it is o:
+                    return i
+            return "?"
+        zooms = []
+        for z in self._zooms:
+            t = z.target
+            if isinstance(t, tuple) and len(t) == 2:
+                tsig = (ref(t[0]), t[1])
+            elif t is None or isinstance(t, tuple):
+                tsig = t
+            else:
+                tsig = ref(t)
+            zooms.append((tsig, _cue_sig(z.at), _cue_sig(z.land), z.dur,
+                          z.easing if isinstance(z.easing, (str, type(None))) else "fn",
+                          z.margin))
+        return (self.size, tuple(zooms), tuple(ref(o) for o in self._screen))
 
     @property
     def start(self):
@@ -733,7 +873,7 @@ class Scene:
                     f"{self.duration}s を超えています（シーンが重なります）")
         # 遅延パディングマーカー（_resolve_anchors でシーン開始+duration まで、
         # duration の省略はコマの格子まで進める）
-        self.project.objects.append(_ScenePad(self.name, self.duration, self.id))
+        self.project.objects.append(_ScenePad(self.name, self.duration, self.id, scene=self))
         # 終端アンカー（pad 後の時刻に解決される）
         _add_anchor(self.project, f"{self.id}.end", desc=f"scene('{self.name}')")
         return False
@@ -863,7 +1003,7 @@ class _PauseFactory:
 pause = _PauseFactory()
 
 
-def scene(name, duration=None, *, info=None):
+def scene(name, duration=None, *, size=None, info=None):
     """シーンのコンテキストマネージャ（アクティブProjectに対して動作）。
 
     レイヤーファイル内で `with scene("intro", 5): ...` のように使う。
@@ -873,11 +1013,15 @@ def scene(name, duration=None, *, info=None):
     name は名札の ID の段になるので、空でない str で '/' と ':' を含まないこと（違えば ValueError）。
     info: 名札の info（JSON にできる値の dict。例 {"src": "台本.md:120"}）。with の中で作った
     Object の名札の info へ継ぐ（内側の with tag(...)・obj.tag(...) の値が勝つ）。どの鍵にも入らない。
+    size: world の寸法 (幅, 高さ)（各辺 8192・2000万画素まで。省略は画面と同じ）。size か
+    sc.zoom(...) があればカメラつきの場面になり、with の中で作った映像の Object（メンバー）は
+    world へ重ねてから sc.zoom の範囲で画面へ映る（メンバーの move は world への比率）。
+    drawtext 系（text・字幕・counter）と sc.screen(obj) した物は画面に固定される。
     """
     proj = current_project()
     if proj is None:
         raise RuntimeError("scene()にはアクティブなProjectが必要です")
-    return Scene(proj, name, duration, info=info)
+    return Scene(proj, name, duration, size=size, info=info)
 
 
 # --- 名札（tag）・文脈 --------------------------------------------------------
@@ -1166,3 +1310,149 @@ def _apply_tag(obj, name, info):
         _register_tag_owner(proj, tid, obj, name)
     obj._tag = tid
     obj._info.update(info)
+
+
+# --- カメラつきの場面を解く（Render pass の _resolve_anchors の直後。T27・T28）--------
+
+def _camera_scene_of(obj):
+    """obj を world へ重ねるカメラつきの場面（文脈の列の一番内側。無ければ None）"""
+    for entry in reversed(getattr(obj, "_scope", ()) or ()):
+        if isinstance(entry, Scene) and entry._has_camera():
+            return entry
+    return None
+
+
+def _is_screen_fixed(obj):
+    """カメラつきの場面の中で画面に固定される物か（drawtext 系と sc.screen(obj) した物）"""
+    return obj.media_type == "text" or bool(getattr(obj, "_on_screen", False))
+
+
+def _cam_rel(project, start, value, fn, name):
+    """zoom の at / land を場面の頭からの秒にする（数値はそのまま。名前・Cue は _abs_seconds で解く）"""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # 数値は場面の頭からの秒。場面の頭を足してから _abs_seconds を通す（T28）
+        _abs_seconds(project, start + value, what=f"{fn} の {name}")
+        return value
+    t = _abs_seconds(project, value, what=f"{fn} の {name}")
+    rel = t - start
+    if rel < -_CUE_NEG_TOL:
+        raise ValueError(
+            f"{fn}: {name}（{_when_text(value)} = {t:.6f} 秒）が場面の頭（{start:.6f} 秒）より"
+            f"前です。カメラの動きは場面の中に置いてください")
+    return max(rel, 0.0)
+
+
+def _resolve_camera_scenes(project):
+    """カメラつきの場面（size か zoom のある scene）を数値に解き、合成の役を決める。
+
+    project._cam_roles（id(Object) → (場面, "member" か "fixed")）を置き、場面には
+    _cam（camera.Camera）と _head_frame（場面の頭のコマ）を置く。カメラつきの場面が無ければ
+    _cam_roles は空（合成のループは今までと同じグラフを組む）。
+    箱は素材の probe と Object._generated_dims だけで決め、チェックポイントを焼く前に呼ぶ
+    （キャッシュの有無で変わらない）。
+    """
+    from scriptvedit.objects import Object as _Object
+    from scriptvedit.filters.video import _member_box, _tpad_first_frame
+    roles = {}
+    project._cam_roles = roles
+    scenes = [s for s in (getattr(project, "_scenes", None) or []) if s._has_camera()]
+    if not scenes:
+        return
+    fps = project.fps
+    screen = (int(project.width), int(project.height))
+    vids = sorted([o for o in project.objects if isinstance(o, _Object) and o.has_video],
+                  key=lambda o: o.priority)
+    for sc in scenes:
+        fn = f"scene '{sc.name}'"
+        if any(isinstance(e, Scene) and e._has_camera() for e in sc._outer_scope):
+            raise ValueError(
+                f"{fn}: カメラつきの場面（size か zoom のある scene）は入れ子にできません。"
+                f"外側か内側のどちらかだけにカメラを付けてください")
+        spec = next((s for s in getattr(project, "_layer_specs", ())
+                     if s["filename"] == sc._layer_file), None)
+        if spec is not None and spec.get("cache", "off") != "off":
+            raise ValueError(
+                f"{fn}: カメラつきの場面を含むレイヤーに cache= は使えません"
+                f"（{os.path.basename(str(sc._layer_file))} の cache='{spec['cache']}'）")
+        members = [o for o in vids if _camera_scene_of(o) is sc and not _is_screen_fixed(o)]
+        fixed = [o for o in vids
+                 if _is_screen_fixed(o) and any(e is sc for e in (o._scope or ()))]
+        for o in members:
+            blend = next((e for e in o.effects if e.name == "blend_mode"), None)
+            if blend is not None and blend.params.get("mode") != "normal":
+                raise ValueError(
+                    f"{fn}: blend_mode のメンバーは world へ重ねられません（{o.source}）。"
+                    f"sc.screen(obj) で画面に固定するか、場面の外で重ねてください")
+        if members:
+            pos = [i for i, o in enumerate(vids) if any(o is m for m in members)]
+            inside = {id(o) for o in members} | {id(o) for o in fixed}
+            for o in vids[pos[0]:pos[-1] + 1]:
+                if id(o) not in inside:
+                    raise ValueError(
+                        f"{fn}: 場面の外の物（{o.source}）がメンバーの重なり順の間に入っています。"
+                        f"場面の画は1枚で重なるので、間に入れられません（priority を見直してください）")
+        world = sc.size or screen
+        start = _abs_seconds(project, f"{sc.id}.start", what=f"{fn} の頭")
+        head = _tpad_first_frame(start, fps)
+        planned = []
+        prev_end = 0.0
+        for z in sc._zooms:
+            zf = f"{fn}.zoom"
+            at = _cam_rel(project, start, z.at, zf, "at")
+            land = _cam_rel(project, start, z.land, zf, "land")
+            if at is None and land is None:
+                at = prev_end
+            at_r, dur_r = _require_span(zf, at, land, None if z.dur == 1.0 else z.dur, 1.0)
+            prev_end = at_r + dur_r
+            k0 = _tpad_first_frame(start + at_r, fps) - head
+            k1 = _tpad_first_frame(start + at_r + dur_r, fps) - head
+            rect = _zoom_rect(zf, z.target, world, members, _member_box)
+            z.k0, z.k1 = k0, k1
+            planned.append((k0, k1, rect, z))
+        planned.sort(key=lambda m: m[0])
+        for a, b in zip(planned, planned[1:]):
+            if b[0] < a[1] or b[0] == a[0]:
+                raise ValueError(
+                    f"{fn}.zoom: 動きが重なっています（{a[3]!r} と {b[3]!r}。場面の頭からのコマ "
+                    f"[{a[0]}, {a[1]}] と [{b[0]}, {b[1]}]）。前の動きの終わり以降に置いてください")
+        cam = Camera(world, screen, fps)
+        for k0, k1, rect, z in planned:
+            cam.add_move(k0, k1, rect, z.ease, float(z.margin))
+        sc._cam = cam
+        sc._head_frame = head
+        sc._members = members
+        sc._fixed = fixed
+        for o in members:
+            roles[id(o)] = (sc, "member")
+        for o in fixed:
+            roles[id(o)] = (sc, "fixed")
+
+
+def _zoom_rect(fn, target, world, members, member_box):
+    """zoom の的 → world の矩形 (x0, y0, x1, y1)"""
+    if target is None:
+        return (0.0, 0.0, float(world[0]), float(world[1]))
+    if isinstance(target, tuple) and len(target) == 4:
+        return target
+    obj, sub = (target if isinstance(target, tuple) else (target, None))
+    if not any(obj is m for m in members):
+        raise ValueError(
+            f"{fn}: 的の Object（{obj.source}）はこの場面のメンバーではありません"
+            f"（with の中で作った映像の Object で、字幕などの drawtext 系や screen() した物を除く）")
+    box, scale, reason = member_box(obj, world)
+    if box is None:
+        raise ValueError(
+            f"{fn}: 的の Object（{obj.source}）の箱が決まりません（{reason}）。"
+            f"的にできるのは、move が定数で、寸法が宣言で決まり（素材・text_image・stills / frames / 図）、"
+            f"式で寸法を変える Effect が無いメンバーです。world の矩形で書いてください")
+    if sub is None:
+        return box
+    if scale is None:
+        raise ValueError(
+            f"{fn}: 的の Object（{obj.source}）の中の矩形を world へ写せません（{reason}）。"
+            f"矩形なしでメンバーそのものを的にするか、world の矩形で書いてください")
+    sx, sy = scale
+    return (box[0] + sub[0] * sx, box[1] + sub[1] * sy,
+            box[0] + sub[2] * sx, box[1] + sub[3] * sy)

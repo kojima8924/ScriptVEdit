@@ -20,7 +20,7 @@ from scriptvedit.cache import _op_fingerprint_str
 from scriptvedit.context import _exec_stack, activate, current_project
 from scriptvedit.expr import Expr, _UStr, _UValue
 from scriptvedit.filters.audio import _build_audio_effect_filters
-from scriptvedit.filters.video import _build_effect_filters, _build_move_exprs, _u_expr
+from scriptvedit.filters.video import _build_effect_filters, _plan_placement, _u_expr
 from scriptvedit.text import _counter_progress
 
 
@@ -150,7 +150,7 @@ def test_effect_filters_embed_seconds():
 def test_move_and_audio_embed_seconds():
     obj = types.SimpleNamespace(
         effects=[move(x=lambda u: lerp(0.1, 0.9, ramp(0, 2)), y=0.5, anchor="center")])
-    x, _ = _build_move_exprs(obj, 5, 3)
+    x, _ = _plan_placement(obj, None, 5, 3).exprs()
     assert "clip(t-5\\,0\\,3)/2" in x
     a = types.SimpleNamespace(audio_effects=[avolume(1 - ramp(1.0, 0, from_end=True))])
     flt = _build_audio_effect_filters(a, 8)[-1]

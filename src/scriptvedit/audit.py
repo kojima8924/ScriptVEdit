@@ -302,7 +302,7 @@ def _placement_params(obj):
     move_effect = None
     for e in getattr(obj, "effects", []):
         if getattr(e, "name", None) == "move":
-            move_effect = e  # 最後の move が有効（_build_move_exprs と同じ規則）
+            move_effect = e  # 最後の move が有効（_plan_placement と同じ規則）
     if move_effect is None:
         return []
     params = getattr(move_effect, "params", {}) or {}

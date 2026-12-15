@@ -48,7 +48,7 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   （または `narrate()`）。describe の constraints（`object_registered_at_creation`）にも載せてある。
 - **priority が同じ Object は登録順に重なる**（`sorted(key=priority)` が安定ソートなので、
   `p.layer()` を呼んだ順・レイヤー内は作った順で、後が上）。
-- パッケージ本体は `src/scriptvedit/`（64モジュール）。`pip install -e .` で
+- パッケージ本体は `src/scriptvedit/`（65モジュール）。`pip install -e .` で
   どのディレクトリからでも `from scriptvedit import *`。
 
 ## 2. 最初に読むもの（最重要）
@@ -527,6 +527,26 @@ Effect を足すときも同じ手当てを入れること。**
   `tests/test_scale_pad_keyframes.py`・`tests/test_expr_scan.py`（eval_at との一致・区分線形の
   展開・全コマとの一致・評価回数と時間の上限）。
 
+### 4.14 カメラの perspective・world の合成（scene の size・zoom。§5「カメラ」）
+
+- **perspective に t は無い**。時刻は入力のコマ番号 `in`（1 始まり。`enable` で切っている間も進む）から
+  「場面の頭からのコマ数 `in-1+F`」で求める（F = 枝の最初のコマ K − 場面の頭のコマ。並列チャンクの K は
+  チャンクの頭との大きい方）。`enable` の式の `n` は枝の頭で 0（k = n + F）。どちらも FFmpeg 8.0 で実測。
+- **添字は連続座標 − 0.5**（画素 i の中心が i + 0.5）。`sense=source` は出力の添字 (0,0)・(w,0)・(0,h)・(w,h) を
+  入力の添字 (x0,y0)…(x3,y3) へ写す。world 全体を正面から映す4隅は (0,0)…(w,h) の恒等で、cubic でも画素が
+  変わらないが、`enable` で切る（`camera._identity_runs`。有無で全コマ一致を `tests/test_camera.py` が見る）。
+- **範囲外は縁の画素の複製**なので、見る範囲が world を出るときだけ透明な 2px を pad してから写し、crop で戻す。
+- **補間はまっすぐな α のままだと縁が黒ずむ**ので、`premultiply=inplace=1` → perspective → crop → scale →
+  `unpremultiply=inplace=1` の順に挟む。world は `color=black@0.0 … ,format=gbrap` で、メンバーは
+  `overlay=…:format=gbrp`（gbrap の主入力へまっすぐな α で重なる）。
+- **gbrp の overlay は位置を偶数へ丸めない**（yuv420 の overlay は「(int)x & ~1」で丸める）。world のメンバーの
+  x / y の式は `_even_xy`（`2*floor(trunc(式)/2)`）で同じ丸めにする（場面へ入れても 1px ずれない）。
+- **画面へ重ねる前に `scale=flags=area,format=yuva420p`**（`_SCENE_TO_YUVA`）。overlay の自動の変換（bicubic の
+  色差の間引き）に任せると、透明な world の黒が縁の色差へ混ざり、場面なしより最大 8 階調ずれた。
+- **α を持つ下地（連番 PNG・alpha=True）への overlay はスライスの並列で色差の境目が 1〜2 階調揺れる**
+  （同じ入力のコマが別の値になる。カメラに依らない FFmpeg 8 の挙動）。画素を厳密に比べるテストは
+  `-filter_complex_threads 1` で走らせる（`tests/test_camera.py` の `work`）。
+
 ## 5. 設計規約（コードを変更するときに守ること）
 
 ### bakeable / live
@@ -600,7 +620,7 @@ Effect は2種類ある。
 粒子の `expand` と sdf モーフの整列の余白は焼いた動画のキャンバスを広げるが、実レンダでしか
 決まらないので `pad_size` では伝えられない。`filters/video.py` の `_terminal_inner_dims` が
 「余白を除いた元の絵の箱」（`Object._terminal_bake` の入力画像。morph は2枚の共通キャンバス）を
-定数で返し、`_build_move_exprs` が辺・角の anchor を `(w-元の幅)/2` で補正する
+定数で返し、`_plan_placement` が辺・角の anchor を `(w-元の幅)/2` で補正する
 （余白を片側だけに足したり、焼いた後の寸法を別の決め方にすると位置がずれる）。
 入力がキャッシュ生成物（前処理を焼いた中間物）のときは dry_run で寸法が取れず従来の式になる
 （`_get_media_dimensions` の方針。実レンダでは補正が入る）。自動の余白を奇数にすると
@@ -1411,6 +1431,43 @@ segments → parallel の一方向で、逆向きにしない）。
   受けないので、戻り値の Object に `obj.part()` を呼ぶ。
 - viz（`p.inspect()`）にはまだ名札を出さない（review の W で時刻表と一緒に `nametags.object_rows` をつなぐ）。
 
+### カメラ（scene の world・zoom・screen。`camera.py`・`timeline.py`・`filters/video.py`）
+
+- **書き方**: `scene(name, duration=None, *, size=None, info=None)` と `sc.zoom(target, at=None, *, land=None,
+  dur=1.0, easing="ease_in_out_cubic", margin=0)`・`sc.screen(obj)`（T12。`sc.look`・`sc.box`・`sc.pin` は無い。
+  `screen(on=)`・`camera-upscale`・tilt・`sc.follow` は後の段）。size も zoom も無い scene は今までと同じグラフ
+  （`_cam_roles` が空なら合成のループは1バイトも変わらない。スナップショットと並列レンダの控えが見張る）。
+- **メンバー**: with の中で作った映像の Object（`obj._scope` の一番内側のカメラつきの場面。`timeline._camera_scene_of`）。
+  drawtext 系（media_type "text"）と `sc.screen(obj)`（`Object._on_screen`）は画面に固定。
+- **解く所は1つ**: `timeline._resolve_camera_scenes(project)` を Render pass の終わり（`_resolve_anchors`・構造の検証の
+  後、チェックポイントの前）で呼ぶ。数値の at / land は場面の頭を足してから `_abs_seconds`、アンカー名・Cue は
+  `_abs_seconds` で解き、`validate._require_span` で (at, dur)（T2・T19・T28）。コマは `_tpad_first_frame` で
+  丸めた「場面の頭からのコマ数」。的の箱は `filters/video._member_box`（`_placed_base_dims` = 素材の probe か
+  `Object._generated_dims`。`__cache__` の生成物は probe しない）で、焼く前に決めるので cold / warm で同じ。
+  結果は場面の `_cam`（`camera.Camera`）・`_head_frame` と `project._cam_roles`（id → (場面, "member"/"fixed")）。
+- **`camera.py` は Project を持たない**（import は expr・state・validate だけ。SCC の外）。`Camera(world, screen, fps)` の
+  `view_at`・`point_to_screen`・`rect_to_screen`・`moves`・`min_zoom` / `max_zoom`・`filters(F)`。式は小数3桁の
+  座標（動く間の係数は6桁）、時刻は整数のコマ、進行度は `st(0,…)` を if の条件に置いてイージングが `ld(0)` で読む。
+- **配置の計画は1つ（T7・T24）**: `filters/video._plan_placement(obj, canvas, start, dur, pad_size, dims)` →
+  `_Placement`（`exprs()` は旧 `_build_move_exprs` と同じ文字列、`constant`・`xy_at(t)`・`box_at(t)`）。
+  時刻表・点検 M4 もこれを読む（配置を再実装しない）。
+- **合成のループは1つ（T8）**: `filters/video._build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0)`
+  を本レンダ・並列チャンク・レイヤーキャッシュの3経路が通る。カメラつきの場面は一番上のメンバーの位置で
+  `_scene_branch`（`[scwN]` の world → メンバー → `[scN]` → `[scvN]`）を1枚重ね、その場面の固定の物のうち
+  それより下に並ぶものを直後へ回す。背景の setpts とチャンクの枝刈りは呼ぶ側。
+- **重ねる先の寸法 `_canvas_dims(obj)`**（メンバーは world、ほかは画面）を blur_background_fill・プラグインの
+  `width` / `height`・粒子の expand の上限と、チェックポイント・compute の `pctx`・粒子の `pframe` に使う
+  （world ＝ 画面なら今までと同じ鍵）。焼く経路の一時 Object は文脈を持たないので、本物の Object の値を
+  `canvas=` で渡す。`compute()` は焼いた寸法を `Object._compute_canvas` に控え、world ≠ 画面の `screen()` を拒む。
+- **生成物の寸法 `Object._generated_dims`**（T6・T30。`_init_fields` に置く）は `stillseq._finalize_hold_object(dims=)`・
+  `media._finalize_generated_object(dims=)`・`text_image` が置く。compute は None に戻す。
+- **構造の比較**: `_layer_structure_signature` の場面の終わりのマーカー（`_ScenePad.scene`）にカメラの指定
+  （`Scene._camera_sig`。的はレイヤーの中の添字）を入れる。
+- **エラー**（ValueError）: 入れ子・blend_mode のメンバー・場面の外の物がメンバーの重なり順の間・動きの重なり・
+  world の上限（各辺 8192・2000万画素）・world ≠ 画面で compute 済みの `screen()`・カメラつきの場面を含む
+  レイヤーの `cache=`（M4 まで）・箱の決まらない的。`tests/test_errors.py` の `check_scene_*` / `check_camera_*`。
+- 回帰は `tests/test_camera.py`（数値・コマンドの形・鍵・cold / warm・実レンダの画素①〜⑧）と test141 のスナップショット。
+
 ### 検査系（viz.py / p.inspect()）は本体の規則を再実装しない
 
 `viz.py` は `Project._plan_object_checkpoints()` と
@@ -1444,7 +1501,7 @@ ffmpeg も PIL も走らない）なので検査から呼んで安全。**ここ
 ### pad でキャンバスを広げたら `pad_size` を更新する
 
 overlay の中央配置は `(W-pad_size[0])/2` で計算される
-（`filters/video.py` の `_build_move_exprs`）。キャンバスを広げる Effect が
+（`filters/video.py` の `_plan_placement`）。キャンバスを広げる Effect が
 `pad_size` を更新しないと配置がずれる。既存例は3つで、更新の仕方が違う:
 
 | Effect | 更新の仕方 |

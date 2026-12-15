@@ -1934,6 +1934,48 @@ title_text = p.param("title", "デフォルト")   # --param title=... / SCRIPTV
 - `grid(cols, rows, *, gap=0)` は画像素材のみ。`marker` は `render()` 時にチャプターとして埋め込まれる。`marker` の time にはアンカー名（`"q2.start"` / `"導入.start"` 等）や Cue（`cue("答え") - 1.0` 等）も渡せ、レンダ時（タイムライン解決の後）に解決される。存在しない名前は候補つきの RuntimeError（アンカーの解決と同じ）
 - `param` は `default` の型（int/float/bool）に合わせて文字列値を変換する（バッチ生成用）。`from_project` の親子で読んだ名前はまとめて使用済みとし、未使用のCLI上書きは一番外側の `render()` で検査する
 
+### カメラ（場面の world・zoom・screen）
+
+図・年表・スクリーンショットの組を1枚の画として寄る・流す・引く。`scene()` に `size=` か `sc.zoom(...)` が
+あるとカメラつきの場面になり、with の中で作った映像の Object（メンバー）は本レンダのグラフの中で
+透明な world へ重なり、見る範囲だけが画面へ映る。中間ファイルは作らない（カメラを直してもメンバーの
+チェックポイントは作り直さない）。
+
+```python
+with scene("資料", 12, size=(3840, 2160)) as sc:          # world は画面（1920x1080）の2倍
+    shot = Object(asset("images/screenshot.png")).show(12) <= move(x=0.3, y=0.45)
+    tl = timeline(...).build().show(12) <= move(x=0.7, y=0.6)
+    cap = text("字幕は動かない", x=0.5, y=0.92, size=48).time(12)   # drawtext 系は画面に固定
+    logo = Object(asset("images/logo.png")).show(12) <= move(x=0.05, y=0.05, anchor="topleft")
+    sc.screen(logo)                                       # 画面に固定（カメラで動かさない）
+    sc.zoom((shot, (200, 300, 1100, 520)), at=1.5, dur=3)  # 止め → 3秒で寄る → 止め
+    sc.zoom(None, land=10, dur=1.2)                        # 10秒に world 全体へ引き終える
+with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world を流す
+    sc.zoom((0, 0, 1920, 1080), dur=0)
+    sc.zoom((3840, 0, 5760, 1080), at=2, dur=14, easing=None)
+```
+
+- `scene(name, duration=None, *, size=None, info=None)`: `size` は world の寸法（各辺 8192・2000万画素まで。
+  省略は画面と同じ）。メンバーの `move` は world への比率（`x=0.5` は world の横の中央）
+- `sc.zoom(target, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic", margin=0)`:
+  - 的: `None`（world 全体）／world の矩形 `(x0, y0, x1, y1)`／メンバー／`(メンバー, その画素の矩形)`。
+    `margin`（world の px）を四方へ足し、画面の縦横比でそれを含む最小の範囲を映す。メンバーを的にできるのは
+    move が定数で、寸法が宣言で決まり（素材・`text_image`・`stills` / `frames` / 図）、式の `scale` が無い物
+  - 時刻: `at` だけ → [at, at+dur]、`land` だけ → [land−dur, land]、両方 → dur = land − at。数値は場面の頭からの
+    秒、アンカー名・Cue（`say.at("語") - 0.7` など）も受ける。両方を省くと直前の動きの終わりから。
+    `dur=0` はカット。動きどうしの重なりは ValueError。時刻は最も近いコマへ丸める。1場面 32 個まで
+  - 補間: 幅は等比、中心は幅の変化に比例（幅が同じ流しは線形）。最初の画は world 全体。
+    場面の尺を過ぎて映るメンバーには最後の画を保つ。world の外は透明（下の背景が見える）
+- 重なり: 場面の画は一番上のメンバーの重なり順に1枚で入る。drawtext 系と `sc.screen(obj)` した物はその上に作った順。
+  場面の外の物がメンバーの重なり順の間に入ると ValueError
+- 使えないもの（ValueError）: カメラつきの場面の入れ子・`blend_mode` のメンバー・world ≠ 画面で `compute()` 済みの
+  物の `screen()`・カメラつきの場面を含むレイヤーの `cache=`
+- 位置: world の中でも画面と同じく overlay の位置を偶数へ丸める（場面へ入れても 1px ずれない）。world ＝ 画面で全体を
+  映す止めの絵は、場面なしと各チャンネル 2 階調以内
+- 鍵: カメラは本レンダのフィルタにだけ現れる。world ≠ 画面のメンバーは、重ねる先が world になる
+  （`blur_background_fill`・プラグインの `width` / `height`・粒子の expand の上限、チェックポイント・compute の鍵）
+- 数秒を超える流しはカメラで書く（`annotate` の zoom は中間ファイルが大きい）
+
 ### パスアニメーション・Expr拡張
 
 ```python
@@ -2426,11 +2468,11 @@ key = p.render_key("final.mp4")     # 16桁。出力が同じになるレンダ�
 
 ### ディレクトリ構成
 
-本体は `src/scriptvedit/` の62モジュール（合計約4.7万行）のパッケージ。
+本体は `src/scriptvedit/` の65モジュール（合計約5.7万行）のパッケージ。
 
 ```
 ScriptVEdit/
-├── src/scriptvedit/     パッケージ本体（62モジュール）
+├── src/scriptvedit/     パッケージ本体（65モジュール）
 │   ├── project.py       Project / render / ffmpegコマンド構築
 │   ├── checkpoint.py    チェックポイント計画・ベイク（project から抽出した自由関数）
 │   ├── layercache.py    レイヤーキャッシュの鮮度判定・生成・再生
@@ -2438,7 +2480,8 @@ ScriptVEdit/
 │   ├── segments.py      書き出し済みの映像区間の結合（render(video_segments=)）
 │   ├── chapters.py params.py   マーカー・チャプター出力 / テンプレート変数
 │   ├── objects.py       Object / Transform / Effect / group・tile（Group）
-│   ├── timeline.py      anchor / pause / scene / Cue / tag（`>>` の連結とアンカー・名札の重複検査も）
+│   ├── timeline.py      anchor / pause / scene / Cue / tag（`>>` の連結とアンカー・名札の重複検査も。カメラつきの場面を解く）
+│   ├── camera.py        場面のカメラの数値（見る範囲・補間・写す）と perspective のフィルタ（Project を持たない）
 │   ├── nametags.py      名札の行（ID・自動の葉・内容の署名・作った行・部品。project を受ける自由関数）
 │   ├── context.py      レンダ中の Project の参照（依存ゼロの葉。循環 import を防ぐ）
 │   ├── warn.py         レンダ警告の集約（同じく依存ゼロの葉）

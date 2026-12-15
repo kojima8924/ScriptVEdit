@@ -23,7 +23,7 @@ import concurrent.futures as _futures
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.cache import _file_fingerprint, _layer_cache_encode_args, _layer_cache_paths
-from scriptvedit.filters.video import _build_input_args, _build_video_overlay_parts, _visible_window
+from scriptvedit.filters.video import _build_input_args, _build_overlay_chain
 from scriptvedit.nametags import _meta_cues, _meta_rows, layer_cues, layer_rows
 from scriptvedit.objects import Object, _register_object
 from scriptvedit.plugins import _EFFECT_PLUGINS
@@ -403,17 +403,14 @@ def _build_layer_cache_cmd(project, spec_index, webm_path):
 
     current_base = "[0:v]"
 
+    input_map = {}
     for i, obj in enumerate(renderable):
-        input_idx = i + 1
+        input_map[id(obj)] = i + 1
         inputs.extend(_build_input_args(obj, project.fps))
-        # 本レンダと同じ解決ロジックでu正規化の分母を統一
-        # （レイヤー全体尺fallbackだとcache有無でアニメ速度が変わる）
-        obj_dur = project._resolve_obj_duration(obj)
-        parts, out_label = _build_video_overlay_parts(
-            obj, input_idx, current_base, obj_dur,
-            visible_window=_visible_window(obj, project.fps))
-        filter_parts.extend(parts)
-        current_base = out_label
+    # 合成のループは3経路で共通（T8。u 正規化の分母は本レンダと同じ _resolve_obj_duration。
+    # レイヤー全体尺の fallback だと cache の有無でアニメ速度が変わる）
+    parts, current_base = _build_overlay_chain(project, renderable, input_map, current_base)
+    filter_parts.extend(parts)
 
     cmd = ["ffmpeg", "-y"]
     cmd.extend(inputs)
