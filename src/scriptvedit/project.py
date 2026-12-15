@@ -104,6 +104,9 @@ class Project:
         # configure(background_color=...) で明示されたか（audit が「単色の背景の上の
         # 文字」と判断してよいかの材料。既定の黒のままなら背景は未定とみなす）
         self._background_color_set = False
+        # configure(audit=) の設定（p.audit() の規則の数と code ごとの重さ。audit._merge_rules が
+        # キーごとに足し込む。None で既定へ戻す）。出力にも鍵にも効かない
+        self._audit_rules = {}
         self.objects = []
         self._layers = []  # [(start_idx, end_idx, priority)]
         self._anchors = {}  # anchor name → time
@@ -205,6 +208,13 @@ class Project:
                 f"不明な設定キー: {', '.join(sorted(unknown))}。"
                 f"使用可能: {', '.join(sorted(_CONFIGURE_KEYS))}{hint}"
             )
+        # audit: 点検の設定（属性 audit に setattr すると p.audit() を潰すので先に取り出す）。
+        # 検証と足し込みは audit.py の1か所（_merge_rules）。反映は末尾（ほかのキーの検証より後）
+        audit_rules = None
+        if "audit" in kwargs:
+            from importlib import import_module as _import_module
+            audit_rules = _import_module("scriptvedit.audit")._merge_rules(
+                self._audit_rules, kwargs.pop("audit"))
         if "background_color" in kwargs:
             kwargs["background_color"] = _validate_ffmpeg_color(
                 "configure", kwargs["background_color"])
@@ -262,6 +272,8 @@ class Project:
             setattr(self, key, value)
         if "duration" in kwargs:
             self._configured_duration = kwargs["duration"]
+        if audit_rules is not None:
+            self._audit_rules = audit_rules
 
     def _set_encoder(self, encoder):
         """エンコーダを設定。ffmpegで利用不可なら libx264 へフォールバック（警告）。"""
@@ -1220,7 +1232,7 @@ class Project:
                 raise RuntimeError(
                     f"render(strict=True): audit の warning が {len(warns)} 件"
                     f"あります:\n" + "\n".join(
-                    f"  [{f['code']}] {f['message']}" for f in warns))
+                    f"  {_sva.format_finding(f)}" for f in warns))
 
         # 部分レンダ窓と交差しないWeb Objectは入力自体が不要。未生成cacheを
         # 要求しないよう、plan/render構造検証とauditの後でレンダ対象から外す。
@@ -1447,7 +1459,10 @@ class Project:
 
         strict=True: warning が1件でもあれば RuntimeError（CI等の厳格モード用）。
         quiet=True: レポートを print しない（戻り値だけ使う場合）。
-        戻り値: [{"severity": "warning"|"info", "code": str, "message": str}, ...]
+        戻り値: [{"severity": "warning"|"info", "code": str, "message": str}, ...]。
+        あるものだけ start・end（タイムラインの秒）・ref（名札の ID）・part（部品名）・
+        data（字数・秒・基準など）が付く。code ごとの重さと規則の数は
+        configure(audit={"levels": {code: 'warning'|'info'|'off'}, "min_show": 秒}) で変える。
         """
         from importlib import import_module as _import_module
         _sva = _import_module("scriptvedit.audit")
@@ -1462,7 +1477,7 @@ class Project:
             if warns:
                 raise RuntimeError(
                     f"audit: warning が {len(warns)} 件あります（strict=True）:\n"
-                    + "\n".join(f"  [{f['code']}] {f['message']}" for f in warns))
+                    + "\n".join(f"  {_sva.format_finding(f)}" for f in warns))
         return findings
 
     def _plan_resolve(self):

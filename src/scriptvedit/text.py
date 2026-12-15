@@ -906,6 +906,8 @@ def subtitles(srt_file, *, style=None, fontsdir=None):
         "box_color": "black@0.5", "box_border": 10, "anchor": "center",
         "border": 0, "border_color": "black",
         "shadow": (0, 0), "shadow_color": "black@0.6",
+        # 読み上げる字の印（p.audit() の字の項目が読む。合成ソースの ID には入れない）
+        "spoken": True,
     }
     # fontsdir は生パスではなく中のフォント名の並びを混ぜる（置き場所で ID を
     # 変えない）。未指定では鍵断片を足さない（既存の合成ソースIDを変えない）
@@ -1015,6 +1017,7 @@ def karaoke(lines, *, style=None, fontsdir=None):
     bold = -1 if st.get("bold", True) else 0
 
     body_lines = []
+    cues = []   # 行ごとの (開始, 終わり, 文)。p.audit() の字の項目が読む（ASS の鍵には入らない）
     for idx, line in enumerate(lines):
         if not isinstance(line, (list, tuple)) or len(line) not in (3, 4):
             raise ValueError(
@@ -1033,6 +1036,7 @@ def karaoke(lines, *, style=None, fontsdir=None):
         tokens = _karaoke_tokenize(str(txt))
         if not tokens:
             continue
+        cues.append((t0, t1, str(txt)))
         if word_durs is not None:
             word_durs = list(word_durs)
             if len(word_durs) != len(tokens):
@@ -1094,7 +1098,9 @@ def karaoke(lines, *, style=None, fontsdir=None):
     # 壊れた ASS が黙って使われ続ける（_ensure_textfile と同じ規約）。
     _atomic_write_text(ass_path, content)
 
-    return subtitles(ass_path, fontsdir=fontsdir)
+    obj = subtitles(ass_path, fontsdir=fontsdir)
+    obj._text_spec["cues"] = cues
+    return obj
 
 
 # --- 循環 import の回避（同一 SCC のモジュールのみ末尾で束縛。scripts/check_import_cycles.py で計測）---

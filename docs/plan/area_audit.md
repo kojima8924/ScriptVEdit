@@ -88,11 +88,13 @@ README §6.2 の検査に加えて:
 - part・`configure(audit=)` の有無で dry_run の出力と render_key が同じ。`fk.build(parts=)` の有無で図の鍵が同じ。
 - 項目 2000 個で `audit_project` が 10 秒以内。
 - M4: 恒等の場合の指摘が M3 と同じ。定数の move・scale つきの stills の part で safe・crowded が出て、動く Object では出ない。label-during-move は、式の move の中ほどで出る part に出て、端から 0.1 秒未満・動きの後・字幕・skim には出ない。カメラの zoom の途中に出るメンバーの part に出る。
-- エラーは `check_configure_audit_*`（tests/test_errors.py）。
+- エラーは `check_audit_configure_*`（tests/test_errors.py）。
 
 ## 8. 段階
 - **M1（小。P1）**: 指摘の形、`_CODES`、`configure(audit=)`、`_text_items`（text 系・字幕・text_image）、text-too-brief、spoken の印。他の領域を待たない（P0 の後）。
-- **M2（中。P2）**: `_parts` の字の項目（`fk.build(parts=)` の字も）・unread-too-fast・`ref`。**base の名札と part（M2）の後**。
+  - 実装で決めた細部: base M2 が先に入ったので、`_parts` の字の項目と `ref`（`nametags.object_ids`）も M1 で入れた（M2 は unread-too-fast と part の size の text-too-small）。`configure(audit=)` のキーは規則を入れた段が足す（M1 は `levels`・`min_show`。`unread_cps` などは M2 まで不明なキー）。まとめた項目の skim は全員が skim のときだけ、spoken の推定の分母は区分 Z・P・C を除いた字の数。
+- **M2（中。P2）**: unread-too-fast・part の size の text-too-small（`_parts` の字の項目と `ref` は M1 で入った。`fk.build(parts=)` の字は `obj.part()` を通るので同じ項目に流れる）。**base の名札と part（M2）の後**。
+  - cold・warm・実レンダ後の `p.audit()` の指摘（code・start・end・ref）の一致は、M1 では `stills()` の生成物を含む Project で確かめた（`tests/test_audit_readability.py` の `test_findings_same_cold_warm_and_after_render`）。compute など他の生成物へ広げるのは M2。
 - **M3（中。P2）**: 恒等の矩形・text-outside-safe・text-crowded・layer-cache-uninspected。**scene M1 の後**（`_generated_dims` を置くのは scene M1。点検は読むだけ。T6・T30）。
 - **M4（小。P4）**: 時刻表（review W）の後。矩形を時刻表から読む・label-during-move・カメラの倍率。
 - 利用側（README §9）: 全面の絵を組む所で字の箱を `part()` で渡す（字幕は `spoken=True`、出典・一時停止のページは `skim=True`）。

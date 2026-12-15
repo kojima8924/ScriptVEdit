@@ -7377,6 +7377,55 @@ ALL_TESTS += [
 ]
 
 
+# --- p.audit() の設定（audit M1。configure(audit=)）---------------------------
+
+def check_audit_configure_unknown_key():
+    """configure(audit=) の不明なキー → ValueError（使えるキーを示す）"""
+    return _expect_raise(lambda: Project().configure(audit={"unread_cps": 8}), ValueError,
+                         ("audit", "unread_cps", "levels", "min_show"))
+
+
+def check_audit_configure_unknown_code():
+    """levels の不明な code → ValueError（使える code を示す）"""
+    return _expect_raise(
+        lambda: Project().configure(audit={"levels": {"text-too-briefs": "off"}}),
+        ValueError, ("text-too-briefs", "text-too-brief"))
+
+
+def check_audit_configure_bad_level():
+    """levels の値が 'warning' / 'info' / 'off' 以外 → ValueError"""
+    return _expect_raise(
+        lambda: Project().configure(audit={"levels": {"bgm-loop": "error"}}),
+        ValueError, ("bgm-loop", "'warning' / 'info' / 'off'"))
+
+
+def check_audit_configure_bad_min_show():
+    """min_show が正の有限数でない → ValueError"""
+    for bad in (0, -1.0, float("nan"), float("inf"), True, "1"):
+        ok, msg = _expect_raise(
+            lambda: Project().configure(audit={"min_show": bad}), ValueError,
+            ("min_show", "正の有限数"))
+        if not ok:
+            return False, f"{bad!r}: {msg}"
+    return True, "0・負・NaN・Infinity・bool・文字列を拒否"
+
+
+def check_audit_configure_not_dict():
+    """audit= が dict でも None でもない → ValueError（形の例を示す）"""
+    return _expect_raise(lambda: Project().configure(audit=["off"]), ValueError,
+                         ("dict か None", "levels"))
+
+
+ALL_TESTS += [
+    ("audit 設定の不明なキー", check_audit_configure_unknown_key),
+    ("audit 設定の不明な code", check_audit_configure_unknown_code),
+    ("audit 設定の不正な重さ", check_audit_configure_bad_level),
+    ("audit 設定の不正な min_show", check_audit_configure_bad_min_show),
+    ("audit 設定が dict でない", check_audit_configure_not_dict),
+]
+
+
+
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):
     """各エラーケースを pytest 経由で検証する（失敗時はメッセージを表示）

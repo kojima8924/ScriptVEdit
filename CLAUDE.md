@@ -1394,6 +1394,23 @@ ffmpeg も PIL も走らない）なので検査から呼んで安全。**ここ
 （ディレクトリ作成・probe 以外の I/O）を足すと `p.inspect()` が副作用を持つ。**
 契約は `tests/test_viz.py` が固定している。
 
+### 点検（`p.audit()`。`audit.py`）の指摘の形と字の項目
+
+- **指摘は `_finding(重さ, code, 文, obj=…, **extra)` で作る**（extra は None でないものだけ載る。
+  任意のキーは `start`・`end`・`ref`・`part`・`rect`・`data` だけ）。obj を渡した指摘には、
+  `audit_project` の最後の `_finish` が見えている区間（`start_time` とレンダの尺）と `ref`
+  （`nametags.object_ids`。自動の ID を数え直さない）を足し、`configure(audit=)` の `levels` を当てる
+  （'off' は除く。全 code に効く）。**code を足したら `_CODES` と `manifest_data.py` の
+  `Project.audit` の表に足す**（`tests/test_audit_readability.py` が見張る）。表示の1行は
+  `format_finding`（`format_report` と strict の2か所が使う）。
+- `configure(audit=)` の検証と足し込みは `audit._merge_rules` の1か所（キーは `levels` と、規則を入れた
+  段が `_DEFAULT_RULES` に足した数だけ。今は `min_show`）。値は `Project._audit_rules` に置き、
+  出力にも鍵にも入れない（属性 `audit` に setattr すると `p.audit()` を潰すので configure が先に取り出す）。
+- **字の項目は `_text_items` の1か所で作る**（text・subtitles の .srt / .vtt の行・karaoke の行
+  （`_text_spec["cues"]`）・text_image・`obj.part(text=)`）。読み上げる字の印は `_text_spec["spoken"]`
+  （subtitles・karaoke・narrate の字幕が作った後に置く。合成ソースの ID には入れない）と part の
+  `spoken`。寸法は構築時の値だけを読み、`_get_media_dimensions` を呼ばない（cold / warm で食い違う）。
+
 ### pad でキャンバスを広げたら `pad_size` を更新する
 
 overlay の中央配置は `(W-pad_size[0])/2` で計算される

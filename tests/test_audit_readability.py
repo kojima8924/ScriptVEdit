@@ -1,0 +1,375 @@
+# -*- coding: utf-8 -*-
+"""p.audit() の読みやすさの点検（audit M1）のテスト
+
+- 指摘の形（start・end・ref・part・data）と表示（format_finding）
+- code の表 _CODES の網羅と configure(audit=) の効き方（levels・min_show・None・足し込み）
+- text-too-brief の境目（1.0 秒ちょうど・6 字・英数字 0.5 字・skim・spoken・推定・行を足す字）
+- 字の項目の出どころ（text・subtitles の .srt / .vtt・karaoke・text_image・part）
+- 既存の指摘（code と重さ）が変わらないこと、part・audit の設定が出力と鍵に効かないこと
+"""
+import os
+import shutil
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+from scriptvedit import Object, Project, asset, karaoke, subtitles, text  # noqa: E402
+from scriptvedit import audit as A  # noqa: E402
+from scriptvedit.manifest_data import _MANIFEST_NOTES  # noqa: E402
+
+
+def _project(tmp_path, body, *, width=1280, height=720, audit=None, name="layer.py"):
+    """レイヤー1枚の Project（body はレイヤーの本文）。タイムラインは p.audit() が解く"""
+    layer = tmp_path / name
+    layer.write_text("from scriptvedit import *\n" + body, encoding="utf-8")
+    p = Project()
+    p.configure(width=width, height=height, fps=30)
+    if audit is not None:
+        p.configure(audit=audit)
+    p.layer(str(layer))
+    return p
+
+
+def _brief(findings):
+    return [f for f in findings if f["code"] == "text-too-brief"]
+
+
+def _srt(tmp_path, body, name="sub.srt"):
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+    return path.as_posix()
+
+
+# 読める字（縁取りあり・大きい）。ほかの規則を出さない
+_T = "size=60, border=3"
+
+
+# --- text-too-brief の境目 ----------------------------------------------------
+
+def test_brief_boundary_one_second_exactly_is_not_reported(tmp_path):
+    p = _project(tmp_path,
+                 f"text('ちょうど一秒の字', {_T}).time(1.0)\n"
+                 f"text('一秒に足りない字', {_T}).time(0.9)\n")
+    found = _brief(p.audit(quiet=True))
+    assert len(found) == 1
+    f = found[0]
+    assert "一秒に足りない字" in f["message"] and f["severity"] == "info"
+    assert f["start"] == pytest.approx(1.0) and f["end"] == pytest.approx(1.9)
+    assert f["data"] == {"chars": 8.0, "seconds": pytest.approx(0.9), "min_show": 1.0}
+    assert f["ref"] == "text#2"
+    assert "0.90 秒しか" in f["message"]
+
+
+def test_brief_message_floors_seconds():
+    """表示の秒は切り捨て（1.0 秒にわずかに足りない字を「1.00 秒しか」と出さない）"""
+    assert A._floor_cs(0.999) == 0.99
+    assert A._floor_cs(0.3) == 0.3 and A._floor_cs(0.29999999999) == 0.3
+    assert A._floor_cs(0.9) == 0.9
+
+
+def test_brief_needs_six_chars_and_ascii_counts_half(tmp_path):
+    p = _project(tmp_path,
+                 f"text('五文字だよ', {_T}).time(0.3)\n"          # 5 字 → 外す
+                 f"text('ABCDEFGHIJK', {_T}).time(0.3)\n"         # 5.5 字 → 外す
+                 f"text('ABCDEFGHIJKL', {_T}).time(0.3)\n"        # 6 字 → 出る
+                 f"text('、、、。。。！？「」 　', {_T}).time(0.3)\n")  # 数える字なし
+    found = _brief(p.audit(quiet=True))
+    assert [f["data"]["chars"] for f in found] == [6.0]
+
+
+def test_brief_skim_and_spoken_parts_are_not_reported(tmp_path):
+    img = asset("images/shape_badge.png")
+    p = _project(tmp_path,
+                 f"o = Object({img!r}).time(3)\n"
+                 "o.part('注', text='流し読みでよい出典の字', at=0, until=0.4, skim=True)\n"
+                 "o.part('字幕', text='読み上げている字幕の字', at=0.5, until=0.9, spoken=True)\n"
+                 "o.part('札', text='短く出るだけの札の字', at=1.0, until=1.5)\n"
+                 "o.part('長い', text='十分に長く見えている字', at=1.0)\n"
+                 "o.part('絵', (0, 0, 10, 10))\n")
+    found = _brief(p.audit(quiet=True))
+    assert [f["part"] for f in found] == ["札"]
+    f = found[0]
+    assert f["start"] == pytest.approx(1.0) and f["end"] == pytest.approx(1.5)
+    assert f["ref"] == "image#1" and "部品 '札'" in f["message"]
+
+
+def test_subtitle_cues_are_spoken_and_partners_of_inferred_spoken(tmp_path):
+    """.srt の行は読み上げる字。spoken=None の part は重なる字幕と一致度 0.5 以上なら外す"""
+    srt = _srt(tmp_path,
+               "1\n00:00:00,000 --> 00:00:00,500\n<i>短く出る字幕の一行目です</i>\n\n"
+               "2\n00:00:01,000 --> 00:00:01,400\n{\\an8}画面の札と同じ文の字幕\n\n")
+    img = asset("images/shape_badge.png")
+    p = _project(tmp_path,
+                 f"subtitles({srt!r}).time(3)\n"
+                 f"o = Object({img!r}).time(3) @ 0\n"
+                 "o.part('同じ', text='画面の札と同じ文の字幕です', at=1.0, until=1.4)\n"
+                 "o.part('違う', text='まったく別の話題の注記', at=1.0, until=1.4)\n")
+    found = _brief(p.audit(quiet=True))
+    assert [f["part"] for f in found] == ["違う"]
+
+
+def test_spoken_inference_boundary_half(tmp_path):
+    """一致度（3字以上の一致ブロックの和 ÷ 自分の字数）0.5 ちょうどは読み上げる字"""
+    srt = _srt(tmp_path, "1\n00:00:00,000 --> 00:00:00,500\nあいうえおか\n")
+    img = asset("images/shape_badge.png")
+    p = _project(tmp_path,
+                 f"subtitles({srt!r}).time(3)\n"
+                 f"o = Object({img!r}).time(3) @ 0\n"
+                 "o.part('半分', text='あいうえおかきくけこさし', until=0.5)\n"      # 6/12 = 0.5
+                 "o.part('足りない', text='あいうえおなにぬねのはひへ', until=0.5)\n")  # 5/13
+    found = _brief(p.audit(quiet=True))
+    assert [f["part"] for f in found] == ["足りない"]
+
+
+def test_karaoke_lines_are_spoken_and_broken_srt_does_not_crash(tmp_path):
+    bad = tmp_path / "broken.srt"
+    bad.write_bytes(b"1\n00:00:00,000 --> xx\n\xff\xfe\x00broken\n")
+    p = _project(tmp_path,
+                 "karaoke([(0.0, 0.4, '短いカラオケの一行目'), (0.5, 0.9, '二行目も短い')]).time(2)\n"
+                 f"subtitles({bad.as_posix()!r}).time(2) @ 0\n")
+    assert _brief(p.audit(quiet=True)) == []
+    obj = next(o for o in p.objects if (o._text_spec or {}).get("cues"))
+    assert obj._text_spec["spoken"] is True
+    assert [c[2] for c in obj._text_spec["cues"]] == ["短いカラオケの一行目", "二行目も短い"]
+
+
+def test_read_cues_vtt_without_hours_and_failures(tmp_path):
+    vtt = tmp_path / "a.vtt"
+    vtt.write_text("WEBVTT\n\n00:01.000 --> 00:02.500\n一行目\n<b>二行目</b>\n\n"
+                   "01:00:00.000 --> 01:00:01.000\n時のある行\n", encoding="utf-8")
+    assert A._read_cues(str(vtt)) == [(1.0, 2.5, "一行目\n二行目"),
+                                      (3600.0, 3601.0, "時のある行")]
+    assert A._read_cues(str(tmp_path / "無い.srt")) == []
+    bad = tmp_path / "bad.srt"
+    bad.write_bytes(b"\xff\xfe\x00\x01")
+    assert A._read_cues(str(bad)) == []
+
+
+def test_line_growing_text_is_one_item(tmp_path):
+    """行を足す字（前方一致で3段に伸びる）は一番長い姿の1件にまとめ、読み始めを早める"""
+    p = _project(tmp_path,
+                 f"text('一行目の字です', {_T}).time(0.3)\n"
+                 f"text('一行目の字です\\n二行目を足した', {_T}).time(0.3)\n"
+                 f"text('一行目の字です\\n二行目を足した\\n三行目', {_T}).time(0.3)\n")
+    found = _brief(p.audit(quiet=True))
+    assert len(found) == 1
+    f = found[0]
+    assert f["data"]["seconds"] == pytest.approx(0.9)
+    assert f["start"] == pytest.approx(0.0) and f["end"] == pytest.approx(0.9)
+    assert "三行目" in f["message"]
+
+
+def test_same_text_shown_twice_is_summed(tmp_path):
+    """同じ文の項目は1つにし、見えている秒は区間の和（2コマ以下の切れ目はつなぐ）"""
+    p = _project(tmp_path,
+                 f"text('二回に分けて出る字', {_T}).time(0.6)\n"
+                 "pause.time(2)\n"
+                 f"text('二回に分けて出る字', {_T}).time(0.6)\n")
+    assert _brief(p.audit(quiet=True)) == []
+    p = _project(tmp_path,
+                 f"text('二回に分けて出る字', {_T}).time(0.4)\n"
+                 "pause.time(2)\n"
+                 f"text('二回に分けて出る字', {_T}).time(0.4)\n", name="l2.py")
+    found = _brief(p.audit(quiet=True))
+    assert len(found) == 1 and found[0]["data"]["seconds"] == pytest.approx(0.8)
+
+
+def test_text_image_and_narrate_like_spoken_text(tmp_path):
+    p = _project(tmp_path,
+                 "text_image('画像の中の短い字です', size=60, border=3).time(0.5)\n")
+    found = _brief(p.audit(quiet=True))
+    assert len(found) == 1 and found[0]["message"].startswith("text_image(")
+    # narrate の字幕と同じ印（_text_spec['spoken']）の字は外す
+    p = _project(tmp_path, f"t = text('読み上げる字幕の字です', {_T}).time(0.5)\n"
+                           "t._text_spec['spoken'] = True\n", name="l2.py")
+    assert _brief(p.audit(quiet=True)) == []
+
+
+# --- configure(audit=) --------------------------------------------------------
+
+def test_configure_audit_levels_and_min_show(tmp_path):
+    body = (f"text('一秒に足りない字', {_T}).time(0.9)\n"
+            "text('裸の文字で読めない', size=60).time(2)\n")
+    p = _project(tmp_path, body)
+    codes = {f["code"]: f["severity"] for f in p.audit(quiet=True)}
+    assert codes == {"text-too-brief": "info", "text-no-decoration": "warning"}
+    # off は消し、格上げ・格下げは既存の code にも効く。呼ぶたびに code ごとに足し込む
+    p.configure(audit={"levels": {"text-too-brief": "off"}})
+    p.configure(audit={"levels": {"text-no-decoration": "info"}})
+    assert [(f["code"], f["severity"]) for f in p.audit(quiet=True)] == [
+        ("text-no-decoration", "info")]
+    assert p._audit_rules == {"levels": {"text-too-brief": "off",
+                                         "text-no-decoration": "info"}}
+    p.audit(strict=True, quiet=True)   # warning が無いので止まらない
+    # min_show を下げると出ない・上げると増える。None で既定へ戻す
+    p.configure(audit={"min_show": 0.5, "levels": {"text-too-brief": "info"}})
+    assert _brief(p.audit(quiet=True)) == []
+    p.configure(audit={"min_show": 3})
+    assert len(_brief(p.audit(quiet=True))) == 2
+    p.configure(audit=None)
+    assert p._audit_rules == {}
+    assert {f["code"]: f["severity"] for f in p.audit(quiet=True)} == codes
+
+
+def test_levels_upgrade_stops_strict_and_render_strict(tmp_path):
+    p = _project(tmp_path, f"text('一秒に足りない字', {_T}).time(0.9)\n",
+                 audit={"levels": {"text-too-brief": "warning"}})
+    with pytest.raises(RuntimeError) as e:
+        p.audit(strict=True, quiet=True)
+    assert "⚠ [text-too-brief] 00:00.0–00:00.9 text('一秒に足りない字')" in str(e.value)
+    with pytest.raises(RuntimeError, match=r"(?s)render\(strict=True\).*\[text-too-brief\]"):
+        p.render(str(tmp_path / "out.mp4"), dry_run=True, strict=True)
+
+
+def test_audit_settings_do_not_change_output_or_key(tmp_path):
+    """part・configure(audit=) の有無で dry_run の出力と render_key が同じ"""
+    img = asset("images/shape_badge.png")
+    # p.layer() は登録だけで、実行は render の時。同じ名前のレイヤーを別のフォルダに置く
+    # （同じパスへ書き直すと、先に作った Project も後の本文を実行して空振りする）
+    dirs = {k: tmp_path / k for k in ("plain", "marked", "other")}
+    for d in dirs.values():
+        d.mkdir()
+    plain = _project(dirs["plain"], f"Object({img!r}).time(2)\ntext('字', {_T}).time(2)\n",
+                     name="a.py")
+    marked = _project(dirs["marked"],
+                      f"Object({img!r}).time(2).part('札', (0, 0, 4, 4), text='札の字', "
+                      "at=0.1, until=0.3, spoken=False, skim=True, block='A')\n"
+                      f"text('字', {_T}).time(2)\n", name="a.py",
+                      audit={"levels": {"text-too-brief": "off"}, "min_show": 2})
+    # 対照: 本文（字）が違えば dry_run も鍵も変わる（比べ方が空振りしていないこと）
+    other = _project(dirs["other"], f"Object({img!r}).time(2)\ntext('別', {_T}).time(2)\n",
+                     name="a.py")
+    out = str(tmp_path / "o.mp4")
+    base = plain.render(out, dry_run=True)
+    assert marked.render(out, dry_run=True) == base
+    assert other.render(out, dry_run=True) != base
+    assert plain.render_key(out) == marked.render_key(out)
+    assert other.render_key(out) != plain.render_key(out)
+
+
+def test_findings_same_cold_warm_and_after_render(tmp_path, monkeypatch):
+    """生成物（stills）を含む Project の指摘（code・start・end・ref・data）が、__cache__ の
+    空のとき・実レンダの後（warm）で同じ（end はレンダの尺 _shown_duration に依る）"""
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg が無い環境")
+    img = asset("images/shape_badge.png")
+    monkeypatch.chdir(tmp_path)   # __cache__ は cwd 相対。リポジトリの __cache__ に触らない
+    body = (f"stills([({img!r}, 0.7)]).tag('絵').part('札', text='絵の中の短い札')\n"
+            f"text('一秒に足りない字', {_T}).time(0.9)\n")
+
+    def found():
+        p = _project(tmp_path, body, width=320, height=180)
+        return p, [{k: f.get(k) for k in ("code", "severity", "start", "end", "ref", "part",
+                                           "data")} for f in p.audit(quiet=True)]
+
+    _p, cold = found()
+    assert not os.path.isdir(tmp_path / "__cache__" / "artifacts" / "stills")
+    assert [(f["code"], f["ref"], f["part"]) for f in cold
+            if f["code"] == "text-too-brief"][0][1:] == ("絵", "札")
+    p, again = found()
+    assert again == cold
+    p.render(str(tmp_path / "o.mp4"))
+    assert os.listdir(tmp_path / "__cache__" / "artifacts" / "stills")
+    _p, warm = found()
+    assert warm == cold
+
+
+# --- 指摘の形・表 -------------------------------------------------------------
+
+def test_existing_findings_get_start_end_ref_and_tag_label(tmp_path):
+    p = _project(tmp_path,
+                 "text('裸の文字', size=60).time(2)\n"
+                 "text('名札つき', size=60).time(1.5).tag('見出し')\n")
+    found = [f for f in p.audit(quiet=True) if f["code"] == "text-no-decoration"]
+    assert [(f["start"], f["end"], f["ref"]) for f in found] == [
+        (0.0, 2.0, "text#1"), (2.0, 3.5, "見出し")]
+    assert found[0]["message"].startswith("text('裸の文字')")
+    assert found[1]["message"].startswith("見出し: ")
+    assert set(found[0]) == {"severity", "code", "message", "start", "end", "ref"}
+
+
+def test_project_level_findings_have_no_extra_keys(tmp_path):
+    p = _project(tmp_path, "pass\n")
+    f = A._finding("info", "no-normalize-audio", "文", start=None, data=None)
+    assert f == {"severity": "info", "code": "no-normalize-audio", "message": "文"}
+    assert p.audit(quiet=True) == []
+
+
+def test_format_finding_and_report():
+    f = {"severity": "warning", "code": "text-too-brief", "message": "文",
+         "start": 192.4, "end": 194.0}
+    assert A.format_finding(f) == "⚠ [text-too-brief] 03:12.4–03:14.0 文"
+    assert A.format_finding(dict(f, end=None, start=3725.04)) == \
+        "⚠ [text-too-brief] 1:02:05.0 文"
+    assert A.format_finding({"severity": "info", "code": "bgm-loop", "message": "m"}) == \
+        "・ [bgm-loop] m"
+    assert A.format_report([f]) == ("audit: 1 warning / 0 info\n"
+                                    "  ⚠ [text-too-brief] 03:12.4–03:14.0 文")
+
+
+def test_codes_table_covers_emitted_codes_and_manifest(tmp_path):
+    """出した code は全部 _CODES にあり、describe の Project.audit の表にも載っている"""
+    for code, level in A._CODES.items():
+        assert level in ("warning", "info"), code
+    notes = "\n".join(_MANIFEST_NOTES["Project.audit"])
+    missing = [c for c in A._CODES if c not in notes]
+    assert not missing, missing
+    img = asset("images/shape_badge.png")
+    p = _project(tmp_path,
+                 "text('小さい裸の字がはみ出すほど長い長い長い長い長い長い長い', size=20, x=3).time(0.5)\n"
+                 f"Object({img!r}).time(1) <= ~fade(0.2)\n"
+                 "text_image('画像の字', size=20).time(1)\n"
+                 "text('尺の外', size=60, border=3) @ 99\n",
+                 audit=None)
+    p.configure(duration=5)
+    found = p.audit(quiet=True)
+    assert {f["code"] for f in found} <= set(A._CODES)
+    assert "text-too-brief" in {f["code"] for f in found}
+
+
+def test_existing_rules_unchanged(tmp_path):
+    """M1 より前からある規則の code と重さは変わらない（text-too-brief が足されるだけ）"""
+    p = _project(tmp_path,
+                 "text('小さい', size=20, border=3).time(2)\n"
+                 "text('注釈', size=36, border=3).time(2)\n"
+                 "text('裸の文字', size=60).time(2)\n"
+                 "text('画面外', size=60, border=3, x=3.5).time(2)\n", height=1080)
+    got = [(f["code"], f["severity"]) for f in p.audit(quiet=True)]
+    assert got == [("text-too-small", "warning"), ("text-too-small", "info"),
+                   ("text-no-decoration", "warning"), ("offscreen-placement", "warning")], got
+
+
+def test_merge_rules_errors():
+    with pytest.raises(ValueError, match="不明なキー"):
+        A._merge_rules({}, {"unread_cps": 8})
+    with pytest.raises(ValueError, match="不明な code"):
+        A._merge_rules({}, {"levels": {"no-such-code": "off"}})
+    with pytest.raises(ValueError, match="'warning' / 'info' / 'off'"):
+        A._merge_rules({}, {"levels": {"bgm-loop": "error"}})
+    for bad in (0, -1, float("nan"), float("inf"), True, "1"):
+        with pytest.raises(ValueError, match="正の有限数"):
+            A._merge_rules({}, {"min_show": bad})
+    with pytest.raises(ValueError, match="dict か None"):
+        A._merge_rules({}, [("min_show", 1)])
+    # 失敗した configure は設定を変えない
+    p = Project()
+    p.configure(audit={"min_show": 2})
+    with pytest.raises(ValueError):
+        p.configure(audit={"min_show": 3}, width=-1)
+    assert p._audit_rules == {"min_show": 2.0}
+
+
+def test_many_items_are_fast(tmp_path):
+    """字の項目 2000 個で audit_project が 10 秒以内"""
+    import time
+    p = _project(tmp_path,
+                 "for i in range(2000):\n"
+                 f"    text(f'番号{{i:04d}}の短く出る字', {_T}).time(0.5)\n")
+    p.render(str(tmp_path / "o.mp4"), dry_run=True)
+    t = time.perf_counter()
+    found = A.audit_project(p)
+    assert time.perf_counter() - t < 10
+    assert len(_brief(found)) == 2000

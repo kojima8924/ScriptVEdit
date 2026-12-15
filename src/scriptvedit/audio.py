@@ -827,6 +827,8 @@ def narrate(text_content, *, backend=None, speaker=None, speed=1.0, pitch=0.0,
             text_obj.source = _text_synthetic_source(
                 f"{text_obj.source}|safe_area={safe_area!r}")
             text_obj._text_spec["synthetic_source"] = text_obj.source
+        # 読み上げる字の印（p.audit() の字の項目が読む。合成ソースの ID には入れない）
+        text_obj._text_spec["spoken"] = True
         # current_timeを進めず音声と同じ開始点に配置（音声側で進行させる）
         text_obj.show(dur)
 

@@ -52,6 +52,7 @@ class	PluginError	PluginError(...)
 class	Project	Project()
 project_method	Project.audit	Project.audit(self, *, strict=False, quiet=False)
 project_method	Project.configure	Project.configure(self, **kwargs)
+kwarg	Project.configure.audit	audit=None
 kwarg	Project.configure.background_color	background_color='black'
 kwarg	Project.configure.draft_web_fps	draft_web_fps=None
 kwarg	Project.configure.duration	duration=None

@@ -40,6 +40,7 @@ Object は数に入らないので、同じ文脈・種類で後ろの Object �
 作り直すと戻る）。
 
 object_rows(project) は行と Object の組（rows と同じ順。時刻表・点検が行から Object へ戻る）、
+object_ids(project) は Object → 行の ID（p.audit() の指摘の ref）、
 cues(project) は語の Cue（say.at("語")）の記録（p.audit() の cue-approx・時刻表の cues）。
 名札・info・site・部品はどの鍵にも入らない（ここは読むだけで、何も生成しない）。
 """
@@ -284,6 +285,16 @@ def object_rows(project):
     entries, ids = _entries(project)
     return [(obj, rep, _finish_row(raw if raw is not None else _raw_row(project, obj), tid))
             for (obj, rep, raw), tid in zip(entries, ids)]
+
+
+def object_ids(project):
+    """実行したレイヤーの Object の id → 行の ID（rows と同じ数え方。署名・尺は求めない）。
+
+    p.audit() が指摘の ref に使う（自動の ID を自前で数え直さない）。キャッシュから再生した
+    レイヤーの Object（1つの動画に行が複数ある）は入れない。
+    """
+    entries, ids = _entries(project)
+    return {id(obj): tid for (obj, _rep, _raw), tid in zip(entries, ids) if obj is not None}
 
 
 def rows(project):

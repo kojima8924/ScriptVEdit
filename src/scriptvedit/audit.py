@@ -34,6 +34,13 @@
                                    （形が動かず、実質クロスフェードになる）
   cue-approx (info)              … say.at("語") の語の時刻が近似（漢字・英数字の途中など。
                                    tts_marks の精度 approx）
+  text-too-brief (info)          … 読み上げない字（skim を除く。6 字以上）の見えている秒が
+                                   min_show（既定 1.0 秒）未満（_text_items の字の項目で見る）
+
+指摘の形: {severity, code, message} に、あるものだけ start・end（タイムラインの秒）・
+ref（名札の ID。nametags.object_ids）・part（部品名）・data（字数・秒・基準など）。
+code と既定の重さの表は _CODES。configure(audit={"levels": {code: 'warning'|'info'|'off'},
+"min_show": 秒}) で重さと数を変える（levels は全 code に効く。_merge_rules が検証する）。
 
 severity の使い分け: warning=過去に人間レビューで実際に差し戻された類、
 info=判断が分かれる・意図的な場合もある注意喚起。
@@ -44,13 +51,16 @@ info=判断が分かれる・意図的な場合もある注意喚起。
 """
 
 import bisect
+import difflib
 import math
 import os
+import re
 import struct
 import unicodedata
 
 from scriptvedit.audio import _duck_targets
 from scriptvedit.cache import _respects_fast_hint
+from scriptvedit.nametags import _shown_duration, object_ids as _object_ids
 from scriptvedit.nametags import cues as _nametag_cues
 from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS
 from scriptvedit.validate import _parse_color_rgb
@@ -89,12 +99,25 @@ _HALFWIDTH_RATIO = 0.5
 _DRAWTEXT_KINDS = ("text", "typewriter", "counter")
 
 
-def _finding(severity, code, message):
-    return {"severity": severity, "code": code, "message": message}
+def _finding(severity, code, message, obj=None, **extra):
+    """指摘1件。extra は値が None でないものだけ載せる（start・end・ref・part・data）。
+
+    obj を渡すと、audit_project の最後に _obj_extra がその Object の start・end・ref を
+    （extra に無いものだけ）足す。"""
+    f = {"severity": severity, "code": code, "message": message}
+    f.update((k, v) for k, v in extra.items() if v is not None)
+    if obj is not None:
+        f["_obj"] = obj
+    return f
 
 
 def _obj_label(obj):
-    """finding 表示用のオブジェクト名（ソース名 or テキスト内容の先頭）"""
+    """finding 表示用のオブジェクト名（明示の名札の ID、ソース名 or テキスト内容の先頭）。
+
+    自動の ID（種類#n）は表示名に使わない（ref にだけ入る）。"""
+    tag = getattr(obj, "_tag", None)
+    if tag:
+        return str(tag)
     spec = getattr(obj, "_text_spec", None)
     if spec is not None:
         content = str(spec.get("content", spec.get("format", "")))
@@ -127,7 +150,7 @@ def _audit_quality_hints(objects, findings):
                 findings.append(_finding(
                     "info", "quality-hint-ignored",
                     f"{_obj_label(obj)}: ~{name} は軽量代替が無いため通常と同一の"
-                    f"処理になります（品質ヒントの契約どおり。害はありません）"))
+                    f"処理になります（品質ヒントの契約どおり。害はありません）", obj=obj))
 
 
 # 単色背景の上の文字を「読める」とみなすコントラスト比の下限（WCAG の本文基準）
@@ -207,12 +230,12 @@ def _audit_text_readability(project, objects, findings, transparent=False):
                     "warning", "text-too-small",
                     f"{_obj_label(obj)}: size={size:g}px は小さすぎます"
                     f"（{project.height}p では {min_px:.0f}px 以上を推奨。"
-                    f"入らないときは文章を分割してください）"))
+                    f"入らないときは文章を分割してください）", obj=obj))
             elif size < body_px:
                 findings.append(_finding(
                     "info", "text-too-small",
                     f"{_obj_label(obj)}: size={size:g}px は本文には小さめです"
-                    f"（{project.height}p の本文目安は {body_px:.0f}px 以上）"))
+                    f"（{project.height}p の本文目安は {body_px:.0f}px 以上）", obj=obj))
         border = spec.get("border", 0)
         shadow = tuple(spec.get("shadow", (0, 0)))
         box = spec.get("box", False)
@@ -226,13 +249,13 @@ def _audit_text_readability(project, objects, findings, transparent=False):
                     f"ありませんが、単色の背景（{project.background_color}）だけの"
                     f"上にあり、コントラスト比 {contrast:.1f} で読めます"
                     f"（背景に画像や動画を敷くとき、alpha=True・連番PNG の透過出力で"
-                    f"別の絵に重ねるときは border=3 等を付けてください）"))
+                    f"別の絵に重ねるときは border=3 等を付けてください）", obj=obj))
                 continue
             findings.append(_finding(
                 "warning", "text-no-decoration",
                 f"{_obj_label(obj)}: 縁取り(border)・影(shadow)・下地(box)の"
                 f"いずれも無く、背景に溶けて読めなくなりがちです"
-                f"（例: border=3, border_color='black'）"))
+                f"（例: border=3, border_color='black'）", obj=obj))
 
 
 # --- 位置（画面外配置）-----------------------------------------------------
@@ -325,7 +348,7 @@ def _audit_placement(project, objects, findings):
                 f"画面の{side}外で、この要素は動画に映りません。"
                 f"{axis} は 0〜1 のキャンバス比率で指定してください"
                 f"（0=左上、1=右下、中央は0.5）。"
-                f"{_px_hint(axis, values, frame_px)}"))
+                f"{_px_hint(axis, values, frame_px)}", obj=obj))
 
 
 # --- 文字のはみ出し ---------------------------------------------------------
@@ -378,7 +401,7 @@ def _audit_text_overflow(project, objects, findings):
             f"{_obj_label(obj)}: 推定描画幅 {est:.0f}px が安全域 {safe_w:.0f}px"
             f"（フレーム幅 {frame_w}px の {_SAFE_AREA_RATIO:.0%}）を超え、"
             f"左右がはみ出して読めなくなります"
-            f"（改行 \\n で分割するか size を {safe_w / est * size:.0f}px 以下へ）"))
+            f"（改行 \\n で分割するか size を {safe_w / est * size:.0f}px 以下へ）", obj=obj))
 
 
 # --- 画像の中の文字（text_image）---------------------------------------------
@@ -465,12 +488,12 @@ def _audit_text_images(project, objects, findings):
                 "warning", "text-too-small",
                 f"{_obj_label(obj)}: 画面上の文字サイズ {size:.0f}px は小さすぎます{note}"
                 f"（{project.height}p では {min_px:.0f}px 以上を推奨。"
-                f"入らないときは文章を分割してください）"))
+                f"入らないときは文章を分割してください）", obj=obj))
         elif size < body_px:
             findings.append(_finding(
                 "info", "text-too-small",
                 f"{_obj_label(obj)}: 画面上の文字サイズ {size:.0f}px は本文には小さめです{note}"
-                f"（{project.height}p の本文目安は {body_px:.0f}px 以上）"))
+                f"（{project.height}p の本文目安は {body_px:.0f}px 以上）", obj=obj))
         shadow = tuple(info.get("shadow", (0, 0)))
         if (not info.get("border") and shadow == (0, 0)
                 and not info.get("shadow_blur") and not info.get("background")):
@@ -478,7 +501,7 @@ def _audit_text_images(project, objects, findings):
                 "warning", "text-no-decoration",
                 f"{_obj_label(obj)}: 縁取り(border)・影(shadow)・下地(background)の"
                 f"いずれも無く、背景に溶けて読めなくなりがちです"
-                f"（例: border=3, border_color='black'）"))
+                f"（例: border=3, border_color='black'）", obj=obj))
         width = float(info.get("content_width", 0)) * sx
         # 回転した文字は画面上の幅が倍率だけでは決まらないので、はみ出しは判定しない
         # （90 度回した縦長の文字に「幅が安全域を超える」と誤報しない）
@@ -490,7 +513,7 @@ def _audit_text_images(project, objects, findings):
                 f"（フレーム幅 {frame_w}px の {_SAFE_AREA_RATIO:.0%}）を超え、"
                 f"左右がはみ出して読めなくなります"
                 f"（max_width={safe_w:.0f} で折り返すか、改行 \\n で分割するか、"
-                f"size を下げてください）"))
+                f"size を下げてください）", obj=obj))
         missing = info.get("missing") or []
         if missing:
             shown = "".join(missing[:5]) + ("…" if len(missing) > 5 else "")
@@ -498,7 +521,7 @@ def _audit_text_images(project, objects, findings):
                 "warning", "font-missing-glyph",
                 f"{_obj_label(obj)}: フォントに '{shown}' のグリフが無く、"
                 f"豆腐（□）で描画されています"
-                f"（その字を持つフォントを font= か区間の書式で指定してください）"))
+                f"（その字を持つフォントを font= か区間の書式で指定してください）", obj=obj))
 
 
 # --- 表示区間 ---------------------------------------------------------------
@@ -535,7 +558,7 @@ def _audit_outside_duration(project, objects, findings):
                 f"{_obj_label(obj)}: 開始 {start:g}秒 は動画の総尺 {total:g}秒 "
                 f"以降なので一度も表示されません"
                 f"（@ の絶対配置時刻を見直すか、configure(duration=…) で"
-                f"総尺を伸ばしてください）"))
+                f"総尺を伸ばしてください）", obj=obj))
             continue
         if start < 0:
             dur = project._resolve_obj_duration(obj)
@@ -544,7 +567,7 @@ def _audit_outside_duration(project, objects, findings):
                     "warning", "outside-duration",
                     f"{_obj_label(obj)}: 表示区間 {start:g}〜{start + dur:g}秒 が"
                     f"動画の開始(0秒)より前で終わるため一度も表示されません"
-                    f"（開始時刻を 0 以上にしてください）"))
+                    f"（開始時刻を 0 以上にしてください）", obj=obj))
 
 
 # --- フォントのグリフ被覆 ---------------------------------------------------
@@ -709,7 +732,7 @@ def _audit_font_glyphs(objects, findings):
             f"{_obj_label(obj)}: フォント {os.path.basename(font)} に "
             f"'{shown}' のグリフが無く、豆腐（□）で描画されます"
             f"（日本語対応フォントを font= か環境変数 SCRIPTVEDIT_FONT で"
-            f"指定してください。例: 'C:/Windows/Fonts/meiryo.ttc'）"))
+            f"指定してください。例: 'C:/Windows/Fonts/meiryo.ttc'）", obj=obj))
 
 
 def _audio_window(project, obj):
@@ -866,7 +889,7 @@ def _audit_audio(project, objects, findings):
                     "info", "bgm-loop",
                     f"{_obj_label(obj)}: loop() はつなぎ目が人間に気付かれやすいです"
                     f"（動画より長い曲を選ぶのが確実。ループするなら loop(crossfade=2) で"
-                    f"曲の終わりの減衰を避けて周をクロスフェードでつなぐ）"))
+                    f"曲の終わりの減衰を避けて周をクロスフェードでつなぐ）", obj=obj))
         elif ducks:
             # duck_under を持つ音声＝BGM相当。実尺が表示区間より短いと途中で切れる
             try:
@@ -880,7 +903,7 @@ def _audit_audio(project, objects, findings):
                     "warning", "bgm-too-short",
                     f"{_obj_label(obj)}: 実尺 {actual:.1f}秒 が表示区間 "
                     f"{window:.1f}秒 より短く、途中で無音になります"
-                    f"（長い曲にするか loop() を検討）"))
+                    f"（長い曲にするか loop() を検討）", obj=obj))
 
     if project._loudnorm_target is None:
         findings.append(_finding(
@@ -938,7 +961,7 @@ def _audit_morph(objects, findings):
             findings.append(_finding(
                 "warning", "morph-sdf-crossfade",
                 f"morph_to（{os.path.basename(str(src))} → "
-                f"{os.path.basename(str(target))}）: {reason}"))
+                f"{os.path.basename(str(target))}）: {reason}", obj=obj))
 
 
 def _audit_cues(project, findings):
@@ -948,9 +971,9 @@ def _audit_cues(project, findings):
     レイヤーの cache='make' のメタに控えた記録。同じ語りの同じ語（nth も同じ）は1件）。秒は
     タイムラインを解いた値（再生の語は作ったときに解いた値。解けなければ出さない）。
     """
-    items = [(c["word"], c["nth"], c["text"], c["t"])
+    items = [(c["word"], c["nth"], c["text"], c["t"], c["ref"])
              for c in _nametag_cues(project) if c["precision"] == "approx"]
-    for word, nth, text, t in items:
+    for word, nth, text, t, ref in items:
         when = f"（{t:.2f} 秒）" if isinstance(t, (int, float)) else ""
         which = f"（{nth + 1} 個目）" if nth else ""
         short = text[:20] + ("…" if len(text) > 20 else "")
@@ -959,7 +982,419 @@ def _audit_cues(project, findings):
             f"narrate('{short}') の語 '{word}'{which}{when}: 語の時刻は近似です"
             f"（漢字・英数字はカナとの対応が取れないので、前後の対応点の間のモーラへ"
             f"文字数で按分しています。誤差は最大でその区間の長さ）。句読点の直後の語に"
-            f"着けるか、readings={{'語': 'よみ'}} で読みを仮名にすると確実になります"))
+            f"着けるか、readings={{'語': 'よみ'}} で読みを仮名にすると確実になります",
+            start=float(t) if isinstance(t, (int, float)) else None, ref=ref))
+
+
+# --- 字の項目（text 系・字幕・text_image・part の字）-------------------------
+
+# 字幕ファイル（.srt / .vtt）の時刻行。時は省略可（VTT の MM:SS.mmm）
+_CUE_TIME_RE = re.compile(
+    r"^\s*((?:\d+:)?\d{1,2}:\d{1,2}[,.]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{1,2}[,.]\d{1,3})")
+# 字幕の行から除く書式（<i>…</i> などのタグと {\an8} などの ASS の上書き）
+_CUE_TAG_RE = re.compile(r"<[^>]*>|\{[^}]*\}")
+
+# 字数を数えない Unicode の区分（区切り Z・句読点 P・制御など C）
+_UNCOUNTED_CATEGORIES = ("Z", "P", "C")
+# ASCII の英数字は 0.5 字
+_ASCII_ALNUM_CHARS = 0.5
+# この字数未満の項目は時刻の規則（短すぎる表示など）から外す
+_TIMED_MIN_CHARS = 6
+# このコマ数以下の切れ目は見えている区間をつなぐ（行を足す字の待ちもこの幅）
+_JOIN_FRAMES = 2
+# 読み上げる字の推定: 一致ブロックの最小の長さと、一致度の下限
+_SPOKEN_BLOCK_MIN = 3
+_SPOKEN_MATCH_RATIO = 0.5
+
+
+def _cue_seconds(text):
+    """'時:分:秒,ミリ'（時は省略可）を秒にする"""
+    parts = text.replace(",", ".").split(":")
+    sec = float(parts[-1])
+    mul = 60.0
+    for p in reversed(parts[:-1]):
+        sec += int(p) * mul
+        mul *= 60.0
+    return sec
+
+
+def _read_cues(path):
+    """.srt / .vtt の時刻行ごとの [(開始, 終わり, 文)]（字幕ファイルの中の秒）。読めなければ []。
+
+    時刻行（時:分:秒[,.]ミリ --> …）に続く空行までを文とし、<…>・{…} を除く。"""
+    try:
+        with open(path, encoding="utf-8-sig", errors="strict") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return []
+    cues = []
+    i = 0
+    try:
+        while i < len(lines):
+            m = _CUE_TIME_RE.match(lines[i])
+            i += 1
+            if not m:
+                continue
+            body = []
+            while i < len(lines) and lines[i].strip():
+                if _CUE_TIME_RE.match(lines[i]):
+                    break
+                body.append(_CUE_TAG_RE.sub("", lines[i]).strip())
+                i += 1
+            t0, t1 = _cue_seconds(m.group(1)), _cue_seconds(m.group(2))
+            text = "\n".join(b for b in body if b)
+            if text and t1 > t0:
+                cues.append((t0, t1, text))
+    except ValueError:
+        return []
+    return cues
+
+
+def _norm_text(text):
+    """字数を数える字だけの列（区分 Z・P・C を除く）。同じ文・前方一致の判定に使う"""
+    return "".join(ch for ch in str(text)
+                   if unicodedata.category(ch)[0] not in _UNCOUNTED_CATEGORIES)
+
+
+def _char_count(norm):
+    """字数（_norm_text の後の字。ASCII の英数字は 0.5 字）"""
+    return sum(_ASCII_ALNUM_CHARS if (ch.isascii() and ch.isalnum()) else 1.0
+               for ch in norm)
+
+
+def _obj_window(project, obj):
+    """Object の見えている区間 (開始, 終わり)（解決済みの start_time とレンダの尺）。決まらなければ None"""
+    start = getattr(obj, "start_time", None)
+    if start is None:
+        return None
+    try:
+        dur = _shown_duration(project, obj)
+    except Exception:
+        return None
+    if dur is None:
+        return None
+    return float(start), float(start) + float(dur)
+
+
+def _union(spans, join):
+    """区間の和（join 秒以下の切れ目はつなぐ）。昇順・互いに素"""
+    out = []
+    for s, e in sorted(spans):
+        if out and s <= out[-1][1] + join + 1e-9:
+            out[-1] = (out[-1][0], max(out[-1][1], e))
+        else:
+            out.append((s, e))
+    return out
+
+
+def _clip(span, window):
+    s, e = max(span[0], window[0]), min(span[1], window[1])
+    return (s, e) if e > s else None
+
+
+def _text_items(project, objects):
+    """字の項目を作る唯一の場所。戻り値 (項目のリスト, 読み上げる字があるか)。
+
+    項目は {text, spans, spoken, skim, obj, part, size}（spans はタイムラインの秒の区間）:
+    - text(): 文は _text_spec["content"]（typewriter・counter・progress_bar は外す）。
+      narrate の字幕は _text_spec["spoken"] が True
+    - subtitles(): .srt / .vtt の時刻行ごと（読み上げる字）。karaoke() は _text_spec["cues"] の
+      行ごと。外から渡した .ass と読めないファイルは項目にしない（読み上げる字がある印だけ残す）
+    - text_image(): _text_image["content"]
+    - obj.part(text=…): 区間は at〜until（Object の頭からの秒。省略は全区間）。時間を変える op の
+      Object と web の Object の part は見ない
+    区間は Object の見えている区間で切る。判定できない Object は項目にしない。"""
+    items = []
+    has_spoken = False
+    for obj in objects:
+        if getattr(obj, "_video_deleted", False):
+            continue
+        spec = getattr(obj, "_text_spec", None)
+        image = getattr(obj, "_text_image", None)
+        parts = [p for p in (getattr(obj, "_parts", None) or ())
+                 if isinstance(p.get("text"), str) and p["text"].strip()]
+        kind = spec.get("kind") if spec is not None else None
+        if kind == "subtitles":
+            has_spoken = True
+        if kind not in ("text", "subtitles") and image is None and not parts:
+            continue
+        window = _obj_window(project, obj)
+        if window is None:
+            continue
+        base = dict(obj=obj, part=None, skim=False)
+        if kind == "text":
+            content = str(spec.get("content", ""))
+            spoken = True if spec.get("spoken") else None
+            items.append(dict(base, text=content, spans=[window], spoken=spoken,
+                              size=getattr(spec.get("size"), "value", None)))
+        elif kind == "subtitles":
+            cues = spec.get("cues")
+            if cues is None:
+                path = str(spec.get("srt", ""))
+                cues = (_read_cues(path)
+                        if os.path.splitext(path)[1].lower() in (".srt", ".vtt") else [])
+            for t0, t1, text in cues:
+                span = _clip((float(t0), float(t1)), window)
+                if span is not None:
+                    items.append(dict(base, text=str(text), spans=[span], spoken=True,
+                                      size=None))
+        if image is not None:
+            items.append(dict(base, text=str(image.get("content", "")), spans=[window],
+                              spoken=None, size=image.get("size_min")))
+        if parts and not _has_time_shift(obj) and not getattr(obj, "_web_source", None):
+            start, end = window
+            for p in parts:
+                at = p.get("at")
+                until = p.get("until")
+                span = _clip((start + (at or 0.0),
+                              start + until if until is not None else end), window)
+                if span is None:
+                    continue
+                items.append(dict(obj=obj, part=p["name"], text=p["text"], spans=[span],
+                                  spoken=p.get("spoken"), skim=bool(p.get("skim")),
+                                  size=p.get("size")))
+    if any(it["spoken"] for it in items):
+        has_spoken = True
+    return items, has_spoken
+
+
+def _spoken_of(values):
+    """まとめた項目の spoken（True が1つでもあれば True、無くて False があれば False、ほかは None）"""
+    if any(v is True for v in values):
+        return True
+    if any(v is False for v in values):
+        return False
+    return None
+
+
+def _merge_items(items, fps):
+    """字数の数え方で同じ文の項目を1つにし、行を足す字（前方一致）を一番長い姿へまとめる。
+
+    戻り値の項目は {norm, chars, text, spans, spoken, skim, obj, part}（spans は和）。"""
+    join = _JOIN_FRAMES / float(fps or 30)
+    groups = {}
+    for it in items:
+        norm = _norm_text(it["text"])
+        if not norm:
+            continue
+        groups.setdefault(norm, []).append(it)
+    merged = []
+    for norm, members in groups.items():
+        members.sort(key=lambda it: min(s for s, _e in it["spans"]))
+        head = members[0]
+        merged.append({
+            "norm": norm, "chars": _char_count(norm), "text": head["text"],
+            "spans": _union([sp for it in members for sp in it["spans"]], join),
+            "spoken": _spoken_of([it["spoken"] for it in members]),
+            "skim": all(it["skim"] for it in members),
+            "obj": head["obj"], "part": head["part"]})
+    # 行を足す字: 短い方から、前方一致する長い項目の出る join 前まで見えていれば、長い方へまとめる
+    merged.sort(key=lambda m: (len(m["norm"]), m["spans"][0][0]))
+    alive = [True] * len(merged)
+    for i, a in enumerate(merged):
+        best = None
+        for j in range(i + 1, len(merged)):
+            b = merged[j]
+            if not alive[j] or len(b["norm"]) <= len(a["norm"]):
+                continue
+            if not b["norm"].startswith(a["norm"]):
+                continue
+            b0 = b["spans"][0][0]
+            if any(s <= b0 + 1e-9 and e >= b0 - join - 1e-9 for s, e in a["spans"]):
+                best = j
+                break   # 長さの昇順なので、最初に当たるのが一番短い長い項目
+        if best is None:
+            continue
+        b = merged[best]
+        b["spans"] = _union(a["spans"] + b["spans"], join)
+        b["spoken"] = _spoken_of([a["spoken"], b["spoken"]])
+        b["skim"] = a["skim"] and b["skim"]
+        alive[i] = False
+    return [m for m, ok in zip(merged, alive) if ok]
+
+
+def _overlaps(a, b):
+    return any(s1 < e2 and s2 < e1 for s1, e1 in a for s2, e2 in b)
+
+
+def _infer_spoken(item, merged):
+    """spoken=None の項目が読み上げる字か（見えている間に重なる読み上げる字をつないだ文との一致度）。
+
+    一致度は difflib.SequenceMatcher(autojunk=False) の3字以上の一致ブロックの和 ÷ 自分の字の数
+    （_norm_text の後の字の数）。0.5 以上なら読み上げる字（指摘を減らす向きにだけ使う）。"""
+    if item["spoken"] is not None:
+        return item["spoken"]
+    voices = sorted((m for m in merged if m["spoken"] and m is not item
+                     and _overlaps(m["spans"], item["spans"])),
+                    key=lambda m: m["spans"][0][0])
+    if not voices:
+        return False
+    other = "".join(m["norm"] for m in voices)
+    sm = difflib.SequenceMatcher(None, item["norm"], other, autojunk=False)
+    hit = sum(b.size for b in sm.get_matching_blocks() if b.size >= _SPOKEN_BLOCK_MIN)
+    return hit / len(item["norm"]) >= _SPOKEN_MATCH_RATIO
+
+
+def _short_text(text, n=20):
+    text = str(text).replace("\n", " ")
+    return text[:n] + ("…" if len(text) > n else "")
+
+
+def _audit_brief(project, objects, findings, rules):
+    """text-too-brief: 読み上げない字（skim を除く。6 字以上）の見えている秒が min_show 未満。
+
+    見えている秒は区間の和（2コマ以下の切れ目はつなぐ）を動画の総尺の中で数える。"""
+    items, _has_spoken = _text_items(project, objects)
+    if not items:
+        return
+    merged = _merge_items(items, project.fps)
+    total = _project_total_duration(project) or float("inf")
+    min_show = float(rules["min_show"])
+    for m in merged:
+        if m["skim"] or m["spoken"] or m["chars"] < _TIMED_MIN_CHARS:
+            continue
+        spans = [sp for sp in (_clip(sp, (0.0, total)) for sp in m["spans"]) if sp]
+        if not spans:
+            continue    # 一度も映らない（outside-duration が知らせる）
+        seconds = sum(e - s for s, e in spans)
+        if seconds >= min_show - 1e-9:
+            continue
+        if _infer_spoken(m, merged):
+            continue
+        where = _obj_label(m["obj"]) + (f" の部品 '{m['part']}'" if m["part"] else "")
+        findings.append(_finding(
+            "info", "text-too-brief",
+            f"{where}: '{_short_text(m['text'])}'（{m['chars']:g} 字）は {_floor_cs(seconds):.2f} 秒しか"
+            f"見えません（読み上げない字は {min_show:g} 秒以上を目安に。"
+            f"流し読みでよい字・読み上げる字は part(skim=True / spoken=True) で申告するか、"
+            f"configure(audit={{'levels': …}}) で下げる）",
+            obj=m["obj"], start=spans[0][0], end=spans[-1][1], part=m["part"],
+            data={"chars": m["chars"], "seconds": round(seconds, 6), "min_show": min_show}))
+
+
+def _floor_cs(seconds):
+    """表示用に秒を 0.01 秒へ切り捨てる（0.999 秒を「1.00 秒しか」と出さない。浮動小数の端は 1e-6 で吸う）"""
+    return math.floor(seconds * 100 + 1e-6) / 100
+
+
+# --- 指摘の表・設定・仕上げ ---------------------------------------------------
+
+# code → 既定の重さ（両方出す code は重い方。configure(audit={"levels": …}) が全 code に効く）。
+# code を足す段はここと manifest_data.py の Project.audit の表に足す
+_CODES = {
+    "quality-hint-ignored": "info",
+    "text-too-small": "warning",
+    "text-no-decoration": "warning",
+    "offscreen-placement": "warning",
+    "text-overflow": "warning",
+    "outside-duration": "warning",
+    "font-missing-glyph": "warning",
+    "audio-overlap-no-duck": "warning",
+    "bgm-loop": "info",
+    "bgm-too-short": "warning",
+    "no-normalize-audio": "info",
+    "web-content-uninspected": "info",
+    "morph-sdf-crossfade": "warning",
+    "cue-approx": "info",
+    "text-too-brief": "info",
+}
+
+# 規則の数の既定（configure(audit=) のキー。levels のほかに、その規則を入れた段が足す）
+_DEFAULT_RULES = {"min_show": 1.0}
+
+_LEVELS = ("warning", "info", "off")
+
+
+def _merge_rules(current, value):
+    """configure(audit=value) を検証し、current に足し込んだ新しい設定を返す。
+
+    None は既定へ戻す（{}）。キーごとに足し込み、levels は code ごとに足し込む。
+    ValueError: dict でない・不明なキー / code・levels の値が 'warning' / 'info' / 'off' 以外・
+    数が正の有限数でない。"""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(
+            f"configure: audit は dict か None で指定してください: {value!r}"
+            f"（例: audit={{'levels': {{'text-too-brief': 'off'}}, 'min_show': 1.5}}）")
+    keys = ("levels",) + tuple(_DEFAULT_RULES)
+    unknown = sorted(k for k in value if k not in keys)
+    if unknown:
+        raise ValueError(
+            f"configure: audit の不明なキー: {', '.join(map(str, unknown))}"
+            f"（使えるキー: {', '.join(keys)}）")
+    merged = {k: v for k, v in (current or {}).items() if k != "levels"}
+    levels = dict((current or {}).get("levels") or {})
+    if "levels" in value:
+        lv = value["levels"]
+        if not isinstance(lv, dict):
+            raise ValueError(
+                f"configure: audit の levels は {{code: 'warning' | 'info' | 'off'}} の dict で"
+                f"指定してください: {lv!r}")
+        for code, level in lv.items():
+            if code not in _CODES:
+                raise ValueError(
+                    f"configure: audit の levels に不明な code: {code!r}"
+                    f"（使える code: {', '.join(sorted(_CODES))}）")
+            if level not in _LEVELS:
+                raise ValueError(
+                    f"configure: audit の levels['{code}'] は 'warning' / 'info' / 'off' の"
+                    f"どれかです: {level!r}")
+            levels[code] = level
+    for key in _DEFAULT_RULES:
+        if key not in value:
+            continue
+        v = value[key]
+        if (isinstance(v, bool) or not isinstance(v, (int, float))
+                or not math.isfinite(v) or v <= 0):
+            raise ValueError(f"configure: audit の {key} は正の有限数で指定してください: {v!r}")
+        merged[key] = float(v)
+    if levels:
+        merged["levels"] = levels
+    return merged
+
+
+def _rules(project):
+    """既定（_DEFAULT_RULES）に configure(audit=) の設定を重ねた規則（levels は dict）"""
+    custom = getattr(project, "_audit_rules", None) or {}
+    rules = dict(_DEFAULT_RULES)
+    rules.update((k, v) for k, v in custom.items() if k != "levels")
+    rules["levels"] = dict(custom.get("levels") or {})
+    return rules
+
+
+def _obj_extra(project, obj, refs):
+    """Object に付く指摘の start・end（見えている区間）・ref（名札の ID）。決まらないものは入れない"""
+    extra = {}
+    start = getattr(obj, "start_time", None)
+    if isinstance(start, (int, float)) and not isinstance(start, bool):
+        extra["start"] = float(start)
+        window = _obj_window(project, obj)
+        if window is not None:
+            extra["end"] = window[1]
+    ref = refs.get(id(obj))
+    if ref is not None:
+        extra["ref"] = ref
+    return extra
+
+
+def _finish(project, findings, rules):
+    """Object の start・end・ref を足し（extra に無いものだけ）、levels を当てる（'off' は除く）"""
+    refs = _object_ids(project)   # 読むだけの純関数。壊れたら黙って ref を落とさず止める
+    levels = rules["levels"]
+    out = []
+    for f in findings:
+        obj = f.pop("_obj", None)
+        if obj is not None:
+            for k, v in _obj_extra(project, obj, refs).items():
+                f.setdefault(k, v)
+        level = levels.get(f["code"])
+        if level == "off":
+            continue
+        if level is not None:
+            f["severity"] = level
+        out.append(f)
+    return out
 
 
 def audit_project(project, *, transparent=False):
@@ -973,6 +1408,7 @@ def audit_project(project, *, transparent=False):
     text-no-decoration を「単色の背景の上」として info へ格下げしない。
     単独の p.audit() は出力先を知らないので False（不透明な出力を仮定）。
     """
+    rules = _rules(project)
     findings = []
     objects = [o for o in project.objects
                if getattr(o, "media_type", None) is not None]
@@ -987,7 +1423,30 @@ def audit_project(project, *, transparent=False):
     _audit_web(objects, findings)
     _audit_morph(objects, findings)
     _audit_cues(project, findings)
-    return findings
+    _audit_brief(project, objects, findings, rules)
+    return _finish(project, findings, rules)
+
+
+def _clock(t):
+    """秒を「分:秒.1桁」（1時間以上は「時:分:秒.1桁」）にする"""
+    tenths = int(round(float(t) * 10))
+    sign = "-" if tenths < 0 else ""
+    m, d = divmod(abs(tenths), 600)
+    h, m = divmod(m, 60)
+    sec = f"{d // 10:02d}.{d % 10}"
+    return f"{sign}{h}:{m:02d}:{sec}" if h else f"{sign}{m:02d}:{sec}"
+
+
+def format_finding(f):
+    """指摘1件の1行（「⚠ [code] 03:12.4–03:14.0 文」。時刻は start / end があるときだけ）。
+
+    format_report と strict の一覧（p.audit(strict=True)・render(strict=True)）が使う。"""
+    mark = {"warning": "⚠", "info": "・"}.get(f.get("severity"), "?")
+    when = ""
+    start, end = f.get("start"), f.get("end")
+    if start is not None:
+        when = _clock(start) + (f"–{_clock(end)}" if end is not None else "") + " "
+    return f"{mark} [{f['code']}] {when}{f['message']}"
 
 
 def format_report(findings):
@@ -996,7 +1455,6 @@ def format_report(findings):
         return "audit: 指摘はありません ✓"
     lines = [f"audit: {sum(1 for f in findings if f['severity'] == 'warning')} warning / "
              f"{sum(1 for f in findings if f['severity'] == 'info')} info"]
-    mark = {"warning": "⚠", "info": "・"}
     for f in findings:
-        lines.append(f"  {mark.get(f['severity'], '?')} [{f['code']}] {f['message']}")
+        lines.append(f"  {format_finding(f)}")
     return "\n".join(lines)

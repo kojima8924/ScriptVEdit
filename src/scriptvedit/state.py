@@ -29,7 +29,7 @@ def _detect_media_type(path):
 # --- configure許可キー ---
 
 _CONFIGURE_KEYS = {"width", "height", "fps", "duration", "background_color",
-                   "preset", "encoder", "parallel", "draft_web_fps"}
+                   "preset", "encoder", "parallel", "draft_web_fps", "audit"}
 
 # 出力プリセット: name -> (width, height, fps)
 _PRESETS = {

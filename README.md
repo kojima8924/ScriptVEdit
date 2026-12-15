@@ -156,6 +156,14 @@ p.audit()                             # 品質チェック（文字が小さい�
 `p.inspect()` 自身はレイヤーを実行しない。`render()`（`dry_run=True` でよい）か
 `p.audit()` より前に呼ぶと、ガントチャートではなく `p.layer()` の登録情報だけの表になる。
 
+`p.audit()` の指摘は `{severity, code, message}` に、あるものだけ `start`・`end`（タイムラインの秒）・
+`ref`（名札の ID）・`part`（部品名）・`data` が付き、`⚠ [code] 00:01.5–00:02.0 文` の形で表示される。
+読み上げない字（6 字以上）が 1 秒未満しか見えないと `text-too-brief`（info）。字幕（`subtitles`・
+`karaoke`・`narrate` の字幕）と `obj.part(text=…, spoken=True)` は読み上げる字、`part(skim=True)` は
+流し読みでよい字として外す。code ごとの重さと規則の数は
+`p.configure(audit={"levels": {"text-too-brief": "off"}, "min_show": 1.5})` で変える
+（levels は全 code に効き、strict と render の要約にも効く。`audit=None` で既定へ戻す）。
+
 ```
 python -m scriptvedit describe --format md   # 全機能のカタログ（41 Effect / 101 Expr）
 python -m scriptvedit watch main.py          # ファイル変更を監視して自動再レンダ

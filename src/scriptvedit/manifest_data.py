@@ -949,6 +949,11 @@ _MANIFEST_PARAM_META = {
     ("Project.configure", "draft_web_fps"): {
         "type": "number", "default": None, "min": 1,
         "desc": "draft レンダ時の web クリップの fps 上限"},
+    ("Project.configure", "audit"): {
+        "type": "dict", "default": None,
+        "desc": "p.audit() の設定。キーは levels（{code: 'warning' | 'info' | 'off'}。全 code に効く）と"
+                "min_show（読み上げない字が見えているべき秒。既定 1.0）。呼ぶたびにキーごと"
+                "（levels は code ごと）に足し込み、None で既定へ戻す。出力・鍵には効かない"},
     ("Project.render", "video_segments"): {
         "type": "list", "default": None,
         "desc": "書き出し済みの映像区間（h264 .mp4 のパスの列）。-c copy で結合し、"
@@ -1584,6 +1589,22 @@ _MANIFEST_NOTES = {
                   "beats / onsets は秒。keyframes の時刻は u（0..1）なので、"
                   "scriptvedit.beat.beats_to_keyframes へ渡す前に表示尺で割る"
                   "（beats_to_keyframes は単位を変換しない）"],
+    "Project.audit": [
+        "指摘は {severity, code, message} に、あるものだけ start・end（タイムラインの秒）・"
+        "ref（名札の ID）・part（部品名）・data（字数・秒・基準など）。表示は「⚠ [code] 分:秒–分:秒 文」",
+        "code（既定の重さ）: quality-hint-ignored（info）・text-too-small（warning / info）・"
+        "text-no-decoration（warning / info）・offscreen-placement（warning）・text-overflow（warning）・"
+        "outside-duration（warning）・font-missing-glyph（warning）・audio-overlap-no-duck（warning）・"
+        "bgm-loop（info）・bgm-too-short（warning）・no-normalize-audio（info）・"
+        "web-content-uninspected（info）・morph-sdf-crossfade（warning）・cue-approx（info）・"
+        "text-too-brief（info）",
+        "text-too-brief: 読み上げない字（6 字以上。区切り・句読点・制御文字を除き、ASCII の英数字は"
+        "0.5 字）が min_show 秒（既定 1.0）未満しか見えない。字の項目は text()・subtitles() の"
+        ".srt / .vtt の行・karaoke() の行・text_image()・obj.part(text=)。読み上げる字（narrate の字幕・"
+        "subtitles・karaoke・part(spoken=True)）と part(skim=True) は外す。spoken=None の字は、"
+        "重なって見える読み上げる字との一致度が 0.5 以上なら読み上げる字とみなす",
+        "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
+        "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"
                         "後に呼ぶ。前に呼ぶとガントチャートではなく p.layer() の登録情報だけの表になる"],
     "Project.layer": ["priority が同じレイヤーは p.layer() を呼んだ順に重なり、後が上"
