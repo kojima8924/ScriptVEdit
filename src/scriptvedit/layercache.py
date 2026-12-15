@@ -270,12 +270,12 @@ def _get_layer_data(project, spec_index):
     アンカーは**正規リゾルバ(_resolve_anchors)が解決済みの project._anchors**
     から「このレイヤーが定義した名前」だけを切り出す。所有レイヤーは
     timeline.py の _register_anchor_owner が _anchor_defined_in に記録済みで、
-    明示 anchor() も time(name=) の生成アンカー（X.start / X.end）も
-    scene:X / scene:X.end も同じ経路を通る。他レイヤーのアンカーを混ぜると、
+    明示 anchor() も名札の生成アンカー（X.start / X.end）も
+    場面の X.start / X.end も同じ経路を通る。他レイヤーのアンカーを混ぜると、
     キャッシュ再生時に「そのレイヤーが定義していない時刻」まで復元してしまう。
 
     以前はここに独自の時刻走査があり、_AnchorMarker / _ScenePad / _advance
-    しか解釈しなかった。time(name=) が生む X.start・X.end、`@`
+    しか解釈しなかった。名前つきの Object が生む X.start・X.end、`@`
     (_fixed_start)、`>>`(_start_after)、until() を一切扱わないため、
     正規リゾルバが {'A.start': 0, 'A.end': 2} を出す構成でも anchors.json へ
     空の辞書を書いていた。その結果 cache='make' したレイヤーを cache='use'

@@ -34,7 +34,8 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
 - **タイムラインの順次カーソルはレイヤーごとに 0 秒へリセットされる**
   （`project.py` の `_resolve_anchors`）。**レイヤー内は順次・レイヤー間は並行**で、
   総尺は全レイヤーの最大値。別レイヤーのものを後ろに置きたいときは
-  `pause.time()` / `obj @ t`（`@ "名前.end"` も可）/ `time(name=...)` + `pause.until("名前.end")` を使う。
+  `pause.time()` / `obj @ t`（`@ "名前.end"` も可）/ 名札 `obj.tag("名前")` + `pause.until("名前.end")`
+  （場面なら `scene("名前")` の `"名前.end"`）を使う。
   `a >> b` は**同じレイヤーの中だけ**（先行 Object を変数で参照するが、レイヤー .py は
   それぞれ別の名前空間で exec されるので別レイヤーの Object は見えない）。
   これは DSL で最も事故が多い規則なので `describe` の constraints
@@ -796,7 +797,7 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
   `layercache.py` の `_get_layer_data` が独自にタイムラインを走査するのではなく、
   正規リゾルバが解決した `self._anchors` から `_anchor_defined_in`（所有レイヤー）で
   そのレイヤー分だけを取る。**アンカー解決のロジックを二重実装しないこと**
-  （旧実装は `time(name=)` の `X.start`/`X.end`・`@`・`>>`・`until` を落として空の
+  （旧実装は名前つきの Object の `X.start`/`X.end`・`@`・`>>`・`until` を落として空の
   メタを書いていた）。
 - **部分レンダの `cache='make'` は計画時に拒否する。** 部分的な web 素材を全編用に保存しない。
   Object の priority 上書きでレイヤー外との重なり順が変わる場合もキャッシュを拒否する。
@@ -1237,21 +1238,22 @@ segments → parallel の一方向で、逆向きにしない）。
   前の値を据え置く）、収束後の読み手（`check_unresolved` の検査・`chapters._resolve_marker_time`・audit）は
   `partial=False`（未定義は候補つき・0 秒より前・循環・タイムラインに無い持ち主は RuntimeError、型違いは
   TypeError）。`allow_negative=True` は `pause.until` の検査だけ（目標がカーソルより前なら間を空けないだけなので、
-  0 秒より前も止めない。前からの決まりで、名前 + offset の形を base M3 で `cue(名前) + 秒` に直しても変わらない）。
+  0 秒より前も止めない。前からの決まりで、base M3 で until の offset 引数を消して `cue(名前) + 秒` に直しても変わらない）。
   **領域ごとの解決関数や時刻のタプルを作らない**（カメラ・mute も `_require_when` と `_abs_seconds` を呼ぶ）。
   受け口の検証は `timeline._require_when(fn, name, value)`（数値は 0 以上の有限、名前は空でない str、Cue）。
 - **秒の型（int / float）は書き方で決まり、同じ時刻なら同じコマンドの文字列にする**（型が違うと `d=3` と
   `d=3.0` のように文字列が変わり、同じ絵なのに render_key・スナップショットが変わる）。Cue を使わない書き方は
-  前と同じ式: `@ 数値` は `float(数値)`、`@ "名前"` は `_anchors` の値そのまま、`until("名前", offset)` は
-  `Cue(名前, None, offset)` で持って「`_anchors` の値 + offset」（offset の既定 0.0 も足す）。Cue はこれに
+  前と同じ式: `@ 数値` は `float(数値)`、`@ "名前"` は `_anchors` の値そのまま、`until("名前")` は
+  `Cue(名前, None, 0.0)` で持って「`_anchors` の値 + 0.0」（until に offset 引数は無い。ずらしは
+  `until(cue(名前) + 秒)`。base M3 で消した）。Cue はこれに
   合わせる: Cue の offset の既定は **int の 0**（ずらしを書かない Cue を解いた秒は端・アンカーの値の型のまま）、
   `@`・`anchor(名前, at=)` は `timeline._placement_value`（数値とずらしのある Cue は float、名前とずらしの無い
   Cue は値そのまま。`@ "a.end"`・`@ cue("a.end")`・`@ a.end` が同じ、`@ 3`・`@ (a.end + 1)` が同じ）、
-  until は `timeline._until_target` が Cue にも offset（既定 0.0）を必ず足す（`until(a.end)` と
-  `until("a.end")` が同じ float）。数値の `@ 2` と名前の `@ "a.end"` が同じ秒で型が違うのは前から。
+  until は `timeline._until_target` が Cue にも数値にも 0.0 を必ず足す（`until(a.end)` と
+  `until("a.end")`、`until(cue("a.end") + 1)` と `until(a.end + 1)` が同じ float）。数値の `@ 2` と名前の `@ "a.end"` が同じ秒で型が違うのは前から。
   回帰は `tests/test_cue.py` の `test_same_time_gives_same_commands`（dry_run のコマンドまで比べる）。
 - repr（＝ `_sig()`）はアドレスを出さない（`_layer_structure_signature` が until を repr で比べる）。
-  Object の Cue は「<名札の ID か time(name=) の名前 か #n>.<端>±<秒 小数6桁>」、アンカー名の Cue は「<アンカー名>±<秒>」
+  Object の Cue は「<名札の ID か #n>.<端>±<秒 小数6桁>」、アンカー名の Cue は「<アンカー名>±<秒>」
   （点の時刻なので端を付けない。`q2.end` のように名前が端を含み、名前つきの Object の `b.end` と
   `cue("b.end")` は同じ repr になる）。`#n` はレイヤーの1回の実行の中で Cue の持ち主になった順
   （`timeline._cue_number`。`Project._exec_layer` が `_cue_no_next` を 0 に戻す。キャッシュ再生で前のレイヤーを
@@ -1276,7 +1278,7 @@ segments → parallel の一方向で、逆向きにしない）。
   連結の位置へ黙って固定された）。
 - `_detect_start_after_cycles` は開始時刻の依存を1本の鎖でたどる（`timeline._start_dependency`）:
   `_sequence_slot`・字幕の `_timeline_owner`・`>>`・`@` と `anchor(名前, at=)` の時刻（Object の Cue なら持ち主、
-  アンカー名・アンカー名の Cue なら、その名前を定義した anchor() のマーカーか time(name=)・名札の Object
+  アンカー名・アンカー名の Cue なら、その名前を定義した anchor()・場面のマーカーか名札の Object
   （audio_sequence に消費された音声の名札も。`timeline._offline_tag_owners`）。
   表は `timeline._anchor_definers`）。名前の先までたどらないと、値が動かない循環（`a @ cue('x')` と
   `anchor('x', at=a.start)`）を固定点反復が初期値（0 秒）のまま「収束した」と受け取る。
@@ -1293,7 +1295,14 @@ segments → parallel の一方向で、逆向きにしない）。
   `_layer_markers` は `_reset_runtime_state` で空にしない（空にすると `_markers` に残った分を外せなくなる）。
 - 場面: `Scene.__enter__` が `proj._scenes` に登録し、文脈のスタック（`context.py` の `push_scope` /
   `pop_scope`。レイヤーの実行の頭で `swap_scope([])` し、from_project の子へ持ち込まない）に積む。
-  `__exit__` は例外でも文脈を戻す。`scene.start` / `end` / `at` は名前（`scene:名前` / `scene:名前.end`）の Cue。
+  `__exit__` は例外でも文脈を戻す。場面の頭と終わりはアンカー「ID.start」「ID.end」（ID は `Scene.__init__` で
+  名札と同じく文脈＋名前。`timeline._tag_id`）で、`scene.start` / `end` / `at` はその名前の Cue。場面の ID は
+  名札の ID と同じ名前空間（`__enter__` が `timeline._register_tag_id` に載せる。同じ文脈の名札の葉・場面の名前と
+  重なれば ValueError）。古い `scene:名前` を引くと、未定義のアンカーの RuntimeError に今の名前の候補が付く
+  （`timeline._anchor_hint`。エラーの文だけで、古い名前を解く分岐は作らない）。
+  duration の省略は `_ScenePad(target_duration=None)`: `_resolve_anchors` が場面の終わり（順次カーソル）を
+  µs へ丸め、次のコマの格子へ切り上げた所（`project._scene_grid_end`。fps は `_fps_fraction`）まで詰め、カーソルを
+  その格子の秒にそろえる。明示の duration と場面の頭は動かさない。回帰は `tests/test_scene_anchors.py`。
 
 ### 名札と部品（`obj.tag` / `with tag` / `obj.part`。`nametags.py`）
 
@@ -1308,14 +1317,15 @@ segments → parallel の一方向で、逆向きにしない）。
   差し替えで media_type が変わっても自動の葉が変わらないように、作ったときに控える。
 - **ID = 文脈＋葉**。文脈は `with scene(...)`（Scene）と `with tag(名前, **info):`（`timeline._TagScope`）の
   入れ子で、同じ文脈のスタック（`context.py` の `_scope`）に積む。葉は空でない str で `/`・`:` を含まない
-  （`timeline._require_tag_name`）。明示の葉の重複は `timeline._register_tag_owner` が ValueError で止める
+  （`timeline._require_tag_name`）。明示の葉の重複は `timeline._register_tag_id` が ValueError で止める
+  （場面の名前も同じ表に載る）
   （アンカーと同じ2段: 同じレイヤーの1回の実行は `Project._layer_tag_sites`（`_exec_layer` が空にする）、別の
   レイヤーは `Project._tag_defined_in`）。通れば「ID.start」「ID.end」を `_register_anchor_owner` に載せ、
-  `_resolve_anchors` が `timeline._item_anchor_bases`（`time(name=)` の名前と名札の ID）の両方を張る。
+  `_resolve_anchors` が `timeline._item_anchor_bases`（名札の ID）を張る。
   循環の検出の表（`_anchor_definers`）も同じ関数を読む。別の名前への付け替えは ValueError（古いアンカーを
   残さないため）。`with tag` の文脈はアンカーを張らない。場面の名前も ID の段になるので、`Scene.__init__` が
   同じ `_require_tag_name`（`what="場面の名前"`）で検証する（`scene("s/x")` が `scene("s")` の中の `with tag("x")`
-  と同じ ID を作らないように。`scene:名前` のアンカーの扱いは base M3 で直す）。
+  と同じ ID を作らないように）。場面のアンカーも「ID.start」「ID.end」（§5「Cue」の場面）。
 - **タイムラインに無い名札の Object**: `_register_tag_owner` はパスごとの `Project._tag_owners`（ID → Object。
   Plan / Render のパスの頭で空にする）にも控える。audio_sequence に消費された音声（`_sequence_slot` を持つ）の
   名札は、`_resolve_anchors` が反復の中で `timeline._offline_tag_owners` から「ID.start」「ID.end」を

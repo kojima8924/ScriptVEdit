@@ -170,7 +170,7 @@ def _item_row(item, project):
         return {
             "kind": kind,
             "label": ("pause" if kind == "pause"
-                      else f"scene:{getattr(item, 'scene_name', '?')} パディング"),
+                      else f"scene('{getattr(item, 'scene_name', '?')}') パディング"),
             "source": None,
             "media_type": "pause",
             "start": start,
@@ -179,7 +179,6 @@ def _item_row(item, project):
             "transforms": [], "effects": [], "audio_effects": [],
             "save_ops": [], "cp_predictions": [],
             "from_cache": False,
-            "anchor_name": None,
             "until": _when_label(getattr(item, "_until", None)),
             "advance": True,
             "video_deleted": False, "audio_deleted": False,
@@ -211,7 +210,6 @@ def _item_row(item, project):
         "save_ops": save_ops,
         "cp_predictions": cp_preds,
         "from_cache": from_cache,
-        "anchor_name": getattr(item, "_anchor_name", None),
         "until": _when_label(getattr(item, "_until", None)),
         "advance": getattr(item, "_advance", True),
         "video_deleted": getattr(item, "_video_deleted", False),
@@ -422,8 +420,6 @@ def report_text(project):
             end = (row["start"] + row["duration"]
                    if isinstance(row["duration"], numbers.Real) else None)
             flags = []
-            if row["anchor_name"]:
-                flags.append(f"name={row['anchor_name']}")
             if row["until"]:
                 flags.append(f"until={row['until']}")
             if not row["advance"]:
@@ -659,8 +655,6 @@ def _bar_tooltip(row):
     for op_name, path, exists in row["cp_predictions"]:
         lines.append(f"  {'[済]' if exists else '[未]'} {op_name} → {path}")
     flags = []
-    if row["anchor_name"]:
-        flags.append(f"アンカー名: {row['anchor_name']}")
     if row["until"]:
         flags.append(f"until: {row['until']}")
     if not row["advance"]:

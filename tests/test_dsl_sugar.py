@@ -134,7 +134,7 @@ def test_at_anchor_name():
     p = _mk()
     src = asset("video/clip_with_audio.mp4")
     a = Object(src)[0:2]
-    a.time(2, name="head")
+    a.tag("head").time(2)
     b = Object(src)[0:1] @ "head.end"
     _resolve(p)
     assert b.start_time == 2.0
@@ -214,7 +214,7 @@ def test_until_from_floating_start():
     p = _mk()
     src = asset("video/clip_with_audio.mp4")
     a = Object(src)[0:2]
-    a.time(2, name="head")
+    a.tag("head").time(2)
     b = Object(src) @ 1
     b.until("head.end")     # 1〜2 → dur=1
     _resolve(p)

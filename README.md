@@ -101,7 +101,7 @@ myvideo/
 
 生成される雛形は、そのまま `p.audit()` の warning がゼロになるよう作ってある
 （文字には縁取りが付き、文字サイズと縁取り幅は `--width` / `--height` に比例する。基準は 1280x720）。
-explainer 雛形はレイヤーをまたぐ時間合わせを `time(name=...)` + `pause.until("名前.end")` で
+explainer 雛形はレイヤーをまたぐ時間合わせを名札 `obj.tag("名前")` + `pause.until("名前.end")` で
 書いており、**カーソルがレイヤーごとに0秒へ戻る**ことを前提にした正しい書き方の手本になっている。
 
 ### 2. 何が書いてあるのか
@@ -320,7 +320,7 @@ obj.time(6) <= move(x=0.5, y=0.5, anchor="center") \
 - `a >> b` ... b を a の終了直後に開始。`a >> pause.time(0.5) >> b` で間も置ける。
   先行アイテムの尺は `time()`・スライス・`until()` のいずれかで確定している必要がある。
   a は変数で参照するので**同じレイヤーの中だけ**で使える（別レイヤーの後ろへ置くなら
-  `time(name=...)` + `pause.until("名前.end")` か `@ "名前.end"`）
+  名札 `obj.tag("名前")` + `pause.until("名前.end")` か `@ "名前.end"`）
 - `obj * 3` ... 3回連続再生（映像はloop、音声はaloop。表示尺は実効尺×回数）。
   繰り返す区間は `*` を書いた時点の実効尺で確定する
 - `-obj` ... 逆再生（`reverse()` の糖衣。音声は反転されない・30秒上限は reverse と同じ）
@@ -820,36 +820,44 @@ oni.time(3) <= move(x=0.5, y=0.5, anchor="center")
 - `anchor(name, at=時刻)` ... その時刻（秒・アンカー名・Cue）に名前付きマーカーを登録（語の時刻を別のレイヤーへ渡す）
 - `pause.time(N)` ... N秒間の非描画待機
 - `pause.until(name)` ... アンカー時刻まで非描画待機
-- `pause.until(name, offset=N)` ... アンカー時刻+offset秒まで待機
+- `pause.until(cue(name) + N)` ... アンカー時刻+N秒まで待機（ずらしは Cue で書く。offset 引数は無い）
 - `obj.until(name)` ... durationをアンカー時刻まで伸長
-- `obj.until(name, offset=N)` ... durationをアンカー時刻+offset秒まで伸長
+- `obj.until(cue(name) + N)` ... durationをアンカー時刻+N秒まで伸長
 - until・show_until・pause.until の時刻はアンカー名のほか、秒（数値）と Cue（`say.end + 0.8` 等）も受ける
 - `pause.until` の目標がカーソルより前なら間を空けない（0 尺。目標が 0 秒より前でも止めない）
 
 ```python
-# offset例: アンカーから0.5秒後まで待機
-pause.until("curtain_done", offset=0.5)
+# アンカーから0.5秒後まで待機
+pause.until(cue("curtain_done") + 0.5)
 
-# 負offset: アンカーの0.1秒前まで
-obj.until("curtain_done", offset=-0.1)
+# アンカーの0.1秒前まで
+obj.until(cue("curtain_done") - 0.1)
 ```
 
-### time(name=...)（自動 start/end アンカー）
+### 名札・場面の start/end アンカー
 
-`time()` に `name` を指定すると `X.start` と `X.end` アンカーが自動生成される。
+名札 `obj.tag("x")` を付けると `x.start` と `x.end` アンカーが自動生成される
+（場面の中なら ID は `場面/x` で、アンカーは `場面/x.start` / `場面/x.end`）。
+場面 `scene("名前")` も頭と終わりに `名前.start` / `名前.end` を張る。
 
 ```python
-obj.time(3, name="scene1")  # scene1.start=開始時刻, scene1.end=終了時刻
+obj.tag("scene1").time(3)   # scene1.start=開始時刻, scene1.end=終了時刻
 pause.until("scene1.end")    # scene1の終了を待つ
+
+with scene("導入"):          # duration の省略は中身の終わりをコマの格子へ切り上げた所まで
+    ...
+bgm.until("導入.end")        # 別のレイヤーからも場面の終わりで合わせる
 ```
 
 生成アンカー（`X.start` / `X.end`）は明示 `anchor()` と共通の重複管理に
 登録される。同名アンカーを**別レイヤー**で定義するとエラー
 （同一レイヤーファイルの再実行は許容）。**同じレイヤーの中**で同名アンカーを
-2回定義する（`anchor('x')` の2回、`time(name='x')` の2回、`anchor('x.start')` と
-`time(name='x')` の混在、同名 `scene()` の2回）と、定義した時点で
+2回定義する（`anchor('x')` の2回、`anchor('x.start')` と `tag('x')` の混在）と、定義した時点で
 「アンカー名 'x' はこのレイヤーで既に定義されています（3行目: …）」の ValueError になる。
-`anchor('x')` と `time(name='x')`（`x.start` / `x.end`）はキーが違うので共存できる。
+名札の名前（葉）と場面の名前は同じ名前空間で、同じ文脈の中で一意（`tag('x')` の2回、
+同名 `scene()` の2回、場面と名札の同名は ValueError）。
+`anchor('x')` と `tag('x')`（`x.start` / `x.end`）はキーが違うので共存できる。
+古い書き方（time() の name 引数・until の offset 引数・場面の古いアンカー名）は消した（`CHANGES.md` の base M3）。
 
 ### show / show_until（同時表示）
 
@@ -866,7 +874,7 @@ overlay_c.show(3, priority=10) <= move(x=0.5, y=0.5)       # priority指定可
 - `obj.show(duration)` ... current_timeを進めずにduration秒表示
 - `obj.show(duration, priority=N)` ... priority指定付き
 - `obj.show_until(name)` ... current_timeを進めずにアンカーまで表示
-- `obj.show_until(name, offset=N)` ... offset秒ずらし
+- `obj.show_until(cue(name) + N)` ... N秒ずらし
 
 ### 語への着地（Cue）
 
@@ -893,7 +901,8 @@ anchor("十二倍", at=say.at("十二倍"))   # 別のレイヤーへは名前�
 ```
 
 - 作り方: `obj.start` / `obj.end` / `obj.at(秒)`、`say.start` / `say.end` / `say.at(秒)` / `say.at("語", nth=0)`
-  （narrate の語り。持ち主は `say.audio`）、`scene.start` / `scene.end` / `scene.at(秒)`（場面の名前で持つ）、
+  （narrate の語り。持ち主は `say.audio`）、`scene.start` / `scene.end` / `scene.at(秒)`（場面のアンカー
+  `名前.start` / `名前.end` で持つ）、
   `cue("アンカー名")`
 - `Cue ± 秒` は Cue。同じ持ち主・同じ端の `Cue − Cue` は秒（float。`say.start` と `say.at(…)` は同じ端）。
   端や持ち主が違う引き算は `ValueError`（尺は `X.duration`）。`float(cue)`・比較は `TypeError`
@@ -907,15 +916,14 @@ anchor("十二倍", at=say.at("十二倍"))   # 別のレイヤーへは名前�
   語は、`cache="make"` のときキャッシュのメタに控えた語と秒から出す）
 - `audio_sequence` に入れた語りも、語の時刻は「連結の開始 + その語りの位置 + 語の秒」に解ける
   （連結に入れた音声を `time()`・`@` でタイムラインへ戻したら、戻した位置で解ける）
-- 未定義の名前（近い名前の候補つき）・0 秒より前・循環（`>>`・`@`・`anchor(名前, at=)`・`time(name=)` の
+- 未定義の名前（近い名前の候補つき）・0 秒より前・循環（`>>`・`@`・`anchor(名前, at=)`・名札の
   名前を通るものも）は、タイムラインを解くときに `RuntimeError`。`pause.until` だけは、目標がカーソルより前
   （0 秒より前を含む）なら間を空けない
 - 同じ時刻は、数値・名前・Cue のどれで書いても同じ秒に解ける。名前とずらしを書かない Cue
   （`@ "a.end"`・`@ cue("a.end")`・`@ a.end`）、数値とずらしを足した Cue（`@ 3`・`@ (a.end + 1)`）は、
-  それぞれ同じコマンドになる。until 系もどの書き方でも同じコマンド（名前と offset の形で、アンカーの値も
-  offset も整数のとき（`until("a.end", 1)` など）だけ、整数の秒になる）
-- Cue の repr は、Object の Cue が `#0.start+1.250000`（名札があれば `s/図.end-0.500000`、`time(name=)` の
-  名前があれば `intro.end-0.500000`）、
+  それぞれ同じコマンドになる。until 系はどの書き方でも 0.0 を足した float の秒で、同じコマンドになる
+  （`until("a.end")`・`until(a.end)`、`until(cue("a.end") + 1)`・`until(a.end + 1)`）
+- Cue の repr は、Object の Cue が `#0.start+1.250000`（名札があれば `s/図.end-0.500000`）、
   アンカー名の Cue が `q2.end+1.000000`（名前±秒。端は名前に含まれる）で、アドレスを出さない
   （Plan / Render の構造の比較を通る。`#n` はレイヤーの1回の実行の中で Cue の持ち主になった順）
 
@@ -1098,7 +1106,7 @@ NTSC の 24000/1001・30000/1001・60000/1001 の1フレームが整数 tick に
 |---|---|
 | `pause.time(6)` | レイヤー先頭を固定秒だけ空ける |
 | `obj @ 6` / `obj @ "intro.end"` | タイムラインの絶対時刻（またはアンカー）へ置く |
-| `time(name="intro")` + `pause.until("intro.end")` | **別レイヤーの尺に自動追従させる**（推奨） |
+| `obj.tag("intro")` + `pause.until("intro.end")`（場面なら `scene("intro")` の `"intro.end"`） | **別レイヤーの尺に自動追従させる**（推奨） |
 
 アンカー方式（`pause.until` / `@ "intro.end"`）だけが、先行レイヤーの尺を変えたときに後続が自動で追従する。
 `a >> b` は**同じレイヤーの中でしか使えない**（先行の Object を変数で参照する必要があるが、
@@ -1881,6 +1889,9 @@ b.series([(2021, 113), (2022, 160), (2023, 321)], kind="bar", values="{v:,}件")
 # シーン: with 内は相対時刻、シーンは時間軸上に順次配置される
 with scene("intro", 5, info={"src": "台本.md:3"}):   # info は中の Object の名札へ継ぐ（鍵には入らない）
     title.time(3) <= fade(lambda u: u)
+with scene("body"):        # duration の省略は中身の終わりをコマの格子へ切り上げた所まで
+    chart.time(4.2)
+# 場面の頭と終わりはアンカー "intro.start" / "intro.end"（別のレイヤーは pause.until("intro.end") など）
 
 # 部分レンダ: 時間窓 [start, end) のみ出力（式の t 基準は保持）
 p.render("clip.mp4", start=2.0, end=5.0)
@@ -1901,7 +1912,7 @@ p.export_chapters("chapters.txt")
 title_text = p.param("title", "デフォルト")   # --param title=... / SCRIPTVEDIT_PARAM_title
 ```
 
-- `grid(cols, rows, *, gap=0)` は画像素材のみ。`marker` は `render()` 時にチャプターとして埋め込まれる。`marker` の time にはアンカー名（`"q2.start"` / `"scene:導入"` 等）や Cue（`cue("答え") - 1.0` 等）も渡せ、レンダ時（タイムライン解決の後）に解決される。存在しない名前は候補つきの RuntimeError（アンカーの解決と同じ）
+- `grid(cols, rows, *, gap=0)` は画像素材のみ。`marker` は `render()` 時にチャプターとして埋め込まれる。`marker` の time にはアンカー名（`"q2.start"` / `"導入.start"` 等）や Cue（`cue("答え") - 1.0` 等）も渡せ、レンダ時（タイムライン解決の後）に解決される。存在しない名前は候補つきの RuntimeError（アンカーの解決と同じ）
 - `param` は `default` の型（int/float/bool）に合わせて文字列値を変換する（バッチ生成用）。`from_project` の親子で読んだ名前はまとめて使用済みとし、未使用のCLI上書きは一番外側の `render()` で検査する
 
 ### パスアニメーション・Expr拡張
@@ -2271,10 +2282,10 @@ d = testkit.frame_diff("a.png", "b.png", out_png="diff.png")     # mean_abs/max_
 
 | メソッド | シグネチャ | 説明 |
 |---------|----------|------|
-| `time` | `time(duration=None, *, name=None)` | 表示時間設定（動画/音声は省略で自動duration） |
-| `until` | `until(name, offset=0.0)` | durationをアンカー時刻+offset秒まで伸長 |
+| `time` | `time(duration=None)` | 表示時間設定（動画/音声は省略で自動duration。名前は `tag()`） |
+| `until` | `until(name)` | durationを時刻（アンカー名・秒・Cue）まで伸長（ずらしは `until(cue(name) + 秒)`） |
 | `show` | `show(duration, *, priority=None)` | current_timeを進めずに表示 |
-| `show_until` | `show_until(name, offset=0.0, *, priority=None)` | current_timeを進めずにアンカーまで表示 |
+| `show_until` | `show_until(name, *, priority=None)` | current_timeを進めずにアンカーまで表示 |
 | `compute` | `compute(duration=None)` | タイムライン外で素材生成（PNG、`duration` 指定時は FFV1 の .mkv） |
 | `length` | `length()` | 加工後の再生時間を返す（trim/atempo反映） |
 | `split` | `split()` | `(VideoView, AudioView)` を返す |

@@ -471,7 +471,6 @@ class Object:
         self.priority = 0
         # until() / show_until() の目標（アンカー名の Cue・秒・Cue。timeline._until_target）
         self._until = None
-        self._anchor_name = None
         self._advance = True
         self._fixed_start = None   # `obj @ t` の絶対配置（秒・アンカー名・Cue）
         self._start_after = None   # `a >> b` の直後連結（先行アイテム参照）
@@ -663,8 +662,11 @@ class Object:
             _register_object(proj, self)
             self._sequence_slot = None
 
-    def time(self, duration=None, *, name=None):
-        """表示時間を設定。省略時は加工後長(length())で自動決定（layer exec後に確定）"""
+    def time(self, duration=None):
+        """表示時間を設定。省略時は加工後長(length())で自動決定（layer exec後に確定）。
+
+        名前（アンカー「名前.start」「名前.end」）は obj.tag("名前") で付ける。
+        """
         if duration is None:
             if self.media_type in ("image", "text"):
                 raise TypeError(
@@ -676,31 +678,13 @@ class Object:
             self.duration = duration
             self._duration_auto = False
         self._duration_provisional = False
-        if name is not None:
-            # 生成アンカー（X.start / X.end）も明示 anchor() と同じ重複管理に
-            # 載せる（別レイヤーでの同名定義は last-write-wins にせずエラー。
-            # 同じレイヤー内の重複は行番号つき ValueError）
-            proj = current_project()
-            if proj is not None:
-                old = getattr(self, "_anchor_name", None)
-                if old is not None and old != name:
-                    # 同じ Object の名前の付け直し: 旧名は重複検査から外す
-                    _unregister_anchor_site(proj, f"{old}.start", self)
-                    _unregister_anchor_site(proj, f"{old}.end", self)
-                desc = f"time(name='{name}')"
-                _register_anchor_owner(proj, f"{name}.start", owner=self,
-                                       desc=desc, shown=name)
-                _register_anchor_owner(proj, f"{name}.end", owner=self,
-                                       desc=desc, shown=name)
-            self._anchor_name = name
         self._ensure_registered()
         return self
 
-    def until(self, name, offset=0.0):
-        """durationを時刻（アンカー名・秒・Cue）+ offset 秒まで伸長"""
-        _require_time("until", "offset", offset)
+    def until(self, name):
+        """durationを時刻（アンカー名・秒・Cue）まで伸長（ずらすのは until(cue(名前) + 秒)）"""
         _require_when("until", "name", name)
-        self._until = _until_target(name, offset)
+        self._until = _until_target(name)
         self._ensure_registered()
         return self
 
@@ -715,11 +699,10 @@ class Object:
         self._ensure_registered()
         return self
 
-    def show_until(self, name, offset=0.0, *, priority=None):
-        """current_timeを進めずに時刻（アンカー名・秒・Cue）+ offset 秒まで表示"""
-        _require_time("show_until", "offset", offset)
+    def show_until(self, name, *, priority=None):
+        """current_timeを進めずに時刻（アンカー名・秒・Cue）まで表示（ずらすのは show_until(cue(名前) + 秒)）"""
         _require_when("show_until", "name", name)
-        self._until = _until_target(name, offset)
+        self._until = _until_target(name)
         self._advance = False
         if priority is not None:
             self._priority_override = priority
@@ -803,7 +786,7 @@ class Object:
         """`obj @ 12` / `obj @ "intro.end"` / `obj @ say.at("語")`: タイムライン上の絶対配置（浮動）。
 
         順次配置のカーソルは進めない（show() と同じ非進行）。数値は秒、
-        文字列はアンカー名（`"名前.start"` / `"名前.end"` / `"scene:名前"` 等）、
+        文字列はアンカー名（`"名前.start"` / `"名前.end"` / `"場面.start"` 等）、
         Cue は後で解ける時刻（`other.end + 0.5`・`say.at("語") - 0.7`・`cue("名前")`）。
         """
         _require_when("@", "時刻", at)
@@ -1700,22 +1683,21 @@ class Group:
             o.__le__(rhs)
         return self
 
-    def time(self, duration=None, *, name=None):
+    def time(self, duration=None):
         """各メンバーを time() で「順次配置」する（メンバーが順番に並ぶ）。
 
         注意: time() は各メンバーを直列に配置するため、グループ全体の尺は
         メンバー数 N 倍（N*duration）になる。全メンバーを同一開始時刻に
         「同時に重ねて」配置したい場合は stack() または show() を使うこと。
         """
-        # name は先頭Objectにのみ付与（アンカー重複を避ける）
-        for i, o in enumerate(self.objects):
-            o.time(duration, name=name if i == 0 else None)
+        for o in self.objects:
+            o.time(duration)
         return self
 
-    def until(self, name, offset=0.0):
+    def until(self, name):
         """各メンバーの尺をアンカー時刻まで伸ばす（Object.until を全員へ委譲）。"""
         for o in self.objects:
-            o.until(name, offset=offset)
+            o.until(name)
         return self
 
     def show(self, duration, *, priority=None):
@@ -1752,4 +1734,4 @@ from scriptvedit.cache import _alpha_cmd_sigs, _build_unified_ops, _fold_time_ef
 from scriptvedit.ffmpeg import _decoder_input_args, _run_ffmpeg_to_cache, _unique_tmp_path
 from scriptvedit.filters.video import _build_effect_filters, _build_transform_filters, _build_video_pre_filters, _get_base_dimensions, _hold_source_filters
 from scriptvedit.plugins import _EFFECT_PLUGINS
-from scriptvedit.timeline import Cue, _apply_tag, _cue_seconds, _link_after, _register_anchor_owner, _require_info, _require_when, _scope_info, _scope_scene, _unregister_anchor_site, _until_target, _user_site, pause
+from scriptvedit.timeline import Cue, _apply_tag, _cue_seconds, _link_after, _require_info, _require_when, _scope_info, _scope_scene, _until_target, _user_site, pause

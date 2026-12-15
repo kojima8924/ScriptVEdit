@@ -1113,13 +1113,13 @@ def check_web_deps_invalidation():
 
 
 def check_until_offset_positive():
-    """anchor後 pause.until(name, offset=0.2) → 0.2秒待ち"""
+    """anchor後 pause.until(cue(name) + 0.2) → 0.2秒待ち"""
     layer_code = (
         'from scriptvedit import *\n'
         'obj = Object(asset("images/shape_badge.png"))\n'
         'obj.time(1) <= move(x=0.5, y=0.5, anchor="center")\n'
         'anchor("A")\n'
-        'pause.until("A", offset=0.2)\n'
+        'pause.until(cue("A") + 0.2)\n'
         'obj2 = Object(asset("images/shape_badge.png"))\n'
         'obj2.time(1) <= move(x=0.5, y=0.5, anchor="center")\n'
     )
@@ -1131,7 +1131,7 @@ def check_until_offset_positive():
         p.configure(width=320, height=240, fps=1, background_color="black")
         p.layer(temp_path, priority=0)
         p.render("_tmp.mp4", dry_run=True)
-        # anchor Aは1.0秒、pause.until("A", 0.2)は target=1.2秒
+        # anchor Aは1.0秒、pause.until(cue("A") + 0.2)は target=1.2秒
         # pause start=1.0 → duration = max(0, 1.2 - 1.0) = 0.2
         # obj2 start = 1.2
         found = [o for o in p.objects if isinstance(o, Object)]
@@ -1145,7 +1145,7 @@ def check_until_offset_positive():
 
 
 def check_until_offset_negative():
-    """obj.until(name, offset=-0.5) → anchor前に終了"""
+    """obj.until(cue(name) - 0.5) → anchor前に終了"""
     layer_code = (
         'from scriptvedit import *\n'
         'obj = Object(asset("images/shape_badge.png"))\n'
@@ -1157,7 +1157,7 @@ def check_until_offset_negative():
     layer_code2 = (
         'from scriptvedit import *\n'
         'obj = Object(asset("images/shape_badge.png"))\n'
-        'obj.until("B", offset=-0.5)\n'
+        'obj.until(cue("B") - 0.5)\n'
         'obj.time(3) <= move(x=0.3, y=0.3, anchor="center")\n'
     )
     temp_path2 = _tmp_file("_tmp_offset_neg2.py")
@@ -1171,7 +1171,7 @@ def check_until_offset_negative():
         p.layer(temp_path1, priority=0)
         p.layer(temp_path2, priority=1)
         p.render("_tmp.mp4", dry_run=True)
-        # anchor B = 2.0, offset=-0.5 → target=1.5
+        # anchor B = 2.0, ずらし -0.5 → target=1.5
         # obj start=0 → duration = max(0, 1.5 - 0) = 1.5
         found = [o for o in p.objects if isinstance(o, Object)]
         obj2 = found[-1]
@@ -1185,7 +1185,7 @@ def check_until_offset_negative():
 
 
 def check_until_offset_zero_default():
-    """offset省略時は従来互換"""
+    """ずらしなしの pause.until(name) はアンカーの時刻ちょうど"""
     layer_code = (
         'from scriptvedit import *\n'
         'obj = Object(asset("images/shape_badge.png"))\n'
@@ -1215,12 +1215,12 @@ def check_until_offset_zero_default():
             os.unlink(temp_path)
 
 
-def check_time_name_anchors():
-    """time(name=...) で .start/.end アンカーが自動生成"""
+def check_tag_name_anchors():
+    """名札 obj.tag(name) で .start/.end アンカーが自動生成"""
     layer_code = (
         'from scriptvedit import *\n'
         'obj = Object(asset("images/shape_badge.png"))\n'
-        'obj.time(1.5, name="s1") <= move(x=0.5, y=0.5, anchor="center")\n'
+        'obj.tag("s1").time(1.5) <= move(x=0.5, y=0.5, anchor="center")\n'
     )
     temp_path = _tmp_file("_tmp_name_anchor.py")
     try:
@@ -1242,14 +1242,12 @@ def check_time_name_anchors():
             os.unlink(temp_path)
 
 
-def check_time_name_duplicate():
-    """同名time(name=...) で重複anchor → 衝突検出（同一layer内は上書きされる）"""
-    # 異なるlayer間で同名anchor()が衝突するのと同様、
-    # time(name=...) も X.start/X.end がanchor()経由のanchorと衝突すればエラー
+def check_tag_name_duplicate():
+    """名札の X.start と別レイヤーの anchor('X.start') は衝突として止める（RuntimeError）"""
     layer_code1 = (
         'from scriptvedit import *\n'
         'obj = Object(asset("images/shape_badge.png"))\n'
-        'obj.time(1, name="dup") <= move(x=0.5, y=0.5, anchor="center")\n'
+        'obj.tag("dup").time(1) <= move(x=0.5, y=0.5, anchor="center")\n'
     )
     layer_code2 = (
         'from scriptvedit import *\n'
@@ -1268,29 +1266,21 @@ def check_time_name_duplicate():
         p.configure(width=320, height=240, fps=1, background_color="black")
         p.layer(temp1, priority=0)
         p.layer(temp2, priority=1)
-        # 両方のlayerで dup.start が定義 → anchor()側で衝突エラー
-        # ただし time(name=...) は anchor() を呼ばないので _anchor_defined_in とは別管理
-        # → 衝突は起きるが、_anchors に同名が入る（上書きされるだけ）
-        # この場合は「衝突検知」ではなく「name anchor と anchor() が同名でも動く」こと確認
-        p.render("_tmp.mp4", dry_run=True)
-        # anchor("dup.start")はlayer2で呼ばれるので _anchor_defined_in に登録される
-        # time(name="dup")のdup.startは _resolve_anchors 内で直接 _anchors に登録
-        # → 衝突検知なし（別管理なので）。値は最後に書いた方が勝つ
-        return True, "name anchor + anchor() 同名でも動作"
-    except RuntimeError as e:
-        return True, f"衝突検出: {str(e)[:60]}"
+        # 名札の dup.start も anchor() と同じ重複管理（_register_anchor_owner）に載る
+        return _cue_expect(lambda: p.render("_tmp.mp4", dry_run=True), RuntimeError,
+                           ("dup.start", "再定義は禁止"))
     finally:
         for f in [temp1, temp2]:
             if os.path.exists(f):
                 os.unlink(f)
 
 
-def check_time_name_with_until():
-    """time(name=...) の .end を pause.until で参照"""
+def check_tag_name_with_until():
+    """名札の .end を pause.until で参照"""
     layer_code1 = (
         'from scriptvedit import *\n'
         'obj = Object(asset("images/shape_badge.png"))\n'
-        'obj.time(2, name="scene1") <= move(x=0.5, y=0.5, anchor="center")\n'
+        'obj.tag("scene1").time(2) <= move(x=0.5, y=0.5, anchor="center")\n'
     )
     layer_code2 = (
         'from scriptvedit import *\n'
@@ -1365,7 +1355,7 @@ def check_show_until_with_anchor():
         'overlay = Object(asset("images/shape_badge.png"))\n'
         'overlay.show_until("main.end") <= move(x=0.3, y=0.3, anchor="center")\n'
         'obj1 = Object(asset("images/shape_badge.png"))\n'
-        'obj1.time(3, name="main") <= move(x=0.5, y=0.5, anchor="center")\n'
+        'obj1.tag("main").time(3) <= move(x=0.5, y=0.5, anchor="center")\n'
     )
     temp_path = _tmp_file("_tmp_show_until.py")
     try:
@@ -4823,12 +4813,12 @@ ALL_TESTS = [
     ("move survives bakeable", check_move_survives_bakeable_checkpoint),
     ("shake is live", check_shake_is_live),
     ("web deps invalidation", check_web_deps_invalidation),
-    ("until offset正", check_until_offset_positive),
-    ("until offset負", check_until_offset_negative),
-    ("until offset省略", check_until_offset_zero_default),
-    ("time name anchors", check_time_name_anchors),
-    ("time name重複", check_time_name_duplicate),
-    ("time name+until", check_time_name_with_until),
+    ("until cue+秒 正", check_until_offset_positive),
+    ("until cue+秒 負", check_until_offset_negative),
+    ("until ずらしなし", check_until_offset_zero_default),
+    ("tag name anchors", check_tag_name_anchors),
+    ("tag name重複", check_tag_name_duplicate),
+    ("tag name+until", check_tag_name_with_until),
     ("show非進行", check_show_no_advance),
     ("show_until anchor", check_show_until_with_anchor),
     ("show priority", check_show_priority_override),
@@ -7010,7 +7000,7 @@ def check_cue_receivers_check_types():
 
 def check_cue_undefined_name_is_runtimeerror():
     """cue('名前') の未定義は、解くときに候補つきの RuntimeError"""
-    body = (f"Object(asset({_CUE_IMG!r})).time(1, name='intro')\n"
+    body = (f"Object(asset({_CUE_IMG!r})).tag('intro').time(1)\n"
             f"Object(asset({_CUE_DOTS!r})).show(1) @ (cue('intro.edn') + 0.5)\n")
     return _cue_expect(lambda: _cue_render(body), RuntimeError,
                        ("intro.edn", "もしかして: intro.end"))
@@ -7022,7 +7012,7 @@ def check_cue_marker_undefined_is_runtimeerror():
     try:
         with open(temp_path, "w", encoding="utf-8") as f:
             f.write("from scriptvedit import *\n"
-                    f"Object(asset({_CUE_IMG!r})).time(1, name='q2')\n")
+                    f"Object(asset({_CUE_IMG!r})).tag('q2').time(1)\n")
         p = Project()
         p.configure(width=320, height=180, fps=30)
         p.layer(temp_path)
@@ -7281,6 +7271,97 @@ def check_part_errors():
         return True, "part の §3 のエラーは ValueError、型違いは TypeError"
     finally:
         activate(None)
+
+
+# =============================================================================
+# 名前の整理（base M3）: 消した書き方は止まる
+# =============================================================================
+
+def check_name_time_name_is_typeerror():
+    """time() の name 引数（Object・Group）は消した: TypeError（名前は obj.tag('x') で付ける）"""
+    try:
+        Project()
+        a, b = Object(asset(_CUE_IMG)), Object(asset(_CUE_DOTS))
+        for fn in (lambda: a.time(1, name="x"), lambda: sv.group(a, b).time(1, name="x")):
+            ok, msg = _cue_expect(fn, TypeError, ("name",))
+            if not ok:
+                return ok, msg
+        if a._tag is not None:
+            return False, f"time() の name で名札が付きました: {a._tag!r}"
+        return True, msg
+    finally:
+        activate(None)
+
+
+def check_name_until_offset_is_typeerror():
+    """until・show_until・pause.until の offset は消した: TypeError（ずらすのは until(cue(名前) + 秒)）"""
+    try:
+        Project()
+        o = Object(asset(_CUE_IMG))
+        g = sv.group(Object(asset(_CUE_IMG)), Object(asset(_CUE_DOTS)))
+        for fn in (lambda: o.until("a.end", 0.5), lambda: o.until("a.end", offset=0.5),
+                   lambda: o.show_until("a.end", 0.5),
+                   lambda: o.show_until("a.end", offset=0.5, priority=1),
+                   lambda: sv.pause.until("a.end", 0.5), lambda: sv.pause.until("a.end", offset=0.5),
+                   lambda: g.until("a.end", 0.5)):
+            ok, msg = _cue_expect(fn, TypeError, ())
+            if not ok:
+                return ok, msg
+        if o._until is not None:
+            return False, f"offset つきの until で目標が入りました: {o._until!r}"
+        return True, msg
+    finally:
+        activate(None)
+
+
+def check_name_old_scene_anchor_is_runtimeerror():
+    """場面のアンカーは '名前.start' / '名前.end'。古い 'scene:名前' は今の名前の候補つきの RuntimeError"""
+    head = ("with scene('s1', 2):\n"
+            f"    Object(asset({_CUE_IMG!r})).time(1)\n")
+    cases = [
+        (head + f"Object(asset({_CUE_DOTS!r})).show(0.5) @ 'scene:s1'\n",
+         ("'scene:s1'", "もしかして: s1.start", "'名前.start' / '名前.end'")),
+        (head + f"Object(asset({_CUE_DOTS!r})).show(0.5) @ (cue('scene:s1.end') + 0.5)\n",
+         ("'scene:s1.end'", "もしかして: s1.end")),
+        (head + "pause.until('scene:s1.end')\n", ("もしかして: s1.end",)),
+    ]
+    for body, words in cases:
+        ok, msg = _cue_expect(lambda: _cue_render(body), RuntimeError, words)
+        if not ok:
+            return ok, msg
+    # 今の名前は解ける
+    p = _cue_render(head + f"Object(asset({_CUE_DOTS!r})).show(0.5) @ 's1.end'\n")
+    if p._anchors.get("s1.start") != 0 or p._anchors.get("s1.end") != 2:
+        return False, f"場面のアンカーが違います: {p._anchors}"
+    return True, msg
+
+
+def check_name_scene_and_tag_collide():
+    """場面の名前と同じ文脈の名札の葉は同じ名前空間: 重なれば ValueError（どちらが先でも、別のレイヤーでも）"""
+    cases = [
+        (("with scene('s', 2):\n"
+          f"    Object(asset({_CUE_IMG!r})).time(1)\n"
+          f"Object(asset({_CUE_DOTS!r})).time(1).tag('s')\n",), ("名札 's'", "scene('s')", "tag('s')")),
+        ((f"Object(asset({_CUE_DOTS!r})).time(1).tag('s')\n"
+          "with scene('s', 2):\n"
+          f"    Object(asset({_CUE_IMG!r})).time(1)\n",), ("名札 's'", "scene('s')", "tag('s')")),
+        (("with scene('s', 2):\n"
+          f"    Object(asset({_CUE_IMG!r})).time(1)\n",
+          f"Object(asset({_CUE_DOTS!r})).time(1).tag('s')\n"), ("名札 's'", "既に")),
+    ]
+    for layers, words in cases:
+        ok, msg = _cue_expect(lambda: _tag_layers_render(*layers), ValueError, words)
+        if not ok:
+            return ok, msg
+    return True, msg
+
+
+ALL_TESTS += [
+    ("time の name 引数は TypeError", check_name_time_name_is_typeerror),
+    ("until の offset は TypeError", check_name_until_offset_is_typeerror),
+    ("古い scene: のアンカーは候補つきの RuntimeError", check_name_old_scene_anchor_is_runtimeerror),
+    ("場面の名前と名札の葉の重複は ValueError", check_name_scene_and_tag_collide),
+]
 
 
 ALL_TESTS += [

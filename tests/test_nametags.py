@@ -140,7 +140,7 @@ def test_cue_repr_uses_tag_id(tmp_path):
     _render(p, tmp_path)
     sig = p._layer_structure_signature()[la]
     assert "s/x.end+0.500000" in [item[4] for item in sig]
-    assert "s/x" in [item[6] for item in sig]
+    assert "s/x" in [item[5] for item in sig]
     a = next(o for o in p.objects if isinstance(o, Object) and o._tag == "s/x")
     assert repr(a.end + 0.5) == "s/x.end+0.500000"
     assert repr(a.at(0.25)) == "s/x.start+0.250000"
@@ -301,7 +301,7 @@ _INVARIANT_BODY = (
     "        d = Object({dots!r}).time(1){p1}\n"
     "        d <= scale(lambda u: 1 + 0.2 * u)\n"
     "s = stills([({dots!r}, 0.5), ({dots!r}, 0.5)]).time(1){t3}\n"
-    "Object({star!r}).show(0.5) @ cue('scene:s1.end')\n"
+    "Object({star!r}).show(0.5) @ cue('s1.end')\n"
 )
 
 

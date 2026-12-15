@@ -3,7 +3,7 @@ from scriptvedit import *
 # Cue（後で解ける時刻）で置く: obj.at(秒)・obj.end ± 秒で @ と show_until・anchor(名前, at=)・
 # 語の Cue（say.at("語")）。tts と tts_marks は tests/projects.py の控え（_mock_tts_with_marks）で代役する
 bg = Object(asset("images/shape_badge.png"))
-bg.time(3, name="head") <= move(x=0.5, y=0.5, anchor="center")
+bg.tag("head").time(3) <= move(x=0.5, y=0.5, anchor="center")
 
 # bg の頭から 1.5 秒（2.5 秒まで）
 dot = Object(asset("images/shape_dots.png"))

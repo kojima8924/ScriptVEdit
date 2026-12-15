@@ -267,10 +267,10 @@ def test_layer_data_anchor_matches_resolver_with_show(tmp_path):
         f"meta={meta_anchors.get('A')}, canonical={canonical}")
 
 
-# --- P0-4: レイヤーキャッシュが time(name=) のアンカーを落とさないこと -------
+# --- P0-4: レイヤーキャッシュが名札のアンカーを落とさないこと -------
 
 def _anchor_cache_layers(tmp_path):
-    """time(name='A') を持つレイヤーと、その A.end を until するレイヤーを作る。
+    """名札 tag('A') を持つレイヤーと、その A.end を until するレイヤーを作る。
 
     素材は text（実体ファイル不要）にして ffmpeg/ffprobe 非依存にする。
     """
@@ -278,7 +278,7 @@ def _anchor_cache_layers(tmp_path):
     layer_a.write_text(
         "from scriptvedit import *\n"
         "t = text('A', x=0.5, y=0.5, size=40)\n"
-        "t.time(2, name='A')\n",
+        "t.tag('A').time(2)\n",
         encoding="utf-8")
     layer_b = tmp_path / "anchor_user_layer.py"
     layer_b.write_text(
@@ -300,7 +300,7 @@ def _anchor_cache_project(layer_a, layer_b, cache):
 
 
 def test_layer_data_keeps_generated_anchors(tmp_path):
-    """time(name=) が生む X.start / X.end がキャッシュ用メタに載る
+    """名札が生む X.start / X.end がキャッシュ用メタに載る
 
     旧実装の _get_layer_data は _AnchorMarker / _ScenePad / _advance しか
     解釈せず、正規リゾルバが {'A.start': 0, 'A.end': 2} を出す構成でも

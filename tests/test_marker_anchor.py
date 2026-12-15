@@ -36,9 +36,9 @@ def _restore_project_globals():
 # 画像 2 枚: intro（0〜2秒）→ q2（2〜5秒）。q2.start=2 / q2.end=5
 _LAYER = (
     "from scriptvedit import *\n"
-    "Object(asset('images/shape_badge.png')).time(2, name='intro') "
+    "Object(asset('images/shape_badge.png')).tag('intro').time(2) "
     "<= move(x=0.5, y=0.5, anchor='center')\n"
-    "Object(asset('images/shape_badge.png')).time(3, name='q2') "
+    "Object(asset('images/shape_badge.png')).tag('q2').time(3) "
     "<= move(x=0.5, y=0.5, anchor='center')\n"
     "anchor('outro')\n")
 

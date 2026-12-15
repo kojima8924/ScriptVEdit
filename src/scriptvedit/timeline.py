@@ -8,7 +8,7 @@ import sys as _sys
 import warnings
 
 # context は scriptvedit 内 import を持たない葉なので先頭で import できる。
-from scriptvedit.context import current_project, pop_scope, push_scope
+from scriptvedit.context import current_project, current_scope, pop_scope, push_scope
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS, _suggest_hint
@@ -73,7 +73,7 @@ class Cue:
     図の中の秒（図の at=・sfx(at=)）は float だけなので、語へは Cue − Cue で渡す
     （例: t0 = say.start; a.box(r, at=say.at("語") - t0); a.build().show(3) @ t0）。
     別のレイヤーへは名前で渡す（anchor("語", at=say.at("語")) → 別のレイヤーで cue("語")）。
-    repr は、Object の Cue が「<名札の ID か time(name=) の名前 か #n>.<端>±<秒 小数6桁>」（#n は
+    repr は、Object の Cue が「<名札の ID か #n>.<端>±<秒 小数6桁>」（#n は
     レイヤーの1回の実行の中で Cue の持ち主になった順）、アンカー名の Cue が「<アンカー名>±<秒>」
     （点の時刻なので端を付けない。"q2.end" のように名前が端を含む）。アドレスを出さないので
     Plan / Render の比較を通る。
@@ -208,8 +208,8 @@ class Cue:
 
 
 def _owner_label(obj):
-    """Cue の repr に出す持ち主の名前（名札の ID か time(name=) の名前か「#作った順」）"""
-    name = getattr(obj, "_tag", None) or getattr(obj, "_anchor_name", None)
+    """Cue の repr に出す持ち主の名前（名札の ID か「#作った順」）"""
+    name = getattr(obj, "_tag", None)
     if name:
         return name
     return f"#{_cue_number(obj)}"
@@ -218,9 +218,8 @@ def _owner_label(obj):
 def cue(name):
     """アンカー名の時刻（Cue）を返す（別のレイヤーの語・場面・名前つきの Object に合わせる）。
 
-    name はアンカー名（anchor("答え", at=say.at("答え")) の "答え"・time(name="intro") の
-    "intro.start" / "intro.end"・名札 obj.tag("x") の "x.start" / "x.end"（場面の中なら
-    "場面/x.start"）・場面の "scene:名前" / "scene:名前.end"）。
+    name はアンカー名（anchor("答え", at=say.at("答え")) の "答え"・名札 obj.tag("x") の
+    "x.start" / "x.end"（場面の中なら "場面/x.start"）・場面の "名前.start" / "名前.end"）。
     cue("答え") - 0.8 のように秒をずらせる。名前はタイムラインを解くときに引き、未定義なら
     候補つきの RuntimeError。同じレイヤーの Object・語りは obj.start / say.at("語") で直に書ける。
     """
@@ -261,6 +260,22 @@ def _item_desc(project, item):
     return type(item).__name__
 
 
+def _anchor_hint(name, anchors):
+    """未定義のアンカー名へ付ける「もしかして」（近い名前の候補。無ければ空文字列）。
+
+    場面のアンカーの古い書き方（'scene:名前' / 'scene:名前.end'）は、名前の比べでは今の名前
+    （'名前.start' / '名前.end'）に届かないので、今の書き方に直した名前で候補を探す
+    （エラーの文だけ。古い名前を受けて解く分岐は作らない）。
+    """
+    if name.startswith("scene:"):
+        rest = name[len("scene:"):]
+        new = rest if rest.endswith(".end") else f"{rest}.start"
+        found = f"{new}?" if new in anchors else _suggest_hint(new, anchors, prefix="")
+        return (f"場面のアンカーは '名前.start' / '名前.end' です（'scene:' は付けません）。"
+                + (f"\nもしかして: {found}" if found else ""))
+    return _suggest_hint(name, anchors)
+
+
 def _anchor_time(project, name, what, partial):
     """アンカー名 → 秒（解決済みの値をそのまま返す。int のこともある）"""
     anchors = project._anchors
@@ -278,11 +293,11 @@ def _anchor_time(project, name, what, partial):
             f"anchor(名前, at=)・@・until の参照の向きを見直してください")
     defined = ", ".join(f"'{n}'" for n in sorted(anchors)) or "(なし)"
     raise RuntimeError(
-        f"{what}: アンカー '{name}' が定義されていません。{_suggest_hint(name, anchors)}\n"
+        f"{what}: アンカー '{name}' が定義されていません。{_anchor_hint(name, anchors)}\n"
         f"定義済みアンカー: {defined}\n"
-        f"anchor('名前')・time(秒, name='名前')・obj.tag('名前') で定義した名前"
-        f"（time(name=) と名札は '名前.start' / '名前.end'。場面の中の名札は "
-        f"'場面/名前.start'。scene は 'scene:名前' / 'scene:名前.end'）を指定してください。")
+        f"anchor('名前')・obj.tag('名前')・scene('名前') で定義した名前"
+        f"（名札と場面は '名前.start' / '名前.end'。場面の中の名札は "
+        f"'場面/名前.start'）を指定してください。")
 
 
 def _owner_start(project, obj, what, partial, seen):
@@ -391,17 +406,18 @@ def _abs_seconds(project, value, *, what="時刻", partial=False, allow_negative
         f"{what}: 時刻は秒（数値）・アンカー名（文字列）・Cue のどれかです: {value!r}")
 
 
-def _until_target(value, offset):
-    """until(value, offset) の目標を1つの値（Object._until / Pause._until）にする。
+def _until_target(value):
+    """until(value) の目標を1つの値（Object._until / Pause._until）にする。
 
-    アンカー名は Cue(名前, None, offset) にする（解くと anchors[名前] + offset。offset の既定
-    0.0 も足すので、until を Cue で持つ前と同じ秒・同じ型になる）。数値は value + offset、
-    Cue も常に Cue + offset（既定の 0.0 も足す。until(a.end) と until("a.end") が同じ型の秒
-    になり、同じ時刻なら同じコマンドの文字列になる）。
+    ずらすときは until(cue(名前) + 秒)・until(obj.end - 秒) と Cue で書く（offset の引数は無い）。
+    アンカー名は Cue(名前, None, 0.0) にする（解くと anchors[名前] + 0.0。float の 0.0 を足すので、
+    until の秒はいつも float）。数値は value + 0.0、Cue も常に Cue + 0.0（until(a.end) と
+    until("a.end")、until(cue("a.end") + 1) と until(a.end + 1) が同じ型の秒になり、同じ時刻なら
+    同じコマンドの文字列になる）。
     """
     if isinstance(value, str):
-        return Cue(value, None, offset)
-    return value + offset
+        return Cue(value, None, 0.0)
+    return value + 0.0
 
 
 def _placement_value(value, t):
@@ -426,7 +442,8 @@ def _when_text(value):
         if isinstance(value._owner, str) and value._word is None:
             if value._offset == 0:
                 return repr(value._owner)
-            return f"{value._owner!r}, offset={value._offset}"
+            sign = "-" if value._offset < 0 else "+"
+            return f"cue({value._owner!r}) {sign} {abs(value._offset)}"
         if value._word is not None:
             return f"{value!r}（語 {value._word[0]!r}）"
         return repr(value)
@@ -465,7 +482,7 @@ def _start_dependency(item, names=None):
     （_sequence_slot）→ 字幕の連結（_timeline_owner）→ `>>`（_start_after）→ `@` の時刻
     （anchor(名前, at=) のマーカーは at）。時刻が Object の Cue なら持ち主、名前（アンカー名と、
     アンカー名の Cue）なら names（アンカー名 → それを定義したアイテム。anchor() のマーカーか
-    time(name=)・名札の Object）で引いた先。循環の検出（_detect_start_after_cycles）が読む。
+    名札の Object・場面のマーカー）で引いた先。循環の検出（_detect_start_after_cycles）が読む。
     数値の時刻・順次カーソルの位置（at の無い anchor()）は依存なし。
     """
     slot = getattr(item, "_sequence_slot", None)
@@ -488,20 +505,16 @@ def _start_dependency(item, names=None):
 
 
 def _item_anchor_bases(item):
-    """アイテムが「名前.start」「名前.end」を張る名前の列（time(name=) の名前と名札の ID）。
+    """アイテムが「名前.start」「名前.end」を張る名前の列（名札の ID。無ければ空）。
 
     _resolve_anchors（値を張る）と _anchor_definers（循環の検出）が同じ列を読む。
-    同じ名前は1回だけ（time(name='x') と tag('x') を同じ Object に付けたとき）。
     """
-    names = []
-    for name in (getattr(item, "_anchor_name", None), getattr(item, "_tag", None)):
-        if name and name not in names:
-            names.append(name)
-    return names
+    tid = getattr(item, "_tag", None)
+    return [tid] if tid else []
 
 
 def _anchor_definers(items):
-    """アンカー名 → それを定義したアイテム（anchor() のマーカー・time(name=) と名札の Object）の表。
+    """アンカー名 → それを定義したアイテム（anchor() と場面のマーカー・名札の Object）の表。
 
     循環の検出（_start_dependency の names）が使う。キャッシュ再生したレイヤーのアンカーは
     定義したアイテムがタイムラインに無いので載らない（値は定数）。
@@ -569,14 +582,13 @@ class Pause:
         self.duration = duration
         return self
 
-    def until(self, name, offset=0.0):
-        """時刻（アンカー名・秒・Cue）+ offset 秒まで空ける。
+    def until(self, name):
+        """時刻（アンカー名・秒・Cue）まで空ける（ずらすのは pause.until(cue(名前) + 秒)）。
 
         目標がカーソルより前なら間を空けない（0 尺。目標が 0 秒より前でも同じで止めない）。
         """
-        _require_time("pause.until", "offset", offset)
         _require_when("pause.until", "name", name)
-        self._until = _until_target(name, offset)
+        self._until = _until_target(name)
         return self
 
     def __rshift__(self, other):
@@ -630,9 +642,13 @@ class _ScenePad:
     _resolve_anchors 実行時に「シーン開始時刻 + 目標尺」まで current_time を進める。
     自動尺(.time()省略/until)の尺確定後に実 used が反映されるため、
     exec 時点で即 pad するより正確（pad 過大で後続シーンがずれるのを防ぐ）。
+    target_duration が None（scene の duration の省略）なら、場面の終わり（順次カーソル）を
+    µs へ丸め、次のコマの格子へ切り上げた所まで詰める（格子に乗っていれば詰めない）。
+    scene_id は場面の ID（アンカー「ID.start」で場面の頭を引く）。
     """
-    def __init__(self, scene_name, target_duration):
+    def __init__(self, scene_name, target_duration, scene_id=None):
         self.scene_name = scene_name
+        self.scene_id = scene_name if scene_id is None else scene_id
         self.target_duration = target_duration
         self.duration = None
         self.start_time = 0
@@ -643,46 +659,52 @@ class Scene:
     """シーンのコンテキストマネージャ（p.scene() が返す）。
 
     with 内で定義したObjectはシーン相対の時刻になり、シーン終端を duration まで
-    パディングすることで、複数シーンが時間軸上に順次配置される。開始位置に
-    `scene:<name>` アンカーを張り、他レイヤーから参照できる。
-    scene.start / scene.end / scene.at(秒) はその時刻の Cue（持ち主は場面の名前。
-    `scene:<name>` / `scene:<name>.end` のアンカーで解く）。
+    パディングすることで、複数シーンが時間軸上に順次配置される。duration を省くと、
+    場面の終わり（順次カーソル）を µs へ丸めて次のコマの格子へ切り上げた所まで詰める
+    （明示の duration と場面の頭は動かさない）。
+    場面の頭と終わりにアンカー「ID.start」「ID.end」を張り、他レイヤーから参照できる
+    （ID は名札と同じく文脈＋名前。場面の外なら名前そのもの）。
+    scene.start / scene.end / scene.at(秒) はその時刻の Cue（持ち主はそのアンカー名）。
     with 内で作った Object の名札の ID は「場面の名前/葉」（with tag(...) の入れ子も / でつなぐ）。
-    場面の名前は名札の名前と同じ規則（空でない str、'/' と ':' を含まない。違えば ValueError）。
+    場面の名前は名札の名前と同じ規則（空でない str、'/' と ':' を含まない。違えば ValueError）で、
+    名札の ID と同じ名前空間に入る（同じ文脈の名札の葉・場面の名前と重なれば ValueError）。
     info（JSON にできる値の dict）は中の Object の名札の info へ継ぐ（内側が勝つ）。どの鍵にも入らない。
     """
-    def __init__(self, project, name, duration, *, info=None):
+    def __init__(self, project, name, duration=None, *, info=None):
         # 場面の名前は名札の ID の段になる（'/' と ':' は区切りなので使えない）
         _require_tag_name("scene", name, what="場面の名前")
-        if duration is None:
-            raise ValueError(f"scene '{name}': duration は正の値が必要です")
-        _require_time(f"scene '{name}'", "duration", duration,
-                      lo=0, lo_exclusive=True)
+        if duration is not None:
+            _require_time(f"scene '{name}'", "duration", duration,
+                          lo=0, lo_exclusive=True)
         self.project = project
         self.name = name
         self.duration = duration
+        # 場面の ID（作ったときの文脈＋名前。名札の ID と同じ作り方）
+        self.id = _tag_id(current_scope(), name)
         # 名札の info（中の Object へ継ぐ。JSON に通した写し）
         self.info = {} if info is None else _require_info(f"scene '{name}'", info)
         self._start_index = None
 
     @property
     def start(self):
-        """場面の頭の時刻（Cue。アンカー scene:<name>）"""
-        return Cue(f"scene:{self.name}")
+        """場面の頭の時刻（Cue。アンカー「ID.start」）"""
+        return Cue(f"{self.id}.start")
 
     @property
     def end(self):
-        """場面の終わりの時刻（Cue。アンカー scene:<name>.end）"""
-        return Cue(f"scene:{self.name}.end")
+        """場面の終わりの時刻（Cue。アンカー「ID.end」）"""
+        return Cue(f"{self.id}.end")
 
     def at(self, sec):
         """場面の頭から sec 秒の時刻（Cue）を返す。scene.start + sec と同じ。"""
         return self.start + _cue_seconds("scene.at", "sec", sec)
 
     def __enter__(self):
+        desc = f"scene('{self.name}')"
+        # 場面の名前は名札の ID と同じ名前空間（同じ文脈の名札の葉・場面の名前と重なれば ValueError）
+        _register_tag_id(self.project, self.id, self, desc)
         # 開始位置にアンカー（他レイヤー/シーンからの参照点）
-        _add_anchor(self.project, f"scene:{self.name}",
-                    desc=f"scene('{self.name}')")
+        _add_anchor(self.project, f"{self.id}.start", desc=desc)
         self._start_index = len(self.project.objects)
         # 場面の一覧（カメラ・時刻表が読む）。同じ Scene で2回入っても1つだけ
         scenes = getattr(self.project, "_scenes", None)
@@ -696,23 +718,24 @@ class Scene:
         pop_scope(self)
         if exc_type is not None:
             return False
-        # 目安の used（確定尺のみ）で明らかな超過だけ警告する。
-        # 実パディングは _ScenePad による遅延解決（自動尺/until 確定後に正確化）。
-        est_used = 0.0
-        for o in self.project.objects[self._start_index:]:
-            if isinstance(o, (_AnchorMarker, _ScenePad)):
-                continue
-            if getattr(o, "_advance", True) and getattr(o, "duration", None):
-                est_used += o.duration
-        if est_used - self.duration > 1e-6:
-            warnings.warn(
-                f"scene '{self.name}': 内容尺 {est_used:.3f}s が duration "
-                f"{self.duration}s を超えています（シーンが重なります）")
-        # 遅延パディングマーカー（_resolve_anchors でシーン開始+duration まで進める）
-        self.project.objects.append(_ScenePad(self.name, self.duration))
-        # 終端アンカー（pad 後の時刻 = シーン開始 + duration に解決される）
-        _add_anchor(self.project, f"scene:{self.name}.end",
-                    desc=f"scene('{self.name}')")
+        if self.duration is not None:
+            # 目安の used（確定尺のみ）で明らかな超過だけ警告する。
+            # 実パディングは _ScenePad による遅延解決（自動尺/until 確定後に正確化）。
+            est_used = 0.0
+            for o in self.project.objects[self._start_index:]:
+                if isinstance(o, (_AnchorMarker, _ScenePad)):
+                    continue
+                if getattr(o, "_advance", True) and getattr(o, "duration", None):
+                    est_used += o.duration
+            if est_used - self.duration > 1e-6:
+                warnings.warn(
+                    f"scene '{self.name}': 内容尺 {est_used:.3f}s が duration "
+                    f"{self.duration}s を超えています（シーンが重なります）")
+        # 遅延パディングマーカー（_resolve_anchors でシーン開始+duration まで、
+        # duration の省略はコマの格子まで進める）
+        self.project.objects.append(_ScenePad(self.name, self.duration, self.id))
+        # 終端アンカー（pad 後の時刻に解決される）
+        _add_anchor(self.project, f"{self.id}.end", desc=f"scene('{self.name}')")
         return False
 
 
@@ -745,21 +768,21 @@ def _user_call_site():
 def _register_anchor_owner(proj, name, *, owner=None, desc=None, shown=None):
     """アンカー名の定義元レイヤーを登録し、重複定義を拒否する。
 
-    明示 anchor() と time(name=...) の生成アンカー（X.start / X.end）の
+    明示 anchor() と、名札・場面の生成アンカー（X.start / X.end）の
     共通経路。
     - 別レイヤーでの同名定義は last-write-wins にせず RuntimeError
       （監査 issue #14 P1）。同一レイヤーファイルの再実行（Plan/Render の
       複数 pass）はこちらでは許容する。
     - **同じレイヤーの1回の実行の中**での同名定義（anchor('x') の2回、
-      time(name='x') の2回、anchor('x.start') と time(name='x') の混在）は、
+      anchor('x.start') と tag('x') の混在）は、
       定義した時点で行番号つきの ValueError にする。放置すると固定点反復が
       2つの時刻の間で振動し、原因の分からない「タイムライン解決が
       収束しませんでした」になる（位置が偶然同じだと黙って通る）。
 
-    owner: 定義したアイテム（anchor() は新しいマーカー、time(name=) は Object）。
-        同じ Object が time(name=) をやり直すのは再定義ではないので許す。
-    desc: エラー表示用の定義の書き方（例 "anchor('x')" / "time(name='x')"）。
-    shown: エラー表示用のアンカー名（time(name='x') なら 'x'）。
+    owner: 定義したアイテム（anchor()・場面は新しいマーカー、名札は Object）。
+        同じ owner の登録のやり直しは再定義ではないので許す。
+    desc: エラー表示用の定義の書き方（例 "anchor('x')" / "tag('x')"）。
+    shown: エラー表示用のアンカー名（tag('x') なら 'x'）。
     """
     current_file = proj._current_layer_file or "(unknown)"
     if name in proj._anchor_defined_in:
@@ -779,10 +802,10 @@ def _register_anchor_owner(proj, name, *, owner=None, desc=None, shown=None):
         _, prev_fn, prev_line, prev_desc = prev
         now_desc = desc
         if shown and prev_desc == desc:
-            # time(name='x') の2回 → 利用者が書いた名前 'x' で示す
+            # 同じ書き方の2回（名札など） → 利用者が書いた名前 'x' で示す
             label = f"'{shown}'"
         else:
-            # anchor() の2回、または anchor('x.start') と time(name='x') の混在
+            # anchor() の2回、または anchor('x.start') と tag('x') の混在
             label = f"'{name}'"
             if shown and shown != name:
                 now_desc += f"（'{name}' を作る）"
@@ -798,17 +821,6 @@ def _register_anchor_owner(proj, name, *, owner=None, desc=None, shown=None):
             f"別の名前にしてください。")
     sites[name] = (owner, fn, line, desc)
     proj._anchor_defined_in[name] = current_file
-
-
-def _unregister_anchor_site(proj, name, owner):
-    """owner が同じレイヤー実行中に登録したアンカー名を取り消す。
-
-    time(name='x') の後で同じ Object に time(name='y') をやり直したとき、
-    使われなくなった 'x.start' / 'x.end' が重複検査に残らないようにする。
-    """
-    sites = getattr(proj, "_layer_anchor_sites", None)
-    if sites and name in sites and sites[name][0] is owner:
-        del sites[name]
 
 
 def _add_anchor(proj, name, *, desc=None, at=None):
@@ -841,8 +853,8 @@ class _PauseFactory:
             current_project().objects.append(p)
         return p
 
-    def until(self, name, offset=0.0):
-        p = Pause().until(name, offset)
+    def until(self, name):
+        p = Pause().until(name)
         if current_project() is not None:
             current_project().objects.append(p)
         return p
@@ -851,10 +863,12 @@ class _PauseFactory:
 pause = _PauseFactory()
 
 
-def scene(name, duration, *, info=None):
+def scene(name, duration=None, *, info=None):
     """シーンのコンテキストマネージャ（アクティブProjectに対して動作）。
 
     レイヤーファイル内で `with scene("intro", 5): ...` のように使う。
+    duration を省くと、場面の終わり（順次カーソル）を次のコマの格子へ切り上げた所まで詰める。
+    場面の頭と終わりはアンカー "intro.start" / "intro.end"（他レイヤーは cue("intro.end") などで合わせる）。
     p.scene() と同義だが current_project() を暗黙に使う（anchor/pause と同様）。
     name は名札の ID の段になるので、空でない str で '/' と ':' を含まないこと（違えば ValueError）。
     info: 名札の info（JSON にできる値の dict。例 {"src": "台本.md:120"}）。with の中で作った
@@ -1027,14 +1041,14 @@ def _user_site():
     return _site_label(fn, line, layer)
 
 
-def _register_tag_owner(proj, tid, owner, leaf):
-    """名札の ID を Project に登録する（同じ文脈の葉の重複を ValueError で止め、アンカーを張る）。
+def _register_tag_id(proj, tid, owner, desc):
+    """名札・場面の ID を Project に登録する（同じ文脈の葉の重複を ValueError で止める）。
 
+    名札（obj.tag）と場面（scene）は同じ名前空間で、どちらもアンカー「ID.start」「ID.end」を張る。
     重複の見方はアンカー（_register_anchor_owner）と同じ2段: 同じレイヤーの1回の実行の中は
     proj._layer_tag_sites（_exec_layer が実行ごとに空にする。Plan / Render の再実行は別の実行）、
-    別のレイヤーは proj._tag_defined_in（名札の ID → レイヤーファイル）。どちらも ValueError。
-    通れば、アンカー「ID.start」「ID.end」を同じ重複管理（_register_anchor_owner）に載せる
-    （time(name=)・anchor() の名前と重なれば、そちらの検査が止める）。
+    別のレイヤーは proj._tag_defined_in（ID → レイヤーファイル）。どちらも ValueError。
+    同じ owner の登録のやり直しは許す。desc はエラー表示用の書き方（"tag('x')" / "scene('x')"）。
     """
     current_file = proj._current_layer_file or "(unknown)"
     fn, line = _user_call_site()
@@ -1048,28 +1062,38 @@ def _register_tag_owner(proj, tid, owner, leaf):
     where_ctx = f"文脈 '{ctx}'" if ctx else "文脈の外（場面・with tag の外）"
     prev = sites.get(tid)
     if prev is not None and prev[0] is not owner:
-        _, prev_fn, prev_line = prev
+        _, prev_fn, prev_line, prev_desc = prev
         where = f"{prev_line}行目" if prev_line else "行番号不明"
         if prev_fn and fn and os.path.normcase(prev_fn) != os.path.normcase(fn):
             where = f"{os.path.basename(prev_fn)} の {where}"
         now = f"{line}行目の " if line else ""
         raise ValueError(
-            f"名札 '{tid}' は{where_ctx}で既に使われています（{where}）。"
-            f"{now}tag('{leaf}') で同じ名札を付けようとしました。\n"
-            f"名札の名前（葉）は同じ文脈の中で一意にしてください"
-            f"（名札はアンカー '{tid}.start' / '{tid}.end' を兼ねるので、2つあると時刻が1つに決まりません）。")
+            f"名札 '{tid}' は{where_ctx}で既に使われています（{where}: {prev_desc}）。"
+            f"{now}{desc} で同じ名前を使おうとしました。\n"
+            f"名札の名前（葉）と場面の名前は同じ文脈の中で一意にしてください"
+            f"（どちらもアンカー '{tid}.start' / '{tid}.end' を張るので、2つあると時刻が1つに決まりません）。")
     other = defined_in.get(tid)
     if other is not None and other != current_file:
         raise ValueError(
             f"名札 '{tid}' は既に '{os.path.basename(str(other))}' で使われています"
-            f"（'{os.path.basename(str(current_file))}' で同じ名札は付けられません）。"
-            f"名札の名前（葉）は同じ文脈の中で一意にしてください。別のレイヤーでは"
+            f"（'{os.path.basename(str(current_file))}' の {desc} で同じ名前は使えません）。"
+            f"名札の名前（葉）と場面の名前は同じ文脈の中で一意にしてください。別のレイヤーでは"
             f"別の名前にするか、with scene(...) / with tag(...) で文脈を分けてください。")
+    sites[tid] = (owner, fn, line, desc)
+    defined_in[tid] = current_file
+
+
+def _register_tag_owner(proj, tid, owner, leaf):
+    """名札の ID を Project に登録する（同じ文脈の葉の重複を ValueError で止め、アンカーを張る）。
+
+    重複の検査は _register_tag_id（場面の名前と同じ名前空間）。通れば、アンカー「ID.start」
+    「ID.end」を同じ重複管理（_register_anchor_owner）に載せる（anchor() の名前と重なれば、
+    そちらの検査が止める）。
+    """
     desc = f"tag('{leaf}')"
+    _register_tag_id(proj, tid, owner, desc)
     _register_anchor_owner(proj, f"{tid}.start", owner=owner, desc=desc, shown=tid)
     _register_anchor_owner(proj, f"{tid}.end", owner=owner, desc=desc, shown=tid)
-    sites[tid] = (owner, fn, line)
-    defined_in[tid] = current_file
     # このパスの名札の持ち主（タイムラインに無い Object のアンカーは _resolve_anchors が
     # _offline_tag_owners から張る。パスの頭で空にする）
     owners = getattr(proj, "_tag_owners", None)

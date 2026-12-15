@@ -64,12 +64,12 @@ title = text("{name}", x=0.5, y=0.42, size={title_size}, color="white",
              border={big_border}, border_color="black")
 title.time(3) <= fade(lambda u: clip(u * 3, 0, 1) * clip((1 - u) * 3, 0, 1))
 
-# time(..., name="intro") で "intro.start" / "intro.end" のアンカーが張られる。
+# 名札 tag("intro") で "intro.start" / "intro.end" のアンカーが張られる。
 # **タイムラインのカーソルはレイヤーが変わると 0 秒に戻る**ので、後続レイヤー
 # （body.py）はこのアンカーを使って「イントロの後ろ」へ自分を置く。
 sub = text("3分でわかる解説", x=0.5, y=0.58, size={sub_size}, color="#9fd0ff",
            border={small_border}, border_color="black")
-sub.time(3, name="intro") <= fade(lambda u: clip(u * 2 - 0.4, 0, 1))
+sub.tag("intro").time(3) <= fade(lambda u: clip(u * 2 - 0.4, 0, 1))
 '''
 
 _EXPLAINER_BODY_PY = '''from scriptvedit import *
@@ -88,7 +88,7 @@ eq.time(4) <= fade(lambda u: clip(u * 4, 0, 1)) & move(x=0.5, y=0.4, anchor="cen
 # こちらにも "body.end" のアンカーを張る（bgm.py が尺合わせに使う）
 cap = text("包除原理: 重なりを引く", x=0.5, y=0.75, size={cap_size}, color="#ffd166",
            border={big_border}, border_color="black")
-cap.time(4, name="body") <= fade(lambda u: clip(u * 4, 0, 1) * clip((1 - u) * 4, 0, 1))
+cap.tag("body").time(4) <= fade(lambda u: clip(u * 4, 0, 1) * clip((1 - u) * 4, 0, 1))
 '''
 
 _EXPLAINER_BGM_PY = '''from scriptvedit import *

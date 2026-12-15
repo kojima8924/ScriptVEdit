@@ -4,6 +4,7 @@ import subprocess
 import os
 import json
 import math as _math
+from fractions import Fraction as _Fraction
 import builtins as _builtins
 import time as _time
 
@@ -24,14 +25,14 @@ from scriptvedit.cache import _FFP_MEMO, _fold_time_effects, _is_cache_artifact_
 from scriptvedit.expr import Expr, _UValue, max, min
 from scriptvedit.ffmpeg import FFmpegError, _atomic_write_text, _decoder_input_args, _ffmpeg_available_encoders, _normalize_ffmpeg_cmd, _run_ffmpeg, _run_ffmpeg_to_cache, _unique_tmp_path
 from scriptvedit.filters.audio import _MIX_AUDIO_FORMAT, _SIDECHAIN_FORMAT, _SIDECHAIN_MIX_FORMAT, _build_audio_effect_filters, _build_audio_pre_filters, _loop_crossfade_graph, _sidechain_hold_filter
-from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_effect_filters, _build_input_args, _build_move_exprs, _build_transform_filters, _build_video_overlay_parts, _get_base_dimensions, _optimize_filter_chain, _unwrap_raw_stream_ref, _visible_window
+from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_effect_filters, _fps_fraction, _build_input_args, _build_move_exprs, _build_transform_filters, _build_video_overlay_parts, _get_base_dimensions, _optimize_filter_chain, _unwrap_raw_stream_ref, _visible_window
 from scriptvedit.formula import _render_formula_png
 from scriptvedit.objects import Object, _web_frames_dir
 from scriptvedit.assets import resolve_layer_path
 from scriptvedit.plugins import _autoload_plugins
 from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORMALIZE_AUDIO_MODES, _PRESETS, _TERMINAL_TIMING_KEYS, _detect_media_type, _suggest_hint
 from scriptvedit.timeline import (
-    Cue, Pause, Scene, _AnchorMarker, _ScenePad, _abs_seconds, _anchor_definers,
+    Cue, Pause, Scene, _AnchorMarker, _ScenePad, _abs_seconds, _anchor_definers, _anchor_hint,
     _check_until_zero_duration, _cue_sig, _item_anchor_bases, _offline_tag_owners,
     _placement_value, _start_dependency, _when_text)
 from scriptvedit.validate import _require_number, _require_time, _validate_ffmpeg_color
@@ -63,6 +64,18 @@ from scriptvedit.layercache import (
 # _probe_media のメモ化辞書は None（probe失敗）も正規の格納値なので、
 # 「未登録」を dict.get の既定値で表すためのセンチネル。
 _PROBE_MISS = object()
+
+
+def _scene_grid_end(t, fps):
+    """scene の duration の省略で場面を詰める先（秒）: t を µs へ丸め、次のコマの格子へ切り上げた所。
+
+    格子に乗っていれば t の µs の値そのまま（詰めない）。fps は filters.video._fps_fraction と同じ
+    読み方の有理数で数える（29.97 は 2997/100）。秒の float を返す。
+    """
+    us = round(_Fraction(t) * 1000000)
+    fr = _fps_fraction(fps)
+    n = _math.ceil(_Fraction(us, 1000000) * fr)
+    return float(n / fr)
 
 
 def _normalize_extra_cmds(value):
@@ -107,9 +120,9 @@ class Project:
         self._scenes = []
         self._word_cues = []
         # 名札（base M2）。_serial_next は Object を登録した連番の次の値（パスの頭で 0 に戻す。
-        # objects._register_object）。_layer_tag_sites は実行中のレイヤー1回分の名札の ID →
-        # (Object, ファイル, 行)、_tag_defined_in は名札の ID → レイヤーファイル（同じ文脈の
-        # 葉の重複の検査。timeline._register_tag_owner。アンカーの2つの表と同じ扱い）。
+        # objects._register_object）。_layer_tag_sites は実行中のレイヤー1回分の名札・場面の ID →
+        # (Object か Scene, ファイル, 行, 書き方)、_tag_defined_in は名札・場面の ID → レイヤーファイル
+        # （同じ文脈の葉の重複の検査。timeline._register_tag_id。アンカーの2つの表と同じ扱い）。
         # _tag_owners はこのパスの名札の ID → Object（タイムラインに無い名札の Object の
         # アンカーを _resolve_anchors が張る。timeline._offline_tag_owners）。
         # _layer_word_cues はレイヤー → その実行で作った語の Cue（キャッシュのメタへ控える）。
@@ -338,7 +351,7 @@ class Project:
     def marker(self, time, label):
         """タイムライン上のマーカーを記録（mp4チャプター/YouTube目次用）
 
-        time は秒（数値）・アンカー名の文字列（例 "q2.start" / "scene:導入"）・Cue
+        time は秒（数値）・アンカー名の文字列（例 "q2.start" / "導入.start"）・Cue
         （例 cue("答え") - 1.0）。アンカー名と Cue はレンダ時（タイムライン解決の後）に
         時刻へ解決する。存在しない名前は、そのレンダで近い候補つきの RuntimeError になる。
         """
@@ -364,12 +377,13 @@ class Project:
 
     # --- シーン ---
 
-    def scene(self, name, duration, *, info=None):
+    def scene(self, name, duration=None, *, info=None):
         """シーンのコンテキストマネージャを返す（with p.scene("intro", 5): ...）。
 
         with 内で定義したObjectはシーン相対の時刻になり、シーンは時間軸上に
         順次配置される（既存の time anchor / pause 機構を土台に、シーン末尾を
-        duration までパディングする）。返す Scene の start / end / at(秒) は Cue。
+        duration までパディングする。省略は場面の終わりを次のコマの格子へ切り上げた所まで）。
+        場面の頭と終わりはアンカー "intro.start" / "intro.end"。返す Scene の start / end / at(秒) は Cue。
         info は中の Object の名札の info へ継ぐ（JSON にできる値の dict。鍵には入らない）。
         """
         return Scene(self, name, duration, info=info)
@@ -883,7 +897,6 @@ class Project:
                     getattr(item, "_advance", True),
                     # until の目標は Cue の repr（アドレスを出さない）で比べる
                     _cue_sig(getattr(item, "_until", None)),
-                    getattr(item, "_anchor_name", None),
                     # 名札の ID（アンカー「ID.start」「ID.end」を兼ねる）
                     getattr(item, "_tag", None),
                 ))
@@ -929,7 +942,7 @@ class Project:
         循環があると固定点反復は収束しないか、初期値（0 秒）のまま黙って収束して
         反復回数依存の開始時刻で受理されてしまう(監査 issue #14)。各ノードから依存先の鎖
         （timeline._start_dependency。時刻が Object の Cue なら持ち主、アンカー名なら
-        それを定義した anchor() のマーカー・time(name=) の Object）を辿り、経路内で
+        それを定義した anchor()・場面のマーカー・名札の Object）を辿り、経路内で
         再訪したら関係アイテムを列挙してエラーにする。
         """
         # 名札のアンカーは、タイムラインに無い名札の Object（audio_sequence に消費された音声）も
@@ -947,7 +960,7 @@ class Project:
                     raise RuntimeError(
                         f"開始時刻の依存が循環しています: {chain}\n"
                         f"（左のアイテムの開始が右のアイテムの時刻で決まります）。"
-                        f">>・@・anchor(名前, at=)・time(name=) の名前の参照の向きを"
+                        f">>・@・anchor(名前, at=)・名札の名前の参照の向きを"
                         f"見直してください（a >> b は「b を a の直後に開始」、b @ a.end は"
                         f"「b を a の終わりに置く」、anchor('x', at=a.start) は「a の頭に x を打つ」"
                         f"の意味です）。")
@@ -993,10 +1006,20 @@ class Project:
                         # シーン開始+目標尺まで current_time を進める（遅延パディング）。
                         # pad量を duration として保持し、末尾シーンのパディングも
                         # 総尺(_calc_total_duration)に反映されるようにする。
-                        scene_start = self._anchors.get(
-                            f"scene:{item.scene_name}", 0)
-                        target_time = scene_start + item.target_duration
                         item.start_time = current_time
+                        if item.target_duration is None:
+                            # duration の省略: 場面の終わりを µs へ丸め、次のコマの格子へ
+                            # 切り上げた所まで詰める（格子に乗っていれば詰めない）。µs 未満の
+                            # 端数は格子の秒へそろえる（次の場面の頭が格子に乗るように）
+                            target_time = _scene_grid_end(current_time, self.fps)
+                            pad_amt = float(max(0.0, target_time - current_time))
+                            if item.duration != pad_amt:
+                                item.duration = pad_amt
+                                changed = True
+                            current_time = target_time
+                            continue
+                        scene_start = self._anchors.get(f"{item.scene_id}.start", 0)
+                        target_time = scene_start + item.target_duration
                         pad_amt = float(max(0.0, target_time - current_time))
                         if item.duration != pad_amt:
                             item.duration = pad_amt
@@ -1031,7 +1054,7 @@ class Project:
                         item.start_time = new_start
                         changed = True
                     # name anchor: X.start 登録（浮動配置でも実開始時刻を張る）。
-                    # time(name=) の名前と名札の ID（obj.tag）の両方（同じ名前は1回）
+                    # 名札の ID（obj.tag）
                     anchor_names = _item_anchor_bases(item)
                     for anchor_name in anchor_names:
                         start_key = f"{anchor_name}.start"
@@ -1040,7 +1063,7 @@ class Project:
                         if old_val != item.start_time:
                             changed = True
                     # until解決（基準は実開始時刻＝浮動配置と整合）。アンカー名の until は
-                    # Cue(名前, offset) で持つので「アンカーの時刻 + offset」になる
+                    # Cue(名前, None, 0.0) で持つので「アンカーの時刻 + 0.0」になる
                     until = getattr(item, '_until', None)
                     if until is not None:
                         target_time = _abs_seconds(
@@ -1471,7 +1494,7 @@ class Project:
             # Plan passではレイヤーキャッシュを使わず常に実行
             self._exec_layer(spec["filename"], spec["priority"])
         self._resolve_anchors(check_unresolved=False)
-        # 未解決のuntilチェック（診断付き）。アンカー名の until は Cue(名前, offset) で持つ
+        # 未解決のuntilチェック（診断付き）。アンカー名の until は Cue(名前, None, ずらし) で持つ
         # （timeline._until_target）。Cue の持ち主・数値の until の検査は Render pass の
         # _resolve_anchors(check_unresolved=True) が _abs_seconds で行う
         unresolved = []
@@ -1479,19 +1502,25 @@ class Project:
             until = getattr(item, '_until', None)
             if (isinstance(until, Cue) and isinstance(until._owner, str)
                     and until._owner not in self._anchors):
-                unresolved.append((until._owner, until._offset, item))
+                unresolved.append((until._owner, until, item))
         if unresolved:
             names = ", ".join(f"'{n}'" for n in sorted(set(n for n, _, _ in unresolved)))
             defined = ", ".join(f"'{n}'" for n in sorted(self._anchors.keys())) or "(なし)"
             details = []
-            for name, offset, item in unresolved:
-                offset_str = f", offset={offset}" if offset != 0.0 else ""
+            for name, until, item in unresolved:
+                when = _when_text(until)
                 if isinstance(item, Pause):
-                    details.append(f"  pause.until('{name}'{offset_str})")
+                    details.append(f"  pause.until({when})")
                 elif isinstance(item, Object):
-                    details.append(f"  Object('{item.source}').until('{name}'{offset_str})")
+                    details.append(f"  Object('{item.source}').until({when})")
                 else:
-                    details.append(f"  {type(item).__name__}.until('{name}'{offset_str})")
+                    details.append(f"  {type(item).__name__}.until({when})")
+            # 近い名前の候補（古い 'scene:名前' には今の名前を出す。timeline._anchor_hint）
+            suggest = ""
+            for name in sorted(set(n for n, _, _ in unresolved)):
+                found = _anchor_hint(name, self._anchors).strip()
+                if found:
+                    suggest += f"\n'{name}': {found}"
             # 定義はあるのに時刻が決まらない名前（anchor(名前, at=) の参照の循環など）
             stuck = sorted({n for n, _, _ in unresolved
                             if n in self._anchor_defined_in})
@@ -1504,7 +1533,7 @@ class Project:
             raise RuntimeError(
                 f"未定義のアンカーが参照されています: {names}\n"
                 f"定義済みアンカー: {defined}\n"
-                f"参照元:\n" + "\n".join(details) + hint
+                f"参照元:\n" + "\n".join(details) + suggest + hint
             )
         # レイヤーで打った marker の Object の Cue を Plan の秒にしておく（キャッシュ再生した
         # レイヤーは Render pass で実行し直さないので、持ち主の Object が残らない）

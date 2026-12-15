@@ -365,7 +365,7 @@ _SPECS = [
     ProjectSpec("test62", ["test62_group_grid.py"],
                 doc="group（一括適用）+ grid/tile（グリッド複製）"),
     ProjectSpec("test63", ["test63_scene.py"],
-                doc="scene: シーンの順次配置（シーン相対時刻）"),
+                doc="scene(): シーンの順次配置（シーン相対時刻）"),
     ProjectSpec("test64", ["test64_perlin.py"],
                 doc="perlin ノイズによる手ブレ風 move"),
     ProjectSpec("test65", ["test65_chapters.py"],

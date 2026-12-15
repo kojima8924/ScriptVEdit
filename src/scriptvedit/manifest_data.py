@@ -140,10 +140,11 @@ _MANIFEST_CONSTANTS = {
     "pause": {
         "category": "タイムライン",
         "summary": "無音・無映像の時間を挿入するファクトリ（タイムラインを進める）。",
-        "signature": "pause.time(seconds) / pause.until(name, offset=0.0)",
+        "signature": "pause.time(seconds) / pause.until(name)",
         "details": "pause.time(3) で3秒空ける。pause.until('mark.end') は"
                    "アンカー時刻まで空ける（時刻は秒・アンカー名・Cue。"
-                   "pause.until(say.end + 0.5) なども書ける）。a >> pause.time(1) >> b のように"
+                   "pause.until(say.end + 0.5)・pause.until(cue('intro.end') + 0.5) なども書ける）。"
+                   "a >> pause.time(1) >> b のように"
                    "直後連結の間にも挟める。",
         "example": "pause.time(2)\npause.until('intro.end')",
     },
@@ -964,11 +965,10 @@ _MANIFEST_PARAM_META = {
                        "desc": "アンカーを打つ時刻（秒・アンカー名・Cue）。None はレイヤーの順次カーソルの位置。"
                                "語の時刻を別のレイヤーへ渡す: anchor('答え', at=say.at('答え'))"},
     ("cue", "name"): {"type": "string", "required": True,
-                      "desc": "アンカー名（anchor() の名前・time(name=) と名札 obj.tag の '名前.start' / "
-                              "'名前.end'（場面の中の名札は '場面/名前.start'）・scene の 'scene:名前' / "
-                              "'scene:名前.end'）"},
+                      "desc": "アンカー名（anchor() の名前・名札 obj.tag と scene の '名前.start' / "
+                              "'名前.end'（場面の中の名札は '場面/名前.start'））"},
     ("Object.until", "name"): {"type": "any", "required": True,
-                               "desc": "尺を伸ばす先の時刻（アンカー名・秒・Cue。例 'intro.end' / say.end + 0.8）"},
+                               "desc": "尺を伸ばす先の時刻（アンカー名・秒・Cue。例 'intro.end' / say.end + 0.8 / cue('intro.end') + 0.5）"},
     ("Object.show_until", "name"): {"type": "any", "required": True,
                                     "desc": "表示を終える時刻（アンカー名・秒・Cue）"},
     ("Object.at", "sec"): {"type": "number", "required": True, "unit": "秒",
@@ -995,6 +995,11 @@ _MANIFEST_PARAM_META = {
                                 "desc": "読み上げる字か（True / False。None は点検が推定する）"},
     ("Object.part", "skim"): {"type": "bool", "default": False,
                               "desc": "流し読みでよい字なら True（出典・一時停止のページなど）"},
+    ("scene", "duration"): {"type": "number", "default": None, "unit": "秒",
+                            "desc": "場面の尺（正の数）。None は中身の終わり（順次カーソル）を µs へ丸め、"
+                                    "次のコマの格子へ切り上げた所まで"},
+    ("Project.scene", "duration"): {"type": "number", "default": None, "unit": "秒",
+                                    "desc": "場面の尺。scene(duration=) と同じ"},
     ("scene", "info"): {"type": "any", "default": None,
                         "desc": "名札の info（JSON にできる値の dict。例 {'src': '台本.md:120'}）。"
                                 "中で作った Object の名札の info へ継ぐ（内側が勝つ）。鍵には入らない"},
@@ -1142,6 +1147,14 @@ _MANIFEST_PARAM_META = {
 
 # エントリごとの注記（AI が踏みがちな地雷。constraints の該当分をここにも展開する）
 _MANIFEST_NOTES = {
+    "scene": [
+        "場面の頭と終わりはアンカー「ID.start」「ID.end」（ID は名札と同じく文脈/名前。場面の外なら名前）。"
+        "別のレイヤーは cue('導入.end')・@ '導入.start'・until('導入.end') で合わせる。"
+        "scene.start / scene.end / scene.at(秒) はその Cue",
+        "場面の名前は名札の ID と同じ名前空間（同じ文脈の名札の葉・場面の名前と重なれば ValueError）",
+        "duration の省略は、中身の終わり（順次カーソル）を µs へ丸めて次のコマの格子へ切り上げた所まで。"
+        "明示の duration と場面の頭は動かさない",
+    ],
     "tag": [
         "with tag('名前', **info): は名札の文脈。中で作った Object の名札の ID は「名前/葉」"
         "（with scene(...) と同じ文脈のスタックに積み、入れ子の名前を / でつなぐ）。info は"
@@ -1738,13 +1751,15 @@ _MANIFEST_EXAMPLES = {
                 "subtitle_max_chars=14, subtitle_safe_area=0.05)"),
     "group": "g = group(obj_a, obj_b)\ng <= move(x=lambda u: u)",
     "pip": "video <= pip(x=0.75, y=0.75, scale=0.3, radius=12)",
-    "anchor": ("obj.time(3, name='intro')\npause.until('intro.end')\n"
+    "anchor": ("obj.tag('intro').time(3)\npause.until('intro.end')\n"
                "anchor('答え', at=say.at('答え'))   # 語の時刻を別のレイヤーへ（cue('答え') で引く）"),
     "cue": ("say = narrate('売上は三年で十二倍になった。', backend='voicevox')\n"
             "mark.show(2) @ (say.at('十二倍') - 0.7)     # 語の 0.7 秒前に置く\n"
             "anchor('十二倍', at=say.at('十二倍'))       # 別のレイヤーへ渡す\n"
             "bgm2 @ (cue('十二倍') - 0.8)               # 別のレイヤーで（cue は名前から）"),
-    "scene": "with scene('導入', 5.0, info={'src': '台本.md:12'}):\n    ...",
+    "scene": ("with scene('導入', 5.0, info={'src': '台本.md:12'}):\n    ...\n"
+              "with scene('本編'):          # duration の省略は中身の終わり（コマの格子へ切り上げ）まで\n    ...\n"
+              "bgm.until('本編.end')        # 場面の頭と終わりはアンカー '名前.start' / '名前.end'"),
     "tag": ("with scene('sales', 10):\n"
             "    with tag('図', block='A'):\n"
             "        doc = Object(asset('images/report.png')).time(3).tag('報告書')   # ID 'sales/図/報告書'\n"
@@ -1783,10 +1798,11 @@ _MANIFEST_CONSTRAINTS = [
                 "並べると黙って重なる（エラーにはならない）。"
                 "別レイヤーの後ろに置きたいときは、そのレイヤーの先頭で "
                 "pause.time(5) を挟む / obj @ 12 で絶対配置する / "
-                "obj.time(3, name='intro') と "
-                "pause.until('intro.end') のアンカーで待ち合わせる、のいずれかを使う。"
-                "アンカー名は Project 全体で共有されるので、別レイヤーで打った "
-                "name= を pause.until() や @ 'intro.end' から参照できる。"
+                "obj.tag('intro').time(3) と "
+                "pause.until('intro.end') のアンカーで待ち合わせる（場面なら scene('intro') の "
+                "'intro.end'）、のいずれかを使う。"
+                "アンカー名は Project 全体で共有されるので、別レイヤーで付けた "
+                "名札を pause.until() や @ 'intro.end' から参照できる。"
                 "a >> b（直後連結）は同じレイヤーの中だけで使える"
                 "（a を変数で参照するが、レイヤー .py は別々の名前空間で実行されるため"
                 "別レイヤーの Object は見えない）。"
@@ -1828,13 +1844,14 @@ _MANIFEST_CONSTRAINTS = [
     },
     {
         # 名札（obj.tag）は ID がアンカー名（ID.start / ID.end）を兼ねるので、同じ文脈で2回付けると
-        # 時刻が1つに決まらない（timeline._register_tag_owner が ValueError で止める）
+        # 時刻が1つに決まらない（timeline._register_tag_id が ValueError で止める。場面の名前も同じ名前空間）
         "id": "tag_unique_in_context",
         "topic": "名札",
         "severity": "info",
         "applies_to": ["tag", "Object.tag", "Object.part", "scene"],
         "text": "名札の ID は「文脈/名前」（文脈は Object を作ったときの with scene / with tag の入れ子）で、"
-                "名前は同じ文脈の中で一意（別のレイヤーどうしも同じ。重複は ValueError）。ID はアンカー"
+                "名前は同じ文脈の中で一意（別のレイヤーどうしも同じ。同じ文脈の場面の名前とも重ねられない。"
+                "重複は ValueError）。ID はアンカー"
                 "「ID.start」「ID.end」を兼ねる。名札の無い Object は自動の「文脈/種類#n」（手掛かりで、正ではない）。"
                 "部品（obj.part）の名前は同じ Object の中で一意で、ID は「名札の ID:name」。"
                 "名札・info・site・部品・文脈はどの鍵にも入らない（付けても出力・render_key は変わらない）",
@@ -2132,7 +2149,7 @@ _MANIFEST_USAGE = {
         "transform_chain": "obj <= resize(sx=0.5, sy=0.5) | blur(3)   # Transform 同士は |",
         "duration": "obj.time(3)                       # 表示尺3秒（省略時は素材の尺）",
         "start": "obj.show(3)                          # 時計を進めずに3秒表示（並行表示・非進行）",
-        "anchor": "obj.time(3, name='intro'); pause.until('intro.end')   # name= は <name>.start / <name>.end を生成",
+        "anchor": "obj.tag('intro').time(3); pause.until('intro.end')   # 名札は <ID>.start / <ID>.end を生成",
         "length": "obj.length()                        # trim/atempo を反映した実効尺",
         "quality": "~fade(1.0)                         # ~op は品質ヒント（内容は削除しない）",
         "policy": "+fade(1.0) / -fade(1.0)             # +op=force, -op=cache off",

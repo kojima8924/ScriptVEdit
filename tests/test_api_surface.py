@@ -203,7 +203,7 @@ def test_kwarg_params_are_in_surface():
 def test_class_methods_are_in_surface():
     """クラスの項のメソッド（Group.time など）が入り、入れないもの（docstring）は入らないこと
 
-    Group.time(name=)・until の offset のように、クラスのメソッドの引数を変えたときにも
+    Group.time の name・until の offset（base M3 で消した）のように、クラスのメソッドの引数を変えたときにも
     api_surface の差分に出るようにする。
     """
     kinds = {r[1]: r[0] for r in (line.split("\t") for line in api_surface_lines())}

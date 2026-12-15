@@ -232,7 +232,7 @@ def _narrate_line(text, cache, extra=""):
 def test_cue_arithmetic_and_repr():
     p = Project()
     a = Object(IMG).time(2)
-    b = Object(DOTS).time(1, name="intro")
+    b = Object(DOTS).tag("intro").time(1)
     # Cue ± 秒は Cue、同じ持ち主・同じ端の Cue − Cue は秒（float）
     assert isinstance(a.start + 1, Cue) and isinstance(1 + a.start, Cue)
     assert (a.at(1.5) - a.start) == 1.5 and isinstance(a.at(1.5) - a.start, float)
@@ -241,7 +241,7 @@ def test_cue_arithmetic_and_repr():
     # repr はアドレスを出さず「名前か #作った順」.端±秒
     assert repr(a.start) == "#0.start+0.000000"
     assert repr(a.end - 0.5) == "#0.end-0.500000"
-    assert repr(b.at(0.25)) == "intro.start+0.250000"        # time(name=) の名前
+    assert repr(b.at(0.25)) == "intro.start+0.250000"        # 名札の ID
     assert repr(cue("q2.end") + 1) == "q2.end+1.000000"      # アンカー名の Cue は点
     assert repr(a.at(3)) == repr(a.start + 3)                # 何度作っても同じ
     assert "0x" not in repr(a.start) and str(a.start) == repr(a.start)
@@ -334,7 +334,7 @@ def test_receivers_validate_types():
 
 def test_same_time_written_as_number_name_or_cue(tmp_path):
     body = (
-        f"a = Object({IMG!r}).time(2, name='a')\n"          # a: 0〜2、a.end = 2
+        f"a = Object({IMG!r}).tag('a').time(2)\n"          # a: 0〜2、a.end = 2
         "anchor('t3', at=3.0)\n"
         "anchor('t3c', at=a.end + 1.0)\n"
         f"Object({DOTS!r}).show(1) @ 3.0\n"
@@ -344,7 +344,7 @@ def test_same_time_written_as_number_name_or_cue(tmp_path):
         f"Object({DOTS!r}).show(1) @ a.at(3.0)\n"
         f"Object({DOTS!r}).show(1) @ (cue('a.end') + 1.0)\n"
         f"Object({STAR!r}).show_until(3.0) @ 1.0\n"
-        f"Object({STAR!r}).show_until('a.end', 1.0) @ 1.0\n"
+        f"Object({STAR!r}).show_until(cue('a.end') + 1) @ 1.0\n"
         f"Object({STAR!r}).show_until(a.end + 1.0) @ 1.0\n"
         f"Object({STAR!r}).show_until(cue('t3')) @ 1.0\n"
     )
@@ -363,7 +363,7 @@ def test_same_time_written_as_number_name_or_cue(tmp_path):
 
 # 書き方ごとに別の Project で dry_run し、置いた秒とコマンドを比べる（同一出力なら同一鍵）。
 # a は 0〜2 秒（a.end = 2 は int）、t3 は 3 秒（anchor(at=3.0)）
-_FORM_HEAD = (f"a = Object({IMG!r}).time(2, name='a')\n"
+_FORM_HEAD = (f"a = Object({IMG!r}).tag('a').time(2)\n"
               "anchor('t3', at=3.0)\n")
 
 _SAME_TIME_FORMS = {
@@ -376,17 +376,17 @@ _SAME_TIME_FORMS = {
               "(cue('a.end') + 1.0)"]),
     # until（カーソルを進める）で 3 秒まで伸ばす
     "until_3": ("x = Object({dots!r})\nx.until({w})\n",
-                ["3.0", "3", "'a.end', 1.0", "a.end + 1.0", "cue('t3')", "'t3'",
+                ["3.0", "3", "cue('a.end') + 1", "a.end + 1.0", "cue('t3')", "'t3'",
                  "cue('a.end') + 1.0"]),
-    # until で a.end（2 秒）まで: 名前の until は offset の既定 0.0 も足す（前と同じ float）
+    # until で a.end（2 秒）まで: until はどの書き方も 0.0 を足す（前と同じ float）
     "until_end": ("x = Object({dots!r})\nx.show_until({w}) @ 0.5\n",
                   ["'a.end'", "a.end", "cue('a.end')"]),
     # show_until で 1 秒から 3 秒まで
     "show_until_3": ("x = Object({dots!r}).show_until({w}) @ 1.0\n",
-                     ["3.0", "'a.end', 1.0", "a.end + 1.0", "cue('t3')"]),
+                     ["3.0", "cue('a.end') + 1.0", "a.end + 1.0", "cue('t3')"]),
     # pause.until で 3 秒まで空ける
     "pause_3": ("pause.until({w})\nx = Object({dots!r}).time(1)\n",
-                ["3.0", "'a.end', 1.0", "a.end + 1.0", "cue('t3')", "'t3'"]),
+                ["3.0", "cue('a.end') + 1", "a.end + 1.0", "cue('t3')", "'t3'"]),
     # anchor(名前, at=) で 3 秒に打って @ '名前' で置く
     "anchor_3": ("anchor('x3', at={w})\nx = Object({dots!r}).show(1) @ 'x3'\n",
                  ["3", "3.0", "'t3'", "cue('t3')", "a.end + 1", "a.at(3.0)"]),
@@ -399,7 +399,7 @@ def test_same_time_gives_same_commands(tmp_path, group):
 
     @ と anchor(at=) は、数値とずらしのある Cue を float、名前とずらしを書かない Cue を
     アンカーの値そのまま（int のこともある）で置く（timeline._placement_value）。until は
-    どの書き方も「時刻 + offset（既定 0.0）」。型が食い違うと、同じ絵なのにコマンドの
+    どの書き方も「時刻 + 0.0」（float）。型が食い違うと、同じ絵なのにコマンドの
     文字列（d=3 と d=3.0 など）と render_key が変わる。
     """
     line, forms = _SAME_TIME_FORMS[group]
@@ -445,8 +445,8 @@ def test_scene_cues_and_registry(tmp_path):
     assert [o.start_time for o in _by_source(p, DOTS)] == [2, 3.5, 2.25]
     assert p._anchors["gap"] == 4.5
     assert [s.name for s in p._scenes] == ["s1", "s2"]
-    assert repr(p._scenes[0].start) == "scene:s1+0.000000"
-    assert repr(p._scenes[0].end) == "scene:s1.end+0.000000"
+    assert repr(p._scenes[0].start) == "s1.start+0.000000"
+    assert repr(p._scenes[0].end) == "s1.end+0.000000"
     with pytest.raises(ValueError, match="duration"):
         p._scenes[0].end - p._scenes[0].start
     assert p._scenes[1].at(2) - p._scenes[1].start == 2.0
@@ -488,7 +488,7 @@ def test_scene_exit_restores_scope_on_error(tmp_path):
 
 def test_undefined_cue_name_is_runtimeerror_with_candidates(tmp_path):
     body = (
-        f"Object({IMG!r}).time(1, name='intro')\n"
+        f"Object({IMG!r}).tag('intro').time(1)\n"
         f"Object({DOTS!r}).show(1) @ (cue('intro.edn') + 0.5)\n"
     )
     p = _project(_layer(tmp_path, "undef.py", body))
@@ -534,16 +534,16 @@ def test_anchor_at_cycle_is_runtimeerror(tmp_path):
 @pytest.mark.parametrize("body", [
     # 値が動かない形（前は a も x も 0 秒のまま黙って通っていた）
     "a = Object({img!r}).time(1)\na @ cue('x')\nanchor('x', at=a.start)\n",
-    # time(name=) の名前を通る形（Cue を使わない書き方も同じ検査）
-    "a = Object({img!r}).time(1, name='a')\nb = Object({dots!r}).time(1, name='b')\n"
+    # 名札の名前を通る形（Cue を使わない書き方も同じ検査）
+    "a = Object({img!r}).tag('a').time(1)\nb = Object({dots!r}).tag('b').time(1)\n"
     "a @ 'b.start'\nb @ 'a.start'\n",
-    "a = Object({img!r}).time(1, name='a')\na @ 'a.start'\n",
+    "a = Object({img!r}).tag('a').time(1)\na @ 'a.start'\n",
     # anchor(名前, at=) と @ '名前' と Object の Cue が混ざった形
     "a = Object({img!r}).time(1)\nb = Object({dots!r}).time(1)\n"
     "anchor('x', at=b.end)\na @ 'x'\nb @ (a.start + 0.5)\n",
 ], ids=["anchor_at_cue", "names", "self", "mixed"])
 def test_start_cycle_through_anchor_names_is_runtimeerror(tmp_path, body):
-    """名前（@ '名前'・cue('名前')・anchor(名前, at=)・time(name=)）を通る開始時刻の循環も止める。
+    """名前（@ '名前'・cue('名前')・anchor(名前, at=)・名札）を通る開始時刻の循環も止める。
 
     固定点反復は、値が動かない循環を初期値（0 秒）のまま「収束した」と受け取ってしまうので、
     解く前の検査（_detect_start_after_cycles）が名前の先の定義までたどる。
@@ -555,7 +555,7 @@ def test_start_cycle_through_anchor_names_is_runtimeerror(tmp_path, body):
 
 def test_names_without_cycle_still_resolve(tmp_path):
     """名前の先をたどっても、循環でなければ止めない（定義の向きが一方なら解ける）"""
-    body = (f"a = Object({IMG!r}).time(1, name='a')\n"
+    body = (f"a = Object({IMG!r}).tag('a').time(1)\n"
             "anchor('x', at=a.end + 0.5)\n"
             f"b = Object({DOTS!r}).show(1) @ 'x'\n"
             f"c = Object({STAR!r}).show(1) @ (cue('x') + 0.25)\n"
@@ -592,10 +592,10 @@ def test_consumed_audio_put_back_keeps_its_own_place(tmp_path):
     assert _by_source(p, IMG)[0].start_time == pytest.approx(1.0 + length - 0.5, abs=1e-9)
 
 
-@pytest.mark.parametrize("form", ["'a.start', -0.5", "a.start - 0.5", "cue('a.start') - 0.5"])
+@pytest.mark.parametrize("form", ["cue('a.start') - 0.5", "a.start - 0.5", "cue('a.start') + (-0.5)"])
 def test_pause_until_before_zero_is_no_gap(tmp_path, form):
     """pause.until の目標がカーソルより前なら間を空けない（0 秒より前でも同じで止めない。前からの決まり）"""
-    body = (f"a = Object({IMG!r}).time(2, name='a')\n"
+    body = (f"a = Object({IMG!r}).tag('a').time(2)\n"
             f"pause.until({form})\n"
             f"Object({DOTS!r}).time(1)\n")
     p = _project(_layer(tmp_path, "pz.py", body))
@@ -606,8 +606,8 @@ def test_pause_until_before_zero_is_no_gap(tmp_path, form):
 
 def test_object_until_before_zero_is_runtimeerror(tmp_path):
     """Object の until の目標が 0 秒より前なら止める（0 尺の検査より先に、原因の分かる文言で）"""
-    body = (f"a = Object({IMG!r}).time(2, name='a')\n"
-            f"Object({DOTS!r}).show_until('a.start', -0.5) @ 0\n")
+    body = (f"a = Object({IMG!r}).tag('a').time(2)\n"
+            f"Object({DOTS!r}).show_until(cue('a.start') - 0.5) @ 0\n")
     p = _project(_layer(tmp_path, "oz.py", body))
     with pytest.raises(RuntimeError, match="0 秒より前"):
         _render(p, tmp_path)
@@ -733,7 +733,7 @@ def test_cue_until_passes_plan_render_structure_check(tmp_path):
 
 
 def test_layer_cache_records_cue_anchor_names(tmp_path):
-    la = _layer(tmp_path, "src.py", f"Object({IMG!r}).time(2, name='a')\n"
+    la = _layer(tmp_path, "src.py", f"Object({IMG!r}).tag('a').time(2)\n"
                                      "anchor('mid', at=1.0)\n")
     lb = _layer(tmp_path, "dst.py", f"Object({DOTS!r}).show(1) @ (cue('a.end') - 0.5)\n"
                                      f"Object({STAR!r}).show_until(cue('mid') + 1)\n")

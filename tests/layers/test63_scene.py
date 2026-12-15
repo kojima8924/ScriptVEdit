@@ -1,4 +1,4 @@
-# scene: シーンを時間軸上に順次配置（シーン相対時刻）
+# scene(): シーンを時間軸上に順次配置（シーン相対時刻）
 from scriptvedit import *
 
 with scene("intro", 3):

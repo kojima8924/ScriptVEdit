@@ -52,23 +52,23 @@ def test_anchor_twice_in_same_layer(tmp_path):
     assert "収束" not in msg
 
 
-def test_time_name_twice_in_same_layer(tmp_path):
-    body = (f"{_IMG}.time(1, name='x')\n"    # 2行目
-            f"{_IMG}.time(1, name='x')\n")   # 3行目
+def test_tag_twice_in_same_layer(tmp_path):
+    body = (f"{_IMG}.tag('x').time(1)\n"    # 2行目
+            f"{_IMG}.tag('x').time(1)\n")   # 3行目
     with pytest.raises(ValueError) as ei:
         _render(tmp_path, body)
     msg = str(ei.value)
-    assert "アンカー名 'x' はこのレイヤーで既に定義されています（2行目" in msg
-    assert "3行目の time(name='x')" in msg
+    assert "名札 'x' は文脈の外（場面・with tag の外）で既に使われています（2行目: tag('x')）" in msg
+    assert "3行目の tag('x')" in msg
 
 
 @pytest.mark.parametrize("body,first_line,key", [
-    # anchor('x.start') の後に time(name='x')（'x.start' を作る）
-    ("anchor('x.start')\n" + f"{_IMG}.time(1, name='x')\n", 2, "x.start"),
-    # time(name='x') の後に anchor('x.end')
-    (f"{_IMG}.time(1, name='x')\n" + "anchor('x.end')\n", 2, "x.end"),
+    # anchor('x.start') の後に tag('x')（'x.start' を作る）
+    ("anchor('x.start')\n" + f"{_IMG}.tag('x').time(1)\n", 2, "x.start"),
+    # tag('x') の後に anchor('x.end')
+    (f"{_IMG}.tag('x').time(1)\n" + "anchor('x.end')\n", 2, "x.end"),
 ])
-def test_anchor_and_time_name_mixed(tmp_path, body, first_line, key):
+def test_anchor_and_tag_mixed(tmp_path, body, first_line, key):
     with pytest.raises(ValueError) as ei:
         _render(tmp_path, body)
     msg = str(ei.value)
@@ -80,25 +80,23 @@ def test_scene_name_twice_in_same_layer(tmp_path):
             f"    {_IMG}.time(1)\n"
             "with scene('s', 1):\n"
             f"    {_IMG}.time(1)\n")
-    with pytest.raises(ValueError, match="'scene:s' はこのレイヤーで既に定義されています"):
+    with pytest.raises(ValueError, match="名札 's' は文脈の外.*で既に使われています（2行目: scene\\('s'\\)）"):
         _render(tmp_path, body)
 
 
 def test_non_conflicting_definitions_still_work(tmp_path):
     """重複ではない書き方は通る（Plan/Render の2回実行も重複扱いしない）"""
     body = (
-        # anchor('x') と time(name='x')（'x.start'/'x.end'）はキーが違う
+        # anchor('x') と tag('x')（'x.start'/'x.end'）はキーが違う
         "anchor('x')\n"
-        f"{_IMG}.time(1, name='x')\n"
-        # 同じ Object の time(name=) のやり直しは再定義ではない
+        f"{_IMG}.tag('x').time(1)\n"
+        # 同じ Object に同じ名札を付け直すのは再定義ではない
         f"o = {_IMG}\n"
-        "o.time(1, name='y')\n"
-        "o.time(2, name='y')\n"
-        # 名前の付け直し: 旧名 'z' は解放され、後から使える
-        f"q = {_IMG}\n"
-        "q.time(1, name='z')\n"
-        "q.time(1, name='w')\n"
-        "anchor('z.start')\n")
+        "o.tag('y').time(1)\n"
+        "o.tag('y').time(2)\n"
+        # 場面の中の名札は文脈が違うので、外の名札と同じ葉でもよい
+        "with scene('s', 1):\n"
+        f"    {_IMG}.tag('x').time(1)\n")
     result = _render(tmp_path, body)
     assert result["main"]
 

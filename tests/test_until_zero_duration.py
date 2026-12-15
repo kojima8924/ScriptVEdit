@@ -22,7 +22,7 @@ from scriptvedit.timeline import Cue, Pause, _check_until_zero_duration
 _LAYER_SRC = """from scriptvedit import *
 
 a = Object(asset("images/shape_badge.png"))
-a.time(3, name="m")
+a.tag("m").time(3)
 
 b = Object(asset("images/shape_dots.png"))
 b @ {start}

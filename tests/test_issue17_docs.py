@@ -60,7 +60,7 @@ def test_manifest_has_no_cache_on():
 def test_manifest_until_examples_use_anchor_suffix():
     """usage.dsl / examples がサフィックス無しの .until('intro') を案内しない。
 
-    time(name='intro') が生成するアンカーは intro.start / intro.end のみ。
+    名札 tag('intro')・scene('intro') が生成するアンカーは intro.start / intro.end のみ。
     """
     text = json.dumps(describe(), ensure_ascii=False)
     for m in re.finditer(r"\.until\(\s*['\"]([^'\"]+)['\"]", text):

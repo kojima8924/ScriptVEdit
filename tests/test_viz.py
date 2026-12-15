@@ -261,7 +261,7 @@ def test_scene_pad_is_distinguished_from_pause(tmp_path):
     assert kinds.count("scene_pad") == 1
 
     pad_row = next(r for r in _rows(p) if r["kind"] == "scene_pad")
-    assert pad_row["label"].startswith("scene:intro")
+    assert pad_row["label"].startswith("scene('intro')")
     assert pad_row["media_type"] == "pause"
     assert pad_row["source"] is None
     assert viz._item_row(_AnchorMarker("mark"), p) is None
@@ -274,7 +274,7 @@ def test_scene_pad_renders_as_pause_bar(tmp_path):
     pad.duration = 2.0
     row = viz._item_row(pad, p)
     assert "class='bar pause" in viz._bar_html(row, 8.0)
-    assert "scene:intro" in viz._bar_tooltip(row)
+    assert "scene('intro')" in viz._bar_tooltip(row)
 
 
 # --- 5. inspect() の入口 ------------------------------------------------------

@@ -4,7 +4,7 @@
 1. Transform/Effect のカテゴリ順仕様（Effect 後の Transform は明示拒否）
 2. compute() 後の Object の再配置（README の契約）と stream 状態の正規化
 3. 時刻・尺 API の NaN/Infinity/負数の入口拒否
-4. time(name=...) の生成アンカーの別レイヤー重複エラー
+4. 名札（obj.tag）の生成アンカーの別レイヤー重複エラー
 5. 総尺外の部分レンダの空出力拒否
 6. レイヤー exec 例外後の _current_layer_file 復元
 """
@@ -165,13 +165,15 @@ class TestTimeValidation:
         with pytest.raises(ValueError):
             o.show(bad)
 
-    @pytest.mark.parametrize("bad", [NAN, INF, "x"])
-    def test_until_offset_rejects(self, bad):
+    def test_until_offset_is_removed(self):
+        """until・show_until の offset 引数は消した（ずらすのは until(cue(名前) + 秒)）"""
         o = sv.Object(IMG)
+        with pytest.raises(TypeError):
+            o.until("a", 0.5)
+        with pytest.raises(TypeError):
+            o.show_until("a", 0.5)
         with pytest.raises(ValueError):
-            o.until("a", bad)
-        with pytest.raises(ValueError):
-            o.show_until("a", bad)
+            o.until(sv.cue("a") + NAN)
 
     @pytest.mark.parametrize("bad", [NAN, -2, INF, -INF])
     def test_pause_time_rejects(self, bad):
@@ -179,13 +181,14 @@ class TestTimeValidation:
         with pytest.raises(ValueError):
             sv.pause.time(bad)
 
-    @pytest.mark.parametrize("bad", [NAN, INF])
-    def test_pause_until_offset_rejects(self, bad):
+    def test_pause_until_offset_is_removed(self):
         _make_project()
+        with pytest.raises(TypeError):
+            sv.pause.until("a", 0.5)
         with pytest.raises(ValueError):
-            sv.pause.until("a", bad)
+            sv.pause.until(sv.cue("a") + INF)
 
-    @pytest.mark.parametrize("bad", [NAN, -1, INF, 0, None])
+    @pytest.mark.parametrize("bad", [NAN, -1, INF, 0])
     def test_scene_duration_rejects(self, bad):
         _make_project()
         with pytest.raises(ValueError):
@@ -204,31 +207,31 @@ class TestTimeValidation:
             p.render(str(tmp_path / "o.mp4"), dry_run=True, start=bad)
 
     def test_negative_offset_is_still_allowed(self):
-        """until の負 offset（アンカー手前まで）は正当なので拒否しない"""
+        """until の負のずらし（アンカー手前まで）は正当なので拒否しない"""
         o = sv.Object(IMG)
-        o.until("a", -0.5)
-        # until の目標は Cue(アンカー名, offset) で持つ（timeline._until_target）
+        o.until(sv.cue("a") - 0.5)
+        # until の目標は Cue(アンカー名, None, ずらし) で持つ（timeline._until_target）
         assert o._until._owner == "a" and o._until._offset == -0.5
 
 
-# --- 4. time(name=...) の同名アンカー重複管理 ------------------------------
+# --- 4. 名札（obj.tag）の同名アンカー重複管理 ------------------------------
 
 class TestGeneratedAnchorDuplication:
     def test_same_name_in_different_layers_errors(self, tmp_path):
         la = _write_layer(tmp_path, "la.py",
-                          f"Object({IMG!r}).time(1, name='dup')\n")
+                          f"Object({IMG!r}).tag('dup').time(1)\n")
         lb = _write_layer(tmp_path, "lb.py",
-                          f"Object({IMG!r}).time(1, name='dup')\n")
+                          f"Object({IMG!r}).tag('dup').time(1)\n")
         p = _make_project()
         p.layer(la)
         p.layer(lb)
-        with pytest.raises(RuntimeError, match="再定義は禁止"):
+        with pytest.raises(ValueError, match="名札 'dup' は既に 'la.py' で使われています"):
             p.render(str(tmp_path / "out.mp4"), dry_run=True)
 
     def test_same_layer_reexecution_is_allowed(self, tmp_path):
         """Plan/Render の同一レイヤー再実行では重複エラーにならない"""
         la = _write_layer(tmp_path, "solo.py",
-                          f"Object({IMG!r}).time(1, name='solo')\n"
+                          f"Object({IMG!r}).tag('solo').time(1)\n"
                           "pause.until('solo.end')\n")
         p = _make_project()
         p.layer(la)
@@ -239,7 +242,7 @@ class TestGeneratedAnchorDuplication:
     def test_explicit_anchor_vs_generated_anchor_conflict(self, tmp_path):
         la = _write_layer(tmp_path, "la.py", "anchor('x.start')\n")
         lb = _write_layer(tmp_path, "lb.py",
-                          f"Object({IMG!r}).time(1, name='x')\n")
+                          f"Object({IMG!r}).tag('x').time(1)\n")
         p = _make_project()
         p.layer(la)
         p.layer(lb)

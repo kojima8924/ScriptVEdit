@@ -18,7 +18,7 @@ from scriptvedit.timeline import Cue, _abs_seconds, _require_when
 def marker(project, time, label):
     """タイムライン上のマーカーを記録（mp4チャプター/YouTube目次用）
 
-    time は秒（数値）・アンカー名の文字列（例 "q2.start" / "scene:導入"）・Cue
+    time は秒（数値）・アンカー名の文字列（例 "q2.start" / "導入.start"）・Cue
     （例 cue("答え") - 1.0）。アンカー名と Cue はレンダ時（タイムライン解決の後）に
     時刻へ解決する。存在しない名前は、そのレンダで近い候補つきの RuntimeError になる。
 

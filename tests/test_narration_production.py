@@ -272,7 +272,7 @@ def test_audio_sequence_narration_subtitles_follow_resolved_sequence_start(
     project = Project()
     project._dry_run = True
     project._pending_compute_cmds = {}
-    lead = audio_mod.Object("lead.png").time(5, name="intro")
+    lead = audio_mod.Object("lead.png").tag("intro").time(5)
     first = audio_mod.narrate("一行目")
     second = audio_mod.narrate("二行目")
     sequence = audio_mod.audio_sequence(first, second, crossfade=0.1)
