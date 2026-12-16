@@ -88,7 +88,7 @@ lb.build().show(8) @ shot.start
 ## 8. 段階
 - **M1（P3。中〜大）** geomap（zoom 以外）・`fk.place_callouts`・`fetch naturalearth`。到達点: 県の塗りが広がり、経路2本と札・凡例が出る地図。**実装済み**（下の「M1 で決めた細部」）。
 - **M2（P3。中）** zoom・広い所の正射・`globe.figure.frame`。到達点: 地球 → 地図。**実装済み**（下の「M2 で決めた細部」。M1 で控えた凡例の板の高さと塗りの層の速さも入れた）。
-- **M3（P5。小）** Blender の実測: `-b` の Cycles、world_to_camera_view の向き、2回描いた差、1コマの秒数、色変換、メモリ不足の終わり方、器（h264 4:4:4・FFV1・VP9）。
+- **M3（P5。小）** Blender の実測: `-b` の Cycles、world_to_camera_view の向き、2回描いた差、1コマの秒数、色変換、メモリ不足の終わり方、器（h264 4:4:4・FFV1・VP9）。**実測済み**（下の「M3 で決めた細部」）。
 - **M4（P5。中）** blender()・track・`_finalize_hold_object(hit=, extra_cmds=)`・ドライバ・svb・代役のテスト・雛形 `region3d`（`scaffold.py`。自作の起伏）。
 - **M5（P5。中）** labels()・`labels-misplaced`。
 - **M6（P5。中）** `fetch gsi-dem / gsi-photo`、地図 → 立体のつなぎ。到達点: 実在の山を回り込み、札が山頂に付く。
@@ -145,11 +145,69 @@ lb.build().show(8) @ shot.start
   最初のコマ 0.2〜0.3 秒（M1 は 1.8 秒）、塗りだけが変わるコマ 20〜50ms（M1 は 130〜160ms）。
   コアの少ない機械では thread の分が効かず、1コマ 200ms 前後になる（並べない形での実測は 180〜230ms）。
 
+### M3 で決めた細部（実測。Blender 5.3.1・Windows・20 スレッドの CPU・NVIDIA の GPU）
+測り方: `blender --background --factory-startup --disable-autoexec --python-exit-code 1 --python <script> -- <JSON>`。
+数値は手元の1台のもので、M4 の見積もりと決め事の根拠にする。
+
+- **エンジン**: Cycles の CPU は `-b` で動く。GPU（CUDA / OptiX）は、ドライバが Cycles の要件より古いと**エラーにならず黙って CPU で描く**
+  （rc 0。`cycles.device="GPU"` を書いても `has_active_device()` が False）。GPU で描いた画素は測れていない。EEVEE（`BLENDER_EEVEE`）も `-b` で
+  動く（Vulkan、無ければ OpenGL へ自動で落ちる。両者の画素差は最大 1）が、GPU の無い環境（CI）は未確認。→ M4 は **Cycles の CPU に固定**する
+  （GPU と EEVEE は受けない。鍵にデバイスを入れない前提が測れていないため）。
+- **点の画面座標**: `world_to_camera_view` は x が左 0・右 1、**y が下 0・上 1**、z は前方の軸の深さ（後ろで負）。出力 px は
+  `px = x·W`、`py = (1 − y)·H`（W・H は出力の寸法。画素の中心が添字 + 0.5 の連続座標。framekit と同じ）。止まったカメラも、親・Track To・
+  レンズのキーで動くカメラ（`frame_set(f)` の後に呼ぶ）も、描いた点の重心と 0.09px 以内（1920×1080・1000×1000・縦長・shift・正射・VERTICAL）。
+  **カメラの後ろの点でも x・y は 0〜1 の値を返す**ので、vis は `clip_start < z < clip_end ∧ 0 ≤ x ≤ 1 ∧ 0 ≤ y ≤ 1` で決め、occlude の点は
+  さらに `scene.ray_cast`（評価済みの depsgraph・カメラから点へ）が「点の手前 ε より前で当たらない」こと（ε = 1e-3 × 点までの距離。
+  316 点で描いた絵との食い違い 9 件。うち 8 件は点の中心が尾根の 1〜3cm 陰で、頭だけ見えていたもの。中心で決めるのを仕様にする）。
+  式が崩れるのは border の crop だけ（percentage・pixel_aspect・crop なしの border は出力の寸法を使えば合う）。→ ドライバは build の後で
+  `resolution_percentage=100`・`pixel_aspect_x = pixel_aspect_y = 1`・`use_border=False`・`use_crop_to_border=False`・`eevee.use_overscan=False` を上書きする。
+- **決定性**: 同じ機械では Cycles の CPU（既定の OIDN のノイズ除去・適応サンプリング・dither 1.0 のままでも）・EEVEE とも、2回描いた画素が
+  完全に一致し、スレッド数（`-t 1` と既定）・`use_persistent_data` にも依らない。範囲の途中から別のプロセスで描いたコマも通しで描いたコマと
+  一致する（コマ単位の再開が成り立つ）。**PNG のバイトは一致しない**（スタンプを全部切っても `cycles.ViewLayer.*_time` の tEXt が残る）。
+  別の CPU（AVX-512 のカーネル）・別の版の OIDN では未確認。→ PNG のバイトの指紋は鍵・命中・検証に使わない。鍵に版の X.Y だけを入れるのは
+  §5 どおりだが、「機械が違えば画素が違いうる」ことを docstring に書く。
+- **1コマの秒数**（1920×1080・25 万頂点の起伏・太陽光）: 起動 0.6 秒。Cycles の CPU は samples 16 で約 4 秒（続けて描くと熱で +5% の
+  約 4.05 秒で頭打ち）、64 で約 15〜16 秒、`-t 1` の 16 で約 78 秒。`use_persistent_data` は速くならない。EEVEE は温まって約 1.8 秒（アニメの
+  1コマ 0.46 秒）、シェーダのキャッシュが冷えた1回目は 4〜9 秒。→ samples 64 の 1080p は 30fps の1分で約 7.5 時間。**中断からの再開は必須**。
+  起動が軽いので、プロセスの分け方は再開の単純さを優先してよい。
+- **色**: 既定は AgX・dither 1.0（同じ板の中が ±1〜2 揺れる）。`view_transform="Standard"`・`look="None"`・`exposure=0`・`gamma=1`・
+  `dither_intensity=0` にすると、放射（強さ 1）の sRGB の色が 8bit で round(v·255) どおり（16bit も差 0.65 以内）。透過の PNG の α は
+  **まっすぐ**（事前乗算でない）。→ ドライバはこの5つを必ず上書きする。
+- **失敗の終わり方**: `--python-exit-code 1` は `--python` より**前**に置く（後ろでは効かず、例外・存在しない .py・書けない出力先が rc 0）。
+  `sys.exit(n)` は n。メモリ不足は Python の例外ではなく**プロセスの異常終了**（0xC0000005 / 0xE06D7363。stderr に `Malloc returns null`）で、
+  `%TEMP%` に `blender.crash.txt`（固定名・上書き）と、大きな解像度ではタイルの exr（`blender_*\cycles-tile-buffer-*.exr`。数 GB）を残す。
+  打ち切ったときも exr が残る。子の `TEMP`・`TMP` をジョブごとのフォルダへ向けると、exr・`blender_*`・crash.txt がそこへ出る。
+  **相対パスの `render.filepath` は（.blend の無いシーンで）ドライブの根に解決される**。→ ドライバは flag を前に置き、全コマの実在と大きさを
+  自分で確かめ、子の TEMP を作業フォルダの中へ向け、渡すパスはすべて絶対パスにする。異常終了の文は stderr の末尾と crash.txt から作る。
+  （この測定で `puppet_clip()` の作業フォルダが相対パスのまま渡されていて、5.3 ではコマが `C:\__cache__\…` に書かれて落ちることが分かり、
+  絶対パスにして直した。）
+- **書き込み**: PNG は一時名を経ず**最終名へ直に書く**（書いている間は 0 バイトのファイルが見える。4000×4000 で約 22 秒）。→ ドライバは
+  `animation=True` を使わず、1コマずつ一時名へ `write_still` して `os.replace` し、同じループで track の行を書く。再開は「最終名が在り、
+  PNG として読める」コマを飛ばす。
+- **器**（1080p。Cycles の雑音の残る絵と EEVEE の絵。scriptvedit の Object として重ね、同じ PNG 列を `stills()` で重ねた出力と比べた）:
+
+  | 器 | 1コマの大きさ（Cycles / EEVEE） | 読む ms/コマ | 重ねた出力の差 | α |
+  |---|---|---|---|---|
+  | h264 yuv444p crf 10 | 0.31MB / 0.02MB | 4.8 / 1.1 | 小（RGB の差 平均 1.6） | 無い |
+  | VP9 lossless | — （12 コマで 10.4MB） | — | 0 | 保つ |
+  | VP9 yuva420p crf 20 | 0.08MB / 0.01MB | 5.6 / 2.6 | 最大 79・平均 1.2 | 保つ（最大 32 の誤差） |
+  | FFV1 bgra | 2.2MB / 0.7MB | 14.8 / 5.0 | 0 | 保つ |
+  | qtrle argb | 6.3MB / 4.2MB | 2.9 / 4.6 | 0 | 保つ |
+
+  qtrle は動く立体では前のコマとの差を省けず、30 秒で 4〜6GB になる（`puppet_clip()` の器を流用しない）。どの器も 1本レンダ・並列・
+  レイヤーキャッシュを通り、PNG の色のタグ（gbr / sRGB）で §4.12 のエラーは出ない。→ **`alpha=False` は h264 yuv444p（crf 10）の .mp4、
+  `alpha=True` は VP9 lossless の .webm**（読むときは §4.5 どおり libvpx-vp9）。
+- **その他**: `--` の後の引数はそのまま `sys.argv` に入る（空白・JSON・日本語も1つのまま）。Blender の引数を `--` の後に書くと黙って無視される。
+  `render.fps` は int で上限 32767（60000/1001 は黙って丸まる）→ 分子が上限を超える fps は `fps = 分子 / k`・`fps_base = 分母 / k` に割って書く
+  （30000/1001・24000/1001 はそのままで 100 万コマ目まで時刻の差 0）。連番の `######` は 100 万コマ目から 7 桁。進み具合の行は
+  `--log render --log-level info` で `Fra: N | … | Sample k/64` が出る（既定は `Saved:` の行だけ）。版は `--version` の1行目（0.2 秒）。
+  CI の `blender-puppet` ジョブは Ubuntu の apt の Blender なので、ドライバは 5.3 と apt の版の両方で動く API だけを使う（M4 で確かめる）。
+
 ## 9. やらないこと・後回し・決めてもらうこと
 - やらない: `.blend` だけを渡す形、sprite の追従、geomap の note（text_image で足りる）、アドオンへの依存、壁の色の推定、CI への Blender 導入、draft での samples の引き下げ。
 - 後回し: CityGML を直に読む、Copernicus・GlobalBuildingAtlas、係争地の線を選ぶ fetch。
 - **決まったこと**（README §8.2）: Natural Earth 1:50m の陸と国境を同梱する（約1〜2MB。M1 で入れる）。立体はスマホ連携の前（P5）。
-- **決めてもらうこと**: Blender の導入と版（推奨: 導入時点の最新の LTS。M3 の前に利用者が入れる）。
+- **決まったこと**（2026-12-17）: Blender は 5.3（公式のポータブル版。M3 の実測はこの版）。
 
 ## 10. 採らなかった案と理由（短く）
 - 札を labels に寄せる: geomap の札は zoom の間に消え経路を避けるので図の中に置く。

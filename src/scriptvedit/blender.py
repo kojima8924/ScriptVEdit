@@ -200,7 +200,9 @@ def _render_batch(job, executable, cache_path, encode_cmd, timeout):
     out_dir = os.path.dirname(cache_path)
     tmp_path = _unique_tmp_path(cache_path)
     try:
-        with tempfile.TemporaryDirectory(prefix="puppet_", dir=out_dir) as work:
+        # Blender は .blend の無いシーンで相対パスの出力先をドライブの根へ解決する（5.3 で実測）ので、
+        # ワーカーへ渡すパスは絶対パスにする。
+        with tempfile.TemporaryDirectory(prefix="puppet_", dir=os.path.abspath(out_dir)) as work:
             job_path = os.path.join(work, "job.json")
             frames_dir = os.path.join(work, "frames")
             os.mkdir(frames_dir)
