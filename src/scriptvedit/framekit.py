@@ -1954,6 +1954,169 @@ def cut_path(pts, length):
     return out
 
 
+# --- 札の置き場所（標準ライブラリだけ・決定的）---
+
+# place_callouts が試す側の順（右から反時計回り）
+CALLOUT_SIDES = ("right", "top_right", "top", "top_left", "left", "bottom_left", "bottom",
+                 "bottom_right")
+# 点を「ほかの札の箱に重なる」と数える半径（px。点の印の大きさの目安）
+_CALLOUT_POINT_R = 3.0
+
+
+def _callout_box(side, x, y, w, h, gap):
+    """点 (x, y) の side の側に置いた札の箱 (x0, y0, x1, y1)。斜めの側は gap/√2 ずつ離す"""
+    d = gap / math.sqrt(2.0)
+    if side == "right":
+        x0, y0 = x + gap, y - h / 2.0
+    elif side == "top_right":
+        x0, y0 = x + d, y - d - h
+    elif side == "top":
+        x0, y0 = x - w / 2.0, y - gap - h
+    elif side == "top_left":
+        x0, y0 = x - d - w, y - d - h
+    elif side == "left":
+        x0, y0 = x - gap - w, y - h / 2.0
+    elif side == "bottom_left":
+        x0, y0 = x - d - w, y + d
+    elif side == "bottom":
+        x0, y0 = x - w / 2.0, y + gap
+    else:                                   # bottom_right
+        x0, y0 = x + d, y + d
+    return (x0, y0, x0 + w, y0 + h)
+
+
+def _boxes_meet(a, b):
+    """2つの矩形が面積を持って重なるか（辺が接するだけは重ならない）"""
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _segment_meets_box(p, q, box):
+    """線分 p–q が矩形の内側を通るか（Liang–Barsky。辺をかすめるだけは数えない）"""
+    x0, y0, x1, y1 = box
+    t0, t1 = 0.0, 1.0
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    for pp, qq in ((-dx, p[0] - x0), (dx, x1 - p[0]), (-dy, p[1] - y0), (dy, y1 - p[1])):
+        if pp == 0:
+            if qq <= 0:
+                return False
+            continue
+        r = qq / pp
+        if pp < 0:
+            t0 = max(t0, r)
+        else:
+            t1 = min(t1, r)
+        if t0 >= t1:
+            return False
+    return True
+
+
+def _callout_obstacle(fn, k, ob):
+    """obstacles の1つを ("rect", 矩形) か ("path", 点の並び) にする"""
+    if isinstance(ob, (tuple, list)) and len(ob) == 4 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in ob):
+        x0, y0, x1, y1 = (float(v) for v in ob)
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)) or x1 < x0 or y1 < y0:
+            raise ValueError(f"{fn}: obstacles[{k}] の矩形は (x0, y0, x1, y1)（x0 ≦ x1・y0 ≦ y1）"
+                             f"で指定してください: {ob!r}")
+        return ("rect", (x0, y0, x1, y1))
+    try:
+        pts = [(float(p[0]), float(p[1])) for p in ob]
+        ok = all(len(p) == 2 for p in ob) and len(pts) >= 2
+    except (TypeError, ValueError, IndexError):
+        ok = False
+    if not ok or not all(math.isfinite(v) for p in pts for v in p):
+        raise ValueError(f"{fn}: obstacles[{k}] は矩形 (x0, y0, x1, y1) か、2点以上の折れ線 "
+                         f"[(x, y), …] で指定してください: {ob!r}")
+    return ("path", pts)
+
+
+def place_callouts(points, sprites, obstacles=(), bounds=None, *, gap=14):
+    """点ごとの札（字の板）の置き場所を決める。標準ライブラリだけ・決定的。
+
+    points: 画面の px の点 [(x, y), …]。sprites: 同じ数の札（Sprite か (幅, 高さ)。寸法だけ読む）。
+    obstacles: 避けるものの並び。矩形 (x0, y0, x1, y1) か、折れ線 [(x, y), …]（経路など）。
+    bounds: 札を収める矩形 (x0, y0, x1, y1)（None は制限なし）。gap: 点と札のあき px。
+    戻り値: 点ごとの {"side": 側の名前, "box": (x0, y0, x1, y1), "leader": ((点), (箱の辺の中点))}。
+
+    先の点が優先で、後の札は先の札の箱も避ける。側は CALLOUT_SIDES の順（右・右上・上・左上・
+    左・左下・下・右下）に試し、（bounds からはみ出す 0/1、ほかの点（半径 3px）・先の札に重なる数、
+    obstacles に触れる数、側の順番）の辞書順の最小を選ぶ（全部 0 の側が見つかればそこで打ち切る）。
+    引き出し線は点から、箱の4辺の中点のうち点に最も近いものまで（同じ距離なら左・上・右・下の順）。
+    置き方を変えたら _FRAMEKIT_VER を上げる（この関数を使う図の鍵に入る）。
+    """
+    fn = "place_callouts"
+    pts = []
+    for k, p in enumerate(points):
+        try:
+            x, y = float(p[0]), float(p[1])
+            ok = len(p) == 2 and math.isfinite(x) and math.isfinite(y)
+        except (TypeError, ValueError, IndexError):
+            ok = False
+        if not ok:
+            raise ValueError(f"{fn}: points[{k}] は (x, y) の有限の数で指定してください: {p!r}")
+        pts.append((x, y))
+    sizes = []
+    for k, s in enumerate(sprites):
+        if isinstance(s, Sprite):
+            w, h = float(s.w), float(s.h)
+        else:
+            try:
+                w, h = float(s[0]), float(s[1])
+                ok = len(s) == 2
+            except (TypeError, ValueError, IndexError):
+                ok = False
+            if not ok or not (math.isfinite(w) and math.isfinite(h)) or w < 0 or h < 0:
+                raise ValueError(f"{fn}: sprites[{k}] は Sprite か (幅, 高さ) で指定してください: {s!r}")
+        sizes.append((w, h))
+    if len(sizes) != len(pts):
+        raise ValueError(f"{fn}: points（{len(pts)} 個）と sprites（{len(sizes)} 個）の数が違います")
+    obs = [_callout_obstacle(fn, k, ob) for k, ob in enumerate(obstacles or ())]
+    if bounds is not None:
+        try:
+            bx = tuple(float(v) for v in bounds)
+            ok = len(bx) == 4 and all(math.isfinite(v) for v in bx) and bx[0] <= bx[2] and bx[1] <= bx[3]
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise ValueError(f"{fn}: bounds は (x0, y0, x1, y1) か None で指定してください: {bounds!r}")
+        bounds = bx
+    gap = float(_require_number(fn, "gap", gap, 0, 10000))
+    r = _CALLOUT_POINT_R
+    placed = []
+    out = []
+    for i, ((x, y), (w, h)) in enumerate(zip(pts, sizes)):
+        best = None
+        for order, side in enumerate(CALLOUT_SIDES):
+            box = _callout_box(side, x, y, w, h, gap)
+            outside = 0
+            if bounds is not None and (box[0] < bounds[0] or box[1] < bounds[1]
+                                       or box[2] > bounds[2] or box[3] > bounds[3]):
+                outside = 1
+            hits = sum(1 for j, (px, py) in enumerate(pts) if j != i and _boxes_meet(
+                box, (px - r, py - r, px + r, py + r)))
+            hits += sum(1 for b in placed if _boxes_meet(box, b))
+            touch = 0
+            for kind, ob in obs:
+                if kind == "rect":
+                    touch += _boxes_meet(box, ob)
+                else:
+                    touch += any(_segment_meets_box(ob[k], ob[k + 1], box)
+                                 for k in range(len(ob) - 1))
+            score = (outside, hits, touch, order)
+            if best is None or score < best[0]:
+                best = (score, side, box)
+            if score[:3] == (0, 0, 0):
+                break
+        _score, side, box = best
+        x0, y0, x1, y1 = box
+        mids = [(x0, (y0 + y1) / 2.0), ((x0 + x1) / 2.0, y0), (x1, (y0 + y1) / 2.0),
+                ((x0 + x1) / 2.0, y1)]
+        m = min(range(4), key=lambda k: (math.hypot(mids[k][0] - x, mids[k][1] - y), k))
+        placed.append(box)
+        out.append({"side": side, "box": box, "leader": ((x, y), mids[m])})
+    return out
+
+
 def arrow(dst, p0, p1, rgba, width, *, head=14, curve=0.0, dash=None, dash_offset=0.0):
     """矢印 p0 → p1（先端が p1）。
 

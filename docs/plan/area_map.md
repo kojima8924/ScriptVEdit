@@ -86,13 +86,27 @@ lb.build().show(8) @ shot.start
 - describe に載り、SCC は 7 のまま。
 
 ## 8. 段階
-- **M1（P3。中〜大）** geomap（zoom 以外）・`fk.place_callouts`・`fetch naturalearth`。到達点: 県の塗りが広がり、経路2本と札・凡例が出る地図。
+- **M1（P3。中〜大）** geomap（zoom 以外）・`fk.place_callouts`・`fetch naturalearth`。到達点: 県の塗りが広がり、経路2本と札・凡例が出る地図。**実装済み**（下の「M1 で決めた細部」）。
 - **M2（P3。中）** zoom・広い所の正射・`globe.figure.frame`。到達点: 地球 → 地図。
 - **M3（P5。小）** Blender の実測: `-b` の Cycles、world_to_camera_view の向き、2回描いた差、1コマの秒数、色変換、メモリ不足の終わり方、器（h264 4:4:4・FFV1・VP9）。
 - **M4（P5。中）** blender()・track・`_finalize_hold_object(hit=, extra_cmds=)`・ドライバ・svb・代役のテスト・雛形 `region3d`（`scaffold.py`。自作の起伏）。
 - **M5（P5。中）** labels()・`labels-misplaced`。
 - **M6（P5。中）** `fetch gsi-dem / gsi-photo`、地図 → 立体のつなぎ。到達点: 実在の山を回り込み、札が山頂に付く。
 - **M7（P5。中×2）** 建物（`svb.buildings`）: OSM の高さつきの輪郭の押し出し → PLATEAU は変換済みの OBJ。屋根に写真の色（低層だけ）。
+
+### M1 で決めた細部（実装済み）
+- 同梱の下地は `data/ne_50m_land_borders.svgeo`（陸 1,420 件・60,669 点、国境 390 件・19,859 点。約 330KB）。GeoJSON ではなく自前の軽い形式（座標を 1e-4 度に丸めた差分の整数を zlib。ヘッダに出典・利用条件・元データの SHA-256）。作り直しは `scripts/make_geo_data.py`（`--check` は展開した中身とヘッダを比べる。zlib の版で圧縮の結果が変わっても通る）。`.gitattributes` で `*.svgeo` は binary。国境の種類（International 以外）は破線。
+- 投影は `fx_geomap._Proj` の1か所（M1 はメルカトルだけ。M2 の混ぜの重みはここに足し、画素が変わるので `_GEOMAP_VER` を上げる）。`(南, 西, 北, 東)` は範囲が収まる最大の縮尺、中心の緯度は M(南) と M(北) の真ん中。
+- 「構築時に視点の合併で切り、単純化」は、描画役が最初のコマで行う形にした（dry_run では投影・単純化を走らせない。鍵に入らないので結果は同じ）。単純化は Douglas–Peucker、許容は R を √2 の累乗へ切り上げた段で 0.5px。多角形の切り取りはせず、塗りの被覆率（`_fill_cov`。格子で切った小片の符号つき面積の累積）が窓の外の辺を縁へ寄せて数える。線は画面に掛かる線分のひと続きだけを描く。
+- `route` に `color="accent"`・`width=3` を足した（凡例で経路を見分けるため。§3 の形に無かった）。trace は大円の道のり（ラジアン）の割合で、ease_in_out_cubic。
+- 色: 海 `panel`（全面）・陸 `dim`・海岸線と国境と境界 `line`・札と凡例の字 `fg`。札は `fk.plate`、凡例の字は `fk.label`（縁取り）。凡例の行はその要素が出る秒から現れ、同じ種類（塗り・経路）・字・色の要素は1行にまとめる（塗りと経路は見本の形が違うので別の行）。
+- 経路の軸と矢じりは不透明の色で触れる範囲の層に描き、最後に α（色の α と fade の進み具合）を掛けて重ねる（重なる所が二重に濃くならない。`_GEOMAP_VER` 2）。
+- 鍵: `legend()` を呼ばない地図では `legend=` の字を鍵に入れない。`borders=False` でどの region からも引かない shapes は鍵（params・files）にも描画役にも渡さない（同一出力なら同一鍵）。
+- 図の尺の中で一度も描かれない札・凡例は part に申告せず、警告する（annotate と同じ）。
+- 札の置き場所は build のとき1回（M1 は視点が1つ）。`place_callouts` の点の半径は 3px、斜めの側は gap/√2 ずつ離す。geomap は板の左上を整数の画素へ丸め、bounds はキャンバスの内側 8px。
+- 重さ（1920×1080・同梱の下地・実物の県境（fetch naturalearth の admin 1）つき）: 最初のコマで下地と境界の層を作るのに約 1.6 秒、その後の動くコマは中央値 約 130ms、塗りが毎コマ変わる間は最大 150〜160ms（目標 150ms の境目）。塗りの層を変わるたびに全部の地域で描き直すのが重さの大半。
+- M2 の前に片付ける課題: ① 塗りの層の描き直しを変わった地域だけにする（zoom で毎コマ層を作り直す M2 では、層作り（線の層と単純化）の速さも課題になる）② 凡例の板は最後の行数の大きさで最初から出るので、序盤は板の下半分が空く。板の高さを出ている行の数に合わせて伸ばす（描き方が変わるので `_GEOMAP_VER` を上げ、金型を作り直す）。
+- `fetch naturalearth <名前> --bbox … --out …`（`--scale`・`--src`・`--where`・`--fields`・`--sha256`）。形は切らず、箱が範囲に掛かる地物を丸ごと残す。`<名前>.source.json` に URL・zip の SHA-256・利用条件・出典・範囲。
 
 ## 9. やらないこと・後回し・決めてもらうこと
 - やらない: `.blend` だけを渡す形、sprite の追従、geomap の note（text_image で足りる）、アドオンへの依存、壁の色の推定、CI への Blender 導入、draft での samples の引き下げ。

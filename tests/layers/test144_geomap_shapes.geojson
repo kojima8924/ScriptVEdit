@@ -1,0 +1,4 @@
+{"type":"FeatureCollection","features":[
+{"type":"Feature","properties":{"code":"WEST"},"geometry":{"type":"Polygon","coordinates":[[[131.0,33.0],[134.0,33.0],[134.0,35.0],[131.0,35.0],[131.0,33.0]]]}},
+{"type":"Feature","properties":{"code":"EAST"},"geometry":{"type":"Polygon","coordinates":[[[137.0,35.0],[140.0,35.0],[140.0,37.0],[137.0,37.0],[137.0,35.0]]]}}
+]}

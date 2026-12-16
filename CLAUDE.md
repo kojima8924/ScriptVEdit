@@ -48,7 +48,7 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   （または `narrate()`）。describe の constraints（`object_registered_at_creation`）にも載せてある。
 - **priority が同じ Object は登録順に重なる**（`sorted(key=priority)` が安定ソートなので、
   `p.layer()` を呼んだ順・レイヤー内は作った順で、後が上）。
-- パッケージ本体は `src/scriptvedit/`（65モジュール）。`pip install -e .` で
+- パッケージ本体は `src/scriptvedit/`（67モジュール）。`pip install -e .` で
   どのディレクトリからでも `from scriptvedit import *`。
 
 ## 2. 最初に読むもの（最重要）
@@ -70,11 +70,11 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(41) / `transforms`(8) / `audio_effects`(8) / `factories`(52) /
+- `effects`(41) / `transforms`(8) / `audio_effects`(8) / `factories`(53) /
   `objects`(20) / `object_methods`(12) / `project_methods`(15) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
-組み立て役を返すファクトリ（annotate / chart / flow_graph / flow_tree / glint / globe /
+組み立て役を返すファクトリ（annotate / chart / flow_graph / flow_tree / geomap / glint / globe /
 slots / timeline）の項には `methods`（組み立て役の公開メソッドの名前・シグネチャ・要約。
 `box` / `spin` など、build() までに呼ぶもの）が付く。
 各 Effect エントリには `bakeable` フィールドがあり、キャッシュに焼けるかが分かる。
@@ -90,7 +90,9 @@ describe の中身を足すときは、**手書きの補助テーブルは `mani
 
 その他の CLI: `python -m scriptvedit new <path>`（プロジェクト雛形生成）、
 `python -m scriptvedit cache`（統計/GC/全削除）、
-`python -m scriptvedit watch`（変更監視して再実行）。
+`python -m scriptvedit watch`（変更監視して再実行）、
+`python -m scriptvedit fetch naturalearth <名前> --bbox 南,西,北,東 --out <GeoJSON>`（Natural Earth の
+地図のデータを公式の配布元から1回取って範囲の地物を GeoJSON に。geomap の shapes 用。ネットに出る）。
 
 補足として `README.md` に DSL 記法と設計思想がまとまっている。
 
@@ -1023,24 +1025,30 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   後に手放す）、板つきの字 `fk.plate(fn, content, *, fill=None, width=None, **fmt)`（既定の板は
   `_PLATE`。字の色は板の明るさで決まる。chart の今の値の札もこれ）、折れ線を弧長で切る
   `fk.cut_path`、`fk.clamp01`・`fk.ease_io`（ease_in_out_cubic）、絵のぼかし `fk.blur(src, sigma)`
-  （事前乗算のまま4チャンネルを同じガウスで。端は複製。σ=0 は恒等の写し。annotate の focus の blur）。秒と長さの検証は
+  （事前乗算のまま4チャンネルを同じガウスで。端は複製。σ=0 は恒等の写し。annotate の focus の blur）、
+  札の置き場所 `fk.place_callouts(points, sprites, obstacles, bounds, *, gap=14)`（標準ライブラリだけ・決定的。
+  側は右から反時計回りの8つの順に試し、（はみ出し・ほかの点と先の札に重なる数・obstacles に触れる数・順番）の
+  辞書順の最小。先の点が優先。置き方を変えたら `_FRAMEKIT_VER` を上げる。geomap の札）。秒と長さの検証は
   `validate._require_number`。
 - 依存は numpy・opencv-python・Pillow（extra は `figures`。`framekit.need()` が遅延 import）。
   dry_run は `draw` を呼ばない。
-- スナップショット（test117〜128・132〜135・137・142・143）では、図の版を上げると frames の .mov の鍵ハッシュ
+- スナップショット（test117〜128・132〜135・137・142〜144）では、図の版を上げると frames の .mov の鍵ハッシュ
   だけが変わる。**`_FRAMEKIT_VER` を上げたら全部の図のスナップショットを、差分を目視してから
   作り直す**（鍵にフォントか Pillow の版が入る図は `_FIGURE_FONT_DEPENDENT_TESTS` で畳まれる
   ので通るが、test127・128・132〜135 は畳まない）。
-- 陸のデータ（globe の land）は **Natural Earth 1:110m の陸を同梱している**
+- 地図のデータは **Natural Earth の2つを同梱している**: globe の land の **1:110m の陸**
   （`src/scriptvedit/data/ne_110m_land_1440.png`。`land=True` が既定。`False` で陸なし、`None` は
-  ValueError）。同梱の素材・データ（`assets/` と `data/`）の「全部自作・第三者素材ゼロ」の
-  **唯一の例外**（パブリックドメイン。自作の大陸は不正確な地図が実データに見え、同梱しないと
-  既定が陸の無い地球になるため。ユーザーの承認済み）。素材ではなくライブラリとして同梱している
+  ValueError）と、geomap の basemap の **1:50m の陸と国境（admin 0 の境界線）**
+  （`src/scriptvedit/data/ne_50m_land_borders.svgeo`。`basemap=True` が既定）。この2つが同梱の素材・データ
+  （`assets/` と `data/`）の「全部自作・第三者素材ゼロ」の**例外**（どちらもパブリックドメイン。自作の大陸は
+  不正確な地図が実データに見え、同梱しないと既定が陸の無い地球・下地の無い地図になるため。ユーザーの承認済み。
+  1:50m は docs/plan/README.md §8.2）。県・州の形（admin 1）は同梱せず `fetch naturalearth` で取る。素材ではなくライブラリとして同梱している
   formula() 用の KaTeX（`templates/vendor/katex/`。MIT。同ディレクトリのライセンスに従う）は
   この原則の外。`data/licenses/` も素材ではなく、同梱のワーカー `blender_runtime.py`
   （GPL-3.0-or-later。コアは MIT のまま）のライセンス文なので、この原則の外。出典・利用条件・元データの SHA-256 は同じフォルダの `NOTICE.md` と PNG の
-  tEXt。作り直しは `scripts/make_land_mask.py`（ネットに出る。`--zip <zip> --check` で再現の確認）。
-  PNG を作り直したら `NOTICE.md` の SHA-256 も直す（`tests/test_fx_globe.py` が突き合わせる）。
+  tEXt（1:50m は .svgeo のヘッダ）。作り直しは `scripts/make_land_mask.py`（1:110m）と `scripts/make_geo_data.py`
+  （1:50m。どちらもネットに出る。手元の zip を渡して `--check` で再現の確認）。
+  作り直したら `NOTICE.md` の SHA-256 も直す（`tests/test_fx_globe.py`・`tests/test_fx_geomap.py` が突き合わせる）。
   package-data の書き漏れは editable install のテストでは分からないので、CI の build ジョブが
   wheel の中身とインストール先から読めることを確かめる。
 - globe の既定の見た目（陸の点 0.55・拠点の点の堀と光の輪・ortho の `atmosphere=0.25`・plate の
@@ -1060,6 +1068,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 | framed_text（枠つきの字: 線が先・字が後） | `fx_framedtext.py` | `_FRAMED_TEXT_VER` | `tests/golden/framedtext/`（字は同梱の自作フォント `svtm_block.ttf`） |
 | flow_graph / flow_tree | `fx_flow.py` | `_FLOW_VER` | `tests/golden/flow/` |
 | globe | `fx_globe.py` | `_GLOBE_VER` | `tests/golden/globe/` |
+| geomap（地図: 地域の塗り・経路・札・凡例） | `fx_geomap.py` | `_GEOMAP_VER` | `tests/golden/geomap/`（字は同梱の自作フォント `svtm_block.ttf`） |
 | annotate（画像の矩形に囲み・下線・照らし・寄り・札・隠す） | `fx_annotate.py` | `_ANNOTATE_VER` | `tests/golden/annotate/` |
 | glint（ロゴなどの画像に光の帯が一度走る） | `fx_glint.py` | `_GLINT_VER` | `tests/golden/glint/` |
 | timeline | `fx_timeline.py` | `_TIMELINE_VER` | `tests/golden/timeline/` |
@@ -1316,6 +1325,52 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 - 鍵: Sprite（字の絵の署名・フォント）・lines・line_width・解いた線の色（None と字と同じ色の明示は同じ鍵）・
   gap・draw・fade・寸法。part 'text'（rect = 字の箱、at = draw + fade）と text_meta は鍵に入らない。
   描き方を変えたら `_FRAMED_TEXT_VER` を上げて `tests/golden/framedtext/` を作り直す。
+
+`geomap`（`fx_geomap.py`。地図: 範囲を切った地域の塗り・経路・札・凡例。map M1）の規則:
+
+- API は計画の形のまま（docs/plan/area_map.md §3）: `geomap(view, *, size, basemap, colors, font, weight,
+  label_size)`・`shapes(path, *, key, borders)`・`region(name, at, *, color, dur, legend)`・
+  `route(pts, at, *, dur, draw, head, legend, color, width)`・`label(coord, text, at, *, until)`・
+  `legend(corner, at)`。`route` の `color`・`width` は計画に無かったが、凡例で経路を見分けるのに要るので足した。
+  `zoom`・正射の混ぜ・`globe.figure.frame` は M2。図の中の秒は float だけ（T2）。
+- 投影は `_Proj`（中心で縮尺を合わせた Web メルカトル。緯度 ±85° で切る）の1か所。M2 で正射を混ぜる重みは
+  ここに足す（混ぜると画素が変わるので `_GEOMAP_VER` を上げる）。`figure.xy`・札の置き場所・描画が同じ
+  `_Proj` を通る。環・線は最初の点だけ中心から ±180° に折り返して後は前の点から続け（`_Proj.arr`）、
+  経度 360° ずらした写しのうち画面に掛かるものを描く（`_copies`）。
+- 単純化は Douglas–Peucker で、許容は「R を √2 の累乗へ切り上げた段で 0.5px」（いまの縮尺で 0.5px 以下）。
+  投影・単純化・層作りは描画役が最初のコマで1回（dry_run では走らない）。読み込みは `fk.memo`（内容の SHA-256）。
+- 塗り（陸・地域）は `_fill_cov`: 辺を画素の格子で切った小片の符号つき面積を累積する正確な被覆率
+  （`fk.polygon` は頂点の多い形で重い。cv2 の fillPoly は使わない）。環の向きは外側を反時計回り・穴を時計回り
+  （経度・緯度で）にそろえ、巻き数の和の絶対値を 1 で切る。窓の左の外は縁へ寄せて数える。
+- 線（海岸線・国境・shapes の境界）は `fk.polyline` を不透明の色で1枚の層に描いてから α を掛ける（重なった
+  線が二重に濃くならない）。画面の外の線分は先に除く（`_runs`）。国境の種類が International 以外（係争中・
+  未確定・管理ライン）は破線。
+- 動かない層（下地・境界）は最初に1回、地域の塗りの層は塗りの状態（名前と事前乗算の色の組）が変わったとき
+  だけ描き直す（`fk.layer_cache`）。コマの署名（塗り・経路の進み・札と凡例の不透明度）が前と同じなら前の
+  コマを返す。層は状態だけで決まるので、順に描いたコマと単独で描いたコマは画素まで同じ。
+- trace の先端は大円の上で道のり（ラジアン）の割合 e の点（`_route_point`）。折れ線は画面で約 4px ごとに
+  切った大円（`_route_geom`）で、先端だけ正確な点を足す（±0.5px を `tests/test_fx_geomap.py` が見張る）。
+  矢じりは先端から head 戻った点への向き。描いた長さが head より短い間は矢じりを縮める。軸と矢じりは
+  不透明の色で触れる範囲の層に描いてから α（色の α と fade の進み具合）を掛けて重ねる（重なる所を二重に
+  濃くしない。`_route_layer`）。
+- 札は build のときに `fk.place_callouts`（経路の折れ線と凡例の板を避ける。bounds はキャンバスの内側 8px）で
+  1回だけ決め、板の左上を整数の画素へ丸める（引き出し線は丸めた板の最も近い辺の中点へ）。配置の結果は鍵に
+  入らないので、置き方を変えたら `_GEOMAP_VER` を上げる。札は part `label1`…（rect は板の箱、at は現れ終わる秒）、
+  凡例は part `legend`。図の尺の中で一度も描かれない札・凡例は申告せず警告する（annotate と同じ）。
+- 鍵: 寸法・中心と R・下地（'bundled' / GeoJSON の内容の SHA-256 の先頭 16 桁。中身は files= の内容指紋）・
+  shapes（SHA-256 の先頭 16 桁・key・borders）・要素（呼んだ順。色は解いた RGBA。None の引数は入れない）・
+  使う図の色・札の大きさ（札か凡例があるときだけ）・legend・字の絵の署名。パスは入らない。`legend()` の無い
+  地図は要素の `legend=` の字を入れず、`borders=False` でどの region からも引かない shapes は params・files・
+  描画役のどれにも渡さない（`GeoMap._used`。同一出力なら同一鍵）。
+  描き方を変えたら `_GEOMAP_VER` を上げて `tests/golden/geomap/` を作り直す。
+- 同梱の下地 `data/ne_50m_land_borders.svgeo` は自前の形式（`scripts/make_geo_data.py` の docstring。座標は
+  1e-4 度の差分の整数を zlib）。読むのは `_read_svgeo`。作り直したら `NOTICE.md` の SHA-256 も直す
+  （`tests/test_fx_geomap.py` が突き合わせる）。`.gitattributes` で `*.svgeo` は binary。
+- `fetch naturalearth`（`geofetch.py`。scriptvedit 内 import ゼロ・標準ライブラリだけ）: 公式の配布元
+  （naciscdn.org）から zip を1回取り、.shp / .dbf を読んで範囲（--bbox。西 > 東 は日付変更線をまたぐ）に箱が
+  掛かる地物を GeoJSON に書く（形は切らない。座標は小数 6 桁。LF・原子的）。横に `<名前>.source.json`
+  （URL・zip の SHA-256・利用条件・出典・範囲）。テストはネットに出ない（手で作った .shp / .dbf を --src で渡す。
+  `tests/test_geofetch.py`）。
 
 ### 区間結合（`render(video_segments=)`）とレンダの内容鍵（`render_key()`）
 

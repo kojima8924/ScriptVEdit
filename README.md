@@ -1633,7 +1633,7 @@ e.points(cities, appear=("staged", [(0.5, 1), (0.8, 300)]))   # 1点 → 300点�
 ```
 
 - 座標は `(緯度, 経度)` の度。`land` の多角形だけ `(経度, 緯度)`。|緯度| が 90 を超えると ValueError
-- **陸地は同梱の地球が既定**（`land=True`）。Natural Earth（パブリックドメイン）の 1:110m の陸を 1440×720・1bit の PNG（約 12KB）にして `src/scriptvedit/data/` に入れてある。同梱の素材・データ（`assets/` と `data/`）は全部自作・第三者素材ゼロの方針で、これが唯一の例外（ライブラリとして同梱している `formula()` 用の KaTeX は別扱い。自作の大陸の形は不正確な地図が実データに見え、同梱しないと既定が陸の無い地球になるため。出典・利用条件・元データの SHA-256 は同じフォルダの `NOTICE.md` と PNG の tEXt）。地図を出すときは「地図: Natural Earth」と添えることを勧める（義務ではない）。`land=False` は陸を描かず 15 度の経緯線だけ、`land="<PNG のパス>"` は自前の正距円筒の白黒マスク（`python scripts/make_land_mask.py <出力> --width 2880` で細かいものも作れる）、`land=[[(経度, 緯度), …], …]` は手作りの模式図。`land=None` は ValueError（以前の「陸なし」と取り違えないよう `False` と書く）。鍵には陸地の内容指紋が入る（パスは入らない）
+- **陸地は同梱の地球が既定**（`land=True`）。Natural Earth（パブリックドメイン）の 1:110m の陸を 1440×720・1bit の PNG（約 12KB）にして `src/scriptvedit/data/` に入れてある。同梱の素材・データ（`assets/` と `data/`）は全部自作・第三者素材ゼロの方針で、例外は Natural Earth の2つ（この 1:110m の陸と、`geomap` の下地の 1:50m の陸と国境）だけ（ライブラリとして同梱している `formula()` 用の KaTeX は別扱い。自作の大陸の形は不正確な地図が実データに見え、同梱しないと既定が陸の無い地球になるため。出典・利用条件・元データの SHA-256 は同じフォルダの `NOTICE.md` と PNG の tEXt）。地図を出すときは「地図: Natural Earth」と添えることを勧める（義務ではない）。`land=False` は陸を描かず 15 度の経緯線だけ、`land="<PNG のパス>"` は自前の正距円筒の白黒マスク（`python scripts/make_land_mask.py <出力> --width 2880` で細かいものも作れる）、`land=[[(経度, 緯度), …], …]` は手作りの模式図。`land=None` は ValueError（以前の「陸なし」と取り違えないよう `False` と書く）。鍵には陸地の内容指紋が入る（パスは入らない）
 - 既定の見た目: 陸の点は不透明度 0.55 で、拠点の点（`points`）はまわりの陸の点を抜いて（堀）淡い光の輪を敷くので、既定の白のままでも陸に埋もれない。点が密なとき（plate 1400×700 に数千点で密度を見せる、など）は `points(..., halo=False)`（堀も光の輪も無しで芯だけ。付けたままだと堀が陸をほとんど消し、光の輪がつながって霞になる。900px の地球に 300 点ほどなら既定のままで陸が読める）。堀と光の輪は点の数に比例しないメモリで描く（円を分けて計算する。plate 1400×700 に 2 万点で 1 コマのピークは halo=False と同じ約 170MB、時間は約 1 秒で halo=False の約 2.5 倍）。ortho は縁の外に淡い光（`atmosphere=0.25`。0 で無し。光のぶんキャンバスが広がる）
 - plate の中心の経度: `view` の既定（`None`）は ortho で `(20, 0)`、plate で `"auto"`。`"auto"` は build のときに、弧が地図の左右の端をまたがず、点・弧・波紋・札が端の近くで切れず、端の経線がなるべく大陸を切らない経度を選ぶ（何も無ければ 0。選んだ向きは `obj.figure.view`。手で同じ経度を書いたのと同じ鍵）。`view=(0, 150)` のように書けば固定。日付変更線をまたぐ弧を端で分けて描く動き（右端から出て左端から続く）は、端をまたがせたときにだけ起きる
 - 点: ortho は Fibonacci 球、plate は画面上の格子。`step=None`（既定）は画面上の点の間隔 ≒ 3.9×`dot` px になる角度（ortho は地球の中心で。`size=900` で 1.19 度＝全体約 2.9 万点・陸に約 8 千点、`size=300` で 3.56 度）なので、小さい地球でも点がつぶれて面にならない（間隔が点の直径を下回る `step` は警告）。明るさ = `limb + (1 − limb)·√z`、縁で詰まった点は不透明度を下げて白い筋にしない。`dot`（半径 px）は 2 以上（2 未満は回転で瞬く）
@@ -1643,6 +1643,39 @@ e.points(cities, appear=("staged", [(0.5, 1), (0.8, 300)]))   # 1点 → 300点�
 - `spin` は既定では使わない。毎コマ全面が変わり qtrle が効かない（900×900 で 5 秒回すと約 80MB）。3 度/秒を超えると警告
 - 重さ（1コマ。900×900・同梱の地球）: 回転なし 約 22ms（地球の点の層を使い回す）、spin / turn 中 約 60ms（毎コマ点の層を描き直す）。plate 1400×700・night で 約 30ms。1 秒ぶんで 1.5〜2.5 秒
 - 使い方の推奨: 1回 10 秒以内、1本の動画に 2 回まで。色は白・灰・赤だけ、国境と国旗は描かない。都市の点は実データに見えるので、出典を書くか「模式図」と明記する
+
+### 地図（geomap）
+
+範囲を切った地域の地図に、地域の塗り（県・州）・大円の経路・札・凡例を、図の頭からの秒で出し入れして1本の動画 Object にする（framekit.build。`frames()` と同じ qtrle の .mov）。下地は同梱の陸と国境（Natural Earth 1:50m）。広い所・地球の丸さを見せるときは `globe`。
+
+```python
+# 県の形は一度だけ取っておく（Natural Earth の admin 1。範囲と属性で絞る。ネットに出る）
+#   python -m scriptvedit fetch naturalearth admin_1_states_provinces --bbox 24,122,46,146 \
+#       --where iso_a2=JP --fields iso_3166_2,name,name_ja --out assets/geo/jp_admin1.geojson
+say = narrate("播磨の国を治めた。", backend="voicevox")
+t0 = say.start - 1.0                                    # 図の頭（Cue）。語へは Cue − Cue
+m = geomap(view=(30, 128, 46, 146))                     # (南, 西, 北, 東) か ((緯度, 経度), 幅km)
+m.shapes(asset("geo/jp_admin1.geojson"), key="iso_3166_2")
+m.region("JP-28", at=say.at("播磨") - t0, color="accent", legend="領地")
+m.route([(34.69, 135.5), (35.68, 139.77)], at=4, dur=2, head=14, legend="道のり")
+m.label((35.68, 139.77), "江戸", at=6)
+m.legend("br", at=1)
+m.build().tag("map") @ t0
+```
+
+- 座標は `(緯度, 経度)` の度（GeoJSON の中だけ `(経度, 緯度)`）。時刻 `at`・`until` は図の頭からの秒の float だけ（アンカー名・Cue は受けない。語へは `Cue − Cue`）
+- 投影は中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）。`view=(南, 西, 北, 東)` は範囲が画面に収まる最大の縮尺（西 > 東 は日付変更線をまたぐ）、`view=((緯度, 経度), 幅km)` はその点が真ん中で画面の幅が 幅km（幅 km = 画面の幅 px ÷ 地球の半径 px × 6371）。幅は 8000km まで（超えると ValueError）。`size` の省略は Project の寸法
+- 下地 `basemap`: `True`（既定。同梱の陸と国境。海は `panel`、陸は `dim`、海岸線と国境は `line` の細い線。係争中・未確定などの国境は破線）／GeoJSON のパス（その多角形を陸として塗る）／`False`（海の色だけ）。海を透明にするなら `colors={"panel": (0, 0, 0, 0)}`
+- `shapes(path, key=, borders=True)`: GeoJSON（Polygon / MultiPolygon）の属性 `key` の値で `region` から引く（同じ値の地物は1つの地域）。`borders=True` は境界を細い線で描く
+- `region(name, at=0, color=, dur=0.5, legend=None)`: at〜at+dur で前の色から `color` へ（`color=None` で消す）。同じ名前を後で呼ぶと塗り替え。知らない名前は近い名前つきの ValueError
+- `route(pts, at=0, dur=1.0, draw="trace", head=None, legend=None, color="accent", width=3)`: 点の間は大円。`trace` は道のり（km）に比例して先が進み（ease_in_out_cubic）、`fade` は丸ごと現れる。`head=` は矢じりの大きさ px
+- `label(coord, text, at=0, until=None)`: 点・引き出し線・板つきの字（`fk.plate`）。0.25 秒で現れ、until から 0.25 秒で消える。置く側は build のときに決める（経路と凡例を避け、先に呼んだ札が優先。キャンバスの内側に収める。結果は `obj.figure.labels`）
+- `legend(corner="br", at=0)`: `legend=` を付けた要素の呼んだ順（同じ種類・字・色は1行。塗りと経路は別の行）。各行はその要素が出る秒から現れる
+- 重なりは下から 下地 → 塗り → shapes の境界 → 経路 → 点 → 札 → 凡例。線・字は画面の px で一定
+- `obj.figure.xy(coord, t=0)`・`figure.view`（最初の `((緯度, 経度), 幅km)`）・`figure.view_at(t)`。札は part `label1`…（rect は板の箱）、凡例は part `legend` で `p.audit()` へ申告する
+- 重さ（1920×1080・同梱の下地・実物の県境つき）: 最初のコマで下地と境界の層を作るのに約 1.6 秒、その後は動くコマで中央値 約 130ms（塗りが毎コマ変わる間は最大 160ms 前後）、動かないコマは前のコマを使い回す
+- 寄り（`zoom`）と、幅の広い所で正射と混ぜる投影は後の段で入る（いまは無い）
+- 地図を出すときは「地図: Natural Earth」と添えることを勧める（義務ではない）
 
 ### スクリーンショットの矩形に囲み・下線・照らし・寄り・札・隠す（annotate）
 
@@ -2241,6 +2274,8 @@ python -m scriptvedit cache --gc --keep-days 7  # 7日より古い生成物を�
 python -m scriptvedit cache --clear             # キャッシュ全削除
 python -m scriptvedit describe                  # 全機能の機械可読マニフェスト
 python -m scriptvedit watch main.py --out out.mp4   # 変更のたびに python main.py out.mp4 を実行
+python -m scriptvedit fetch naturalearth admin_1_states_provinces --bbox 24,122,46,146 --where iso_a2=JP --out assets/geo/jp_admin1.geojson
+                                                # Natural Earth の公式の配布元から1回取り、範囲の地物を GeoJSON に（横に .source.json）
 ```
 
 不明な設定キー・プリセット名・エンコーダ名・`audio_viz` の kind などは、difflib による「もしかして: ...?」候補付きのエラーになる。
@@ -2605,6 +2640,8 @@ ScriptVEdit/
 │   ├── fx_framedtext.py 枠つきの字（framed_text。線が先に引かれ、字が後から現れる。決め言葉・西暦の札・判）
 │   ├── fx_flow.py       点と線の図の上を流れるパケット（flow_graph / flow_tree）
 │   ├── fx_globe.py      点で描いた地球と世界地図（globe。正射影・正距円筒・弧・昼夜）
+│   ├── fx_geomap.py     地図（geomap。範囲を切った地域の塗り・大円の経路・札・凡例。下地は同梱の 1:50m）
+│   ├── geofetch.py      地図のデータの取得（CLI の fetch naturalearth。.shp / .dbf を標準ライブラリで読む）
 │   ├── fx_annotate.py   画像の矩形に時刻つきの囲み・下線・暗くする・寄り（annotate。スクリーンショットの引用）
 │   ├── fx_glint.py      ロゴなどの画像に光の帯が一度走る（glint。ライトスイープ・角丸の板・出入り）
 │   ├── fx_timeline.py   年表・時刻の帯・期間の横棒（timeline。印・期間・括弧・省く区間）
@@ -2621,14 +2658,14 @@ ScriptVEdit/
 │   ├── scaffold.py      プロジェクト雛形生成（scriptvedit new）
 │   ├── assets.py        素材パス解決（asset / here / layer、共有ライブラリ取り込み）
 │   ├── templates/       テンプレートHTML + vendor/katex（同梱、CDN参照なし）
-│   └── data/            globe の陸地の既定（Natural Earth 1:110m の陸のマスク。パブリックドメイン。出典は NOTICE.md）
+│   └── data/            globe の陸地の既定（Natural Earth 1:110m の陸のマスク）と geomap の下地（1:50m の陸と国境）。パブリックドメイン。出典は NOTICE.md
 ├── assets/              素材（images/ video/ audio/）
 ├── tests/               pytest（スナップショット/エラーケース/実レンダ等）
 │   ├── layers/          レイヤー定義（testNN_*.py）とフィクスチャ
 │   ├── snapshots/       ffmpegコマンドのスナップショット
 │   └── golden/          図解アニメ・fly_to の金型（コマの PNG と版。textmove/ に自作のテスト用フォント）
 ├── plugins/             サンプルプラグイン（cwd/plugins は自動読込）
-└── scripts/             開発用スクリプト（素材の生成・import の検査・globe の陸のマスク作り）
+└── scripts/             開発用スクリプト（素材の生成・import の検査・globe の陸のマスク作り・geomap の下地のデータ作り）
 ```
 
 ### テスト
@@ -2676,10 +2713,13 @@ LF/CRLFだけの違いをCRLFへ正規化してハッシュするため、改行
 
 ## ライセンス
 
-[MIT License](LICENSE)。同梱の `assets/` はすべて自作のテスト用素材で（`scripts/generate_test_assets.py` が生成）、コードと同じく MIT が適用されます（[ASSETS.md](ASSETS.md)）。同梱している第三者のものは次の2つだけで、それぞれの条件に従います。
+[MIT License](LICENSE)。同梱の `assets/` はすべて自作のテスト用素材で（`scripts/generate_test_assets.py` が生成）、コードと同じく MIT が適用されます（[ASSETS.md](ASSETS.md)）。同梱している第三者のものは次の3つだけで、それぞれの条件に従います。
 
 - `src/scriptvedit/templates/vendor/katex/` の KaTeX: `formula()` 用に同梱したライブラリ（MIT。同ディレクトリのライセンスに従います）。
-- `src/scriptvedit/data/ne_110m_land_1440.png`（`globe()` の陸地の既定）: [Natural Earth](https://www.naturalearthdata.com/) の 1:110m の陸から作ったもので、パブリックドメインです（Made with Natural Earth. 出典と元データの SHA-256 は同じフォルダの `NOTICE.md`）。同梱の素材・データ（`assets/` と `data/`）の「全部自作」の唯一の例外です。
+- `src/scriptvedit/data/ne_110m_land_1440.png`（`globe()` の陸地の既定）: [Natural Earth](https://www.naturalearthdata.com/) の 1:110m の陸から作ったもので、パブリックドメインです（Made with Natural Earth. 出典と元データの SHA-256 は同じフォルダの `NOTICE.md`）。
+- `src/scriptvedit/data/ne_50m_land_borders.svgeo`（`geomap()` の下地の既定）: Natural Earth の 1:50m の陸と国境（admin 0 の境界線）から作ったもので、パブリックドメインです（Made with Natural Earth. 出典と元データの SHA-256 は同じフォルダの `NOTICE.md`。作り直しは `scripts/make_geo_data.py`）。
+
+この Natural Earth の2つ（1:110m の陸と、1:50m の陸と国境）が、同梱の素材・データ（`assets/` と `data/`）の「全部自作」の例外です。
 
 ## 作者・AI利用について
 

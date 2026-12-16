@@ -883,8 +883,9 @@ def test_bundled_land_png_text_and_notice():
     with open(notice, encoding="utf-8") as f:
         text = f.read()
     assert "Made with Natural Earth." in text and "public domain" in text
-    # 「唯一の例外」は素材・データの中での話。ライブラリとして同梱の KaTeX は別扱いと書いてある
-    assert "唯一の例外" in text and "KaTeX" in text
+    # 例外（Natural Earth の 1:110m の陸と 1:50m の陸と国境）は素材・データの中での話。
+    # ライブラリとして同梱の KaTeX は別扱いと書いてある
+    assert "例外" in text and "1:110m" in text and "1:50m" in text and "KaTeX" in text
     assert mlm.SHA256 in text                             # 元データ（zip）の SHA-256
     with open(G._EARTH_LAND, "rb") as f:
         assert hashlib.sha256(f.read()).hexdigest() in text   # PNG を作り直したら NOTICE も直す

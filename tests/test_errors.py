@@ -7872,6 +7872,106 @@ ALL_TESTS += [
 
 
 
+# --- map M1: geomap（地図）と framekit.place_callouts の引数エラー ---
+
+def _geomap_shapes_file():
+    """geomap のエラーケース用の小さな GeoJSON（一時フォルダに書く）"""
+    import json
+    import tempfile
+    d = tempfile.mkdtemp(prefix="sv_geomap_err_")
+    path = os.path.join(d, "shapes.geojson")
+    feats = [{"type": "Feature", "properties": {"code": c},
+              "geometry": {"type": "Polygon", "coordinates": [[[w, 34], [w + 1, 34], [w + 1, 35],
+                                                               [w, 35], [w, 34]]]}}
+             for c, w in (("AAA", 134), ("BBB", 136))]
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": feats}, f)
+    return path
+
+
+def check_geomap_argument_errors():
+    """geomap: view の形・幅 8000km 超・緯度 ±85° 超・basemap の型・size。要素の名前・時刻・
+    選択肢・色・点・凡例の誤り → ValueError（型違いは TypeError、無いファイルは FileNotFoundError）"""
+    pytest.importorskip("numpy", reason="numpy が無い環境")
+    pytest.importorskip("cv2", reason="opencv-python（numpy と一緒に入る図の依存）が無い環境")
+    pytest.importorskip("PIL", reason="Pillow が無い環境")
+    p = _mk_project()
+    p._dry_run = True
+    gm = sv.geomap
+    shp = _geomap_shapes_file()
+    try:
+        return _check_geomap_argument_errors(gm, shp)
+    finally:
+        shutil.rmtree(os.path.dirname(shp), ignore_errors=True)
+
+
+def _check_geomap_argument_errors(gm, shp):
+    def m():
+        return gm(((35.0, 135.0), 1000), size=(320, 180), basemap=False)
+    return _expect_each_raises([
+        ("view の形", lambda: gm((35, 135)), ValueError, "view"),
+        ("view の幅が広すぎる", lambda: gm(((35.0, 135.0), 9000)), ValueError, "8000"),
+        ("範囲が広すぎる", lambda: gm((-60, -170, 80, 170)), ValueError, "広すぎ"),
+        ("view の緯度", lambda: gm((30, 128, 89, 146)), ValueError, "北"),
+        ("view の南北が逆", lambda: gm((46, 128, 30, 146)), ValueError, "南"),
+        ("中心の緯度", lambda: gm(((88.0, 0.0), 500)), ValueError, "85"),
+        ("basemap の型", lambda: gm(((35.0, 135.0), 500), basemap=1), ValueError, "basemap"),
+        ("basemap が無い", lambda: gm(((35.0, 135.0), 500), basemap="nope.geojson"),
+         FileNotFoundError, "basemap"),
+        ("size", lambda: gm(((35.0, 135.0), 500), size=(8, 8)), ValueError, "size"),
+        ("shapes の前の region", lambda: m().region("AAA", color="fg"), ValueError, "shapes"),
+        ("shapes の key", lambda: m().shapes(shp, key="cod"), ValueError, "code"),
+        ("shapes のファイル", lambda: m().shapes("nope.geojson", key="code"),
+         FileNotFoundError, "path"),
+        ("region の名前", lambda: m().shapes(shp, key="code").region("AAB", color="fg"),
+         ValueError, "AAA"),
+        ("region の色", lambda: m().shapes(shp, key="code").region("AAA", color="nosuchcolor"),
+         ValueError, "nosuchcolor"),
+        ("region の at 負", lambda: m().shapes(shp, key="code").region("AAA", at=-1, color="fg"),
+         ValueError, "at"),
+        ("region に Cue の名前", lambda: m().shapes(shp, key="code").region("AAA", at="x.start",
+                                                                           color="fg"),
+         ValueError, "at"),
+        ("消す塗りに凡例", lambda: m().shapes(shp, key="code").region("AAA", color=None,
+                                                                      legend="L"),
+         ValueError, "legend"),
+        ("route の点が1つ", lambda: m().route([(35, 135)]), ValueError, "pts"),
+        ("route の緯度", lambda: m().route([(95, 135), (35, 136)]), ValueError, "緯度"),
+        ("route の draw", lambda: m().route([(35, 135), (35, 136)], draw="wipe"), ValueError,
+         "draw"),
+        ("route の head", lambda: m().route([(35, 135), (35, 136)], head=0.5), ValueError, "head"),
+        ("route の dur 負", lambda: m().route([(35, 135), (35, 136)], dur=-1), ValueError, "dur"),
+        ("label の空の字", lambda: m().label((35, 135), "  "), ValueError, "text"),
+        ("label の改行", lambda: m().label((35, 135), "A\nB"), ValueError, "1行"),
+        ("label の until", lambda: m().label((35, 135), "A", at=2, until=1), ValueError, "until"),
+        ("legend の隅", lambda: m().legend("center"), ValueError, "corner"),
+        ("legend を2回", lambda: m().legend().legend(), ValueError, "1回"),
+        ("凡例の行が無い", lambda: m().legend().build(), ValueError, "legend"),
+        ("build の duration", lambda: m().build(duration=0), ValueError, "duration"),
+        ("figure.xy の座標", lambda: m().build().figure.xy((100, 0)), ValueError, "緯度"),
+    ])
+
+
+def check_place_callouts_errors():
+    """framekit.place_callouts: 点と札の数の食い違い・点・札・避けるもの・bounds・gap の形 → ValueError"""
+    from scriptvedit import framekit as fk
+    pc = fk.place_callouts
+    return _expect_each_raises([
+        ("数の食い違い", lambda: pc([(0, 0)], [], []), ValueError, "数が違います"),
+        ("点が NaN", lambda: pc([(0, float("nan"))], [(1, 1)], []), ValueError, "points"),
+        ("札の寸法が負", lambda: pc([(0, 0)], [(1, -1)], []), ValueError, "sprites"),
+        ("矩形が裏返し", lambda: pc([(0, 0)], [(1, 1)], [(5, 5, 1, 1)]), ValueError, "obstacles"),
+        ("折れ線が1点", lambda: pc([(0, 0)], [(1, 1)], [[(1, 1)]]), ValueError, "obstacles"),
+        ("bounds の形", lambda: pc([(0, 0)], [(1, 1)], [], (0, 0, 1)), ValueError, "bounds"),
+        ("gap が負", lambda: pc([(0, 0)], [(1, 1)], [], gap=-1), ValueError, "gap"),
+    ])
+
+ALL_TESTS += [
+    ("geomap 引数エラー", check_geomap_argument_errors),
+    ("place_callouts 引数エラー", check_place_callouts_errors),
+]
+
+
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):
     """各エラーケースを pytest 経由で検証する（失敗時はメッセージを表示）

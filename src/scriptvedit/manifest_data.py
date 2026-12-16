@@ -51,7 +51,7 @@ _MANIFEST_CATEGORY_MEMBERS = {
     "グループ": ["group", "tile"],
     "図形ビルダー": ["circle", "rect", "arrow", "label", "spotlight"],
     "ノイズ": ["perlin"],
-    "地図": ["globe"],
+    "地図": ["globe", "geomap"],
     "正規表現の照合": ["regex_trace", "regex_count", "regex_view"],
     "ネットワーク図": ["flow_graph", "flow_tree"],
     "データ構造の図": ["slots"],
@@ -629,6 +629,21 @@ _MANIFEST_PARAM_META = {
                               "desc": "札の文字サイズ px"},
     ("globe", "seed"): {"type": "int", "default": 0,
                         "desc": "points(appear=('staged', …)) の1段の中のばらつき"},
+    # 地図（平面。fx_geomap.py）。要素のメソッドの引数は notes
+    ("geomap", "view"): {"type": "any", "required": True,
+                         "desc": "(南, 西, 北, 東)（度。西 > 東 は日付変更線をまたぐ。範囲が画面に収まる）か "
+                                 "((緯度, 経度), 幅km)（その点が真ん中・画面の幅）。幅は 8000km まで・緯度は ±85° まで"},
+    ("geomap", "size"): {"type": "any", "default": None,
+                         "desc": "(幅, 高さ) px。None は Project の寸法"},
+    ("geomap", "basemap"): {"type": "any", "default": True,
+                            "desc": "True=同梱の陸と国境（Natural Earth 1:50m。パブリックドメイン）/ "
+                                    "GeoJSON のパス（その多角形を陸として塗る）/ False=下地なし（海の色だけ）"},
+    ("geomap", "colors"): {"type": "any", "default": None,
+                           "desc": "図の色の差し替え {名前: 色}（海 panel・陸 dim・線 line・字 fg・経路の既定 accent）"},
+    ("geomap", "font"): {"type": "string", "default": None, "desc": "札と凡例の字のフォントファイルパス"},
+    ("geomap", "weight"): {"type": "any", "default": None, "desc": "札と凡例の字の太さ（可変フォントの wght）"},
+    ("geomap", "label_size"): {"type": "number", "default": 32, "min": 8, "max": 400,
+                               "desc": "札の字の大きさ px（凡例の字は 0.8 倍）"},
     # 後戻り型の正規表現の照合（regex_vm.py / fx_regex.py）。choices は
     # regex_vm._MODES / _COUNT_KINDS・fx_regex._VIEWS / _TRIVIAL と同じ
     # （tests/test_fx_regex.py が突き合わせる）
@@ -1423,12 +1438,38 @@ _MANIFEST_NOTES = {
         "生成物は __cache__/artifacts/frames/<鍵>.mov（可逆の qtrle。前のコマと同じ画素は"
         "書かないので、動かない部分の多い絵ほど小さい）",
     ],
+    "geomap": [
+        "戻り値は組み立て役。shapes / region / route / label / legend を積んで build() で動画 Object にする"
+        "（obj.figure.xy(coord, t=0)・view・view_at(t)・size・labels・legend_box が付く）",
+        "座標は (緯度, 経度) の度（GeoJSON の中だけ (経度, 緯度)）。時刻 at・until は図の頭からの秒の float だけ"
+        "（アンカー名・Cue は受けない。語へは Cue − Cue）",
+        "投影は中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）。幅 km = 画面の幅 px ÷ 地球の半径 px × 6371。"
+        "幅は 8000km まで（超えると ValueError。もっと広い所は globe）",
+        "下地の既定は同梱の陸と国境（Natural Earth 1:50m。パブリックドメイン。同梱の素材・データの例外で、"
+        "出典は data/NOTICE.md）。海は panel・陸は dim・海岸線と国境は line（係争中などの国境は破線）",
+        "shapes(path, key=, borders=True): GeoJSON（Polygon / MultiPolygon）の属性 key の値で region から引く。"
+        "県の形は python -m scriptvedit fetch naturalearth admin_1_states_provinces --bbox … --out … で取る",
+        "region(name, at=0, color=, dur=0.5, legend=None): at〜at+dur で前の色から color へ。color=None で消す。"
+        "同じ名前を後で呼ぶと塗り替え。知らない名前は近い名前つきの ValueError",
+        "route(pts, at=0, dur=1.0, draw='trace', head=None, legend=None, color='accent', width=3): 点の間は大円。"
+        "trace は道のり（km）に比例して先が進む（ease_in_out_cubic）、fade は丸ごと現れる。head=矢じりの大きさ px",
+        "label(coord, text, at=0, until=None): 点・引き出し線・板つきの字（fk.plate）。置く側は build のときに "
+        "framekit.place_callouts で決める（経路と凡例を避け、先に呼んだ札が優先）",
+        "legend(corner='br', at=0): legend= を付けた要素の呼んだ順（同じ種類・字・色は1行）。1つの地図に1回",
+        "重なりは下から 下地 → 塗り → shapes の境界 → 経路 → 点 → 札 → 凡例。線・字は画面の px で一定",
+        "札は part 'label1'…（rect は板の箱）、凡例は part 'legend' で p.audit() へ申告する",
+        "鍵は寸法・投影・下地と shapes の内容・要素（呼んだ順。色は解いた RGBA）・字の絵の署名。"
+        "配置・単純化・投影は鍵に入らないので、描き方を変えたら _GEOMAP_VER を上げる",
+        "zoom・幅の広い所の正射の混ぜは後の段（いまは無い）",
+        "numpy・opencv-python・Pillow が要る（framekit と同じ。描画のときに遅延 import）",
+    ],
     "globe": [
         "戻り値は組み立て役。turn / spin / points / arc / ripple / night / label を積んで "
         "build() で透過動画 Object にする（obj.figure.xy(coord, t)・obj.figure.subsolar が付く）",
         "座標は (緯度, 経度) の度。land の多角形だけ (経度, 緯度)。|緯度| が 90 を超えると ValueError",
         "陸地の既定は同梱の地球（Natural Earth 1:110m の陸。パブリックドメイン。同梱の素材・データ"
-        "（assets/ と data/）の「全部自作」の唯一の例外で、出典は data/NOTICE.md）。land=False で陸なし。"
+        "（assets/ と data/）の「全部自作」の例外（Natural Earth の2つのうちの1つ。もう1つは geomap の "
+        "1:50m の陸と国境）で、出典は data/NOTICE.md）。land=False で陸なし。"
         "鍵は陸地の内容指紋",
         "地図を出すときは「地図: Natural Earth」と添えることを勧める（義務ではない）",
         "拠点の点（points）はまわりの陸の点を抜いて（堀）淡い光の輪を敷く（既定の色でも陸に埋もれない）。"
@@ -1927,6 +1968,13 @@ _MANIFEST_EXAMPLES = {
               "lg = chart(y_scale='log', y_format='{ja}')        # 桁が何桁も変わる値は対数の軸\n"
               "lg.series([(1958, 1e3), (2012, 6e7), (2020, 1.75e11)], dur=5, readout=True)\n"
               "lg.build().figure.head(2.0)                       # 2 秒の線の先の (x, y) px"),
+    "geomap": ("m = geomap(view=(30, 128, 46, 146))           # (南, 西, 北, 東) か ((緯度, 経度), 幅km)\n"
+               "m.shapes(asset('geo/admin1.geojson'), key='iso_3166_2')   # fetch naturalearth で取った県の形\n"
+               "m.region('JP-28', at=1.0, color='accent', legend='領地')\n"
+               "m.route([(34.7, 135.5), (35.7, 139.7)], at=2.0, dur=2.0, head=14, legend='道のり')\n"
+               "m.label((35.7, 139.7), '江戸', at=4.0)\n"
+               "m.legend('br', at=1.0)\n"
+               "m.build().tag('map')"),
     "globe": ("g = globe(projection='plate', size=(1400, 700))   # 陸は同梱の地球・中心は自動\n"
               "g.points(sites)                                # 出典を書くか「模式図」と明記する\n"
               "g.arc((37.8, -122.4), (35.7, 139.7), at=1.0)   # 太平洋を渡る弧も1本につながる\n"
@@ -2456,6 +2504,7 @@ _BUILDER_CLASSES = {
     "flow_graph": "scriptvedit.fx_flow.FlowGraph",
     "flow_tree": "scriptvedit.fx_flow.FlowGraph",
     "glint": "scriptvedit.fx_glint.Glint",
+    "geomap": "scriptvedit.fx_geomap.GeoMap",
     "globe": "scriptvedit.fx_globe.Globe",
     "slots": "scriptvedit.fx_slots.Slots",
     "timeline": "scriptvedit.fx_timeline.Timeline",

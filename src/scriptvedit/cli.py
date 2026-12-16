@@ -10,6 +10,7 @@ import time as _time
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.cache import cache_clear, cache_gc, cache_stats
+from scriptvedit.geofetch import _FETCH_KINDS, run_fetch
 from scriptvedit.manifest import _MANIFEST_KIND_SECTIONS, describe, describe_markdown
 from scriptvedit.scaffold import TEMPLATES as _SCAFFOLD_TEMPLATES, new_project
 from scriptvedit.state import _CACHE_DIR
@@ -163,7 +164,7 @@ def watch(script_path, *, out=None, interval=0.5, max_cycles=None):
 
 
 def _main(argv=None):
-    """CLI エントリポイント: describe / cache 管理 / watch モード"""
+    """CLI エントリポイント: describe / cache 管理 / new / watch モード / fetch"""
     import argparse
     parser = argparse.ArgumentParser(
         prog="scriptvedit",
@@ -205,6 +206,22 @@ def _main(argv=None):
     p_watch.add_argument("--interval", type=float, default=0.5, help="ポーリング間隔（秒）")
     p_watch.add_argument("--max-cycles", type=int, default=None,
                          help="指定回数だけポーリングして終了（テスト用）")
+
+    p_fetch = sub.add_parser(
+        "fetch", help="地図のデータを取って GeoJSON にする（naturalearth: Natural Earth の .shp / .dbf）")
+    p_fetch.add_argument("kind", choices=list(_FETCH_KINDS), help="データの種類")
+    p_fetch.add_argument("name", help="データの名前（例: admin_1_states_provinces・"
+                                      "ne_10m_admin_0_countries）")
+    p_fetch.add_argument("--bbox", required=True, help="範囲 '南,西,北,東'（度。西 > 東 は日付変更線をまたぐ。"
+                              "負の数で始まるときは --bbox=-10,… と = でつなぐ）")
+    p_fetch.add_argument("--out", required=True, help="書き出す GeoJSON のパス（横に <名前>.source.json）")
+    p_fetch.add_argument("--scale", default="10m", help="縮尺 10m / 50m / 110m（既定: 10m）")
+    p_fetch.add_argument("--src", default=None,
+                         help="手元の zip・.shp のパスか URL（既定: Natural Earth の公式の配布元）")
+    p_fetch.add_argument("--where", action="append", default=None,
+                         help="属性で絞る 名前=値（何度でも。同じ名前はどれか・違う名前はすべて）")
+    p_fetch.add_argument("--fields", default=None, help="残す属性の名前をカンマ区切りで（既定: 全部）")
+    p_fetch.add_argument("--sha256", default=None, help="zip の SHA-256 を照合する")
 
     args = parser.parse_args(argv)
 
@@ -259,5 +276,7 @@ def _main(argv=None):
             print(str(exc), file=sys.stderr)
             return 2
         return 0
+    if args.command == "fetch":
+        return run_fetch(args)
     parser.print_help()
     return 1

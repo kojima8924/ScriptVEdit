@@ -27,7 +27,8 @@
 陸地のデータは Natural Earth（パブリックドメイン）の 1:110m の陸を**同梱している**
 （data/ne_110m_land_1440.png。1440×720・1bit・約 12KB。出典と利用条件は同じフォルダの
 NOTICE.md と PNG の tEXt。作り直しは scripts/make_land_mask.py）。同梱の素材・データ
-（assets/ と data/）は「全部自作・第三者素材ゼロ」で運用しており、これがその唯一の例外
+（assets/ と data/）は「全部自作・第三者素材ゼロ」で運用しており、例外は Natural Earth の2つ（これと、
+geomap の下地の 1:50m の陸と国境）だけ
 （ユーザーの承認済み。自作の大陸の形は不正確な地図が実データに見え、同梱しないと既定が
 陸の無い地球になるため）。素材ではなくライブラリとして同梱している formula() 用の KaTeX
 （templates/vendor/katex/。MIT）は、この原則の外で、同じディレクトリのライセンスに従う。

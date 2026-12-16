@@ -54,9 +54,11 @@ scriptvedit = [
     "templates/vendor/katex/*.js",
     "templates/vendor/katex/*.md",
     "templates/vendor/katex/fonts/*.woff2",
-    # globe() の陸地の既定（Natural Earth 1:110m の陸のマスク。パブリックドメイン）と、
-    # その出典・利用条件（同梱の素材・データの「全部自作」の唯一の例外。data/NOTICE.md）
+    # globe() の陸地の既定（Natural Earth 1:110m の陸のマスク）と geomap() の下地の既定
+    # （Natural Earth 1:50m の陸と国境）。どちらもパブリックドメインで、その出典・利用条件
+    # （同梱の素材・データの「全部自作」の例外。data/NOTICE.md）
     "data/*.png",
+    "data/*.svgeo",
     "data/NOTICE.md",
     # bpy を使う別プロセス用ワーカーのライセンス。コア本体は MIT のまま。
     "data/licenses/*.txt",

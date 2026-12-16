@@ -582,6 +582,11 @@ _SPECS = [
                 doc="framed_text: 線の長方形が先・字が後の決め言葉と、draw=0, fade=0 の1コマの判を "
                     "time() で保持して rotate で傾ける（framekit.build の frames 生成物。鍵にフォントの"
                     "内容指紋が入るので比較では畳む）"),
+    ProjectSpec("test144", ["test144_geomap.py"], needs=("morph",),
+                configure=_cfg(width=1280, height=720),
+                doc="geomap: 同梱の陸と国境の上に、自作の区画の塗り・矢じりつきの大円の経路・札・凡例を "
+                    "図の頭からの秒で出す（framekit.build の frames 生成物。鍵にフォントの内容指紋が"
+                    "入るので比較では畳む）"),
     # --- 以下は実レンダ専用（dry_run では踏めない経路） ---
     ProjectSpec("test92", ["test92_formula_scale.py"], snapshot=False,
                 configure=_cfg(width=640, height=360, fps=15), needs=("web",),

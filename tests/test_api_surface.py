@@ -294,6 +294,7 @@ _FACTORY_CALLS = {
     "chart": lambda: sv.chart(),
     "flow_graph": lambda: sv.flow_graph({"a": {}, "b": {}}, [("a", "b")], layout="layered"),
     "flow_tree": lambda: sv.flow_tree([1, 3]),
+    "geomap": lambda: sv.geomap(((35.0, 135.0), 2000), size=(320, 180), basemap=False),
     "glint": lambda: sv.glint(asset("images/shape_badge.png")),
     "globe": lambda: sv.globe(),
     "slots": lambda: sv.slots(),

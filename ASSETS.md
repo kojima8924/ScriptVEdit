@@ -1,8 +1,8 @@
 # 素材台帳（assets/）
 
 **同梱素材はすべて自作物です。** 第三者の著作物は含みません（同梱の素材・データ＝`assets/` と
-`src/scriptvedit/data/` の中で唯一の例外は、下の「例外」に書いた Natural Earth の陸地のマスク。
-パブリックドメイン）。素材ではなくライブラリとして同梱している `formula()` 用の KaTeX
+`src/scriptvedit/data/` の中の例外は、下の「例外」に書いた Natural Earth の2つ（1:110m の陸地のマスクと、
+1:50m の陸と国境）だけ。どちらもパブリックドメイン）。素材ではなくライブラリとして同梱している `formula()` 用の KaTeX
 （`src/scriptvedit/templates/vendor/katex/`。MIT）はこの台帳の対象外で、同じディレクトリの
 ライセンスに従います。
 `scripts/generate_test_assets.py` が図形描画（Pillow）と合成音・合成映像（FFmpeg の
@@ -47,22 +47,26 @@ lavfi）だけで生成しており、生成手順そのものがリポジトリ
   `text_transition` のスナップショットと金型を環境に依らず作るため。生成は同じ所の
   `make_font.py`（fonttools が要る）。MIT）。
 
-## 例外: Natural Earth の陸地のマスク（第三者のデータ・パブリックドメイン）
+## 例外: Natural Earth の地図のデータ（第三者のデータ・パブリックドメイン）
 
 | ファイル | 仕様 | 内容 | 主な用途 |
 |---|---|---|---|
 | `src/scriptvedit/data/ne_110m_land_1440.png` | 1440×720 1bit PNG・11,867 バイト | 正距円筒の陸のマスク（白が陸） | `globe()` の陸地の既定（`land=True`） |
+| `src/scriptvedit/data/ne_50m_land_borders.svgeo` | 自前の形式（座標は 1e-4 度の差分の整数を zlib）・337,794 バイト | 1:50m の陸の多角形と国境（admin 0 の境界線） | `geomap()` の下地の既定（`basemap=True`） |
 
-- 出典: Natural Earth — Land（1:110m physical vectors, `ne_110m_land`, v4.1.0）。
+- 出典: Natural Earth — Land（1:110m physical vectors, `ne_110m_land`, v4.1.0）と、Land（1:50m, `ne_50m_land`,
+  v4.1.0）・Admin 0 – Boundary Lines（1:50m, `ne_50m_admin_0_boundary_lines_land`, v5.1.0）。
   利用条件はパブリックドメイン（<https://www.naturalearthdata.com/about/terms-of-use/>）。
   クレジットの表記は任意（推奨は "Made with Natural Earth."）。
-- 出典・利用条件・元データ（zip）の SHA-256 は同じフォルダの `NOTICE.md` と PNG の tEXt に書いてある。
-  作り直しは `python scripts/make_land_mask.py`（配布元の zip を SHA-256 で照合してから塗る。
-  `--zip <zip> --check` で同梱の PNG が再現できるかを確かめられる）。
+- 出典・利用条件・元データ（zip）の SHA-256 は同じフォルダの `NOTICE.md` と PNG の tEXt（.svgeo はヘッダ）に
+  書いてある。作り直しは `python scripts/make_land_mask.py`（1:110m。配布元の zip を SHA-256 で照合してから塗る。
+  `--zip <zip> --check` で同梱の PNG が再現できるかを確かめられる）と `python scripts/make_geo_data.py`
+  （1:50m。`--land <zip> --borders <zip> --check` で再現の確認）。
 - 例外にした理由: 大陸の形を自作で描くと不正確な地図が実データに見えてしまい、同梱しないと
   `globe()` の既定が「陸の無い地球」になって、利用者ごとにネットへ出てマスクを作る手間がかかって
   いた。パブリックドメインなので MIT のコード・素材と一緒に配っても条件はぶつからない
-  （ユーザーの承認のうえで同梱。2026-10-03）。
+  （ユーザーの承認のうえで同梱。2026-10-03）。1:50m の陸と国境は geomap の下地（1:110m では海岸線が粗く、
+  国境も無い）。ユーザーの承認のうえで同梱（2026-12-10）。
 - `assets/` ではなくパッケージのデータ（wheel に入る。`pyproject.toml` の package-data）。
   テスト用のフィクスチャではなく、ライブラリの既定値の一部。
 

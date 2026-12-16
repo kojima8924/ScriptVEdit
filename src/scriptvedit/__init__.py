@@ -120,6 +120,8 @@ __all__ = [
     "regex_trace", "regex_count", "regex_view",
     # 点で描いた地球と世界地図（正射影・正距円筒）
     "globe",
+    # 地図（平面。範囲を切った地域の塗り・経路・札・凡例）
+    "geomap",
     # 点と線の図の上をパケット・送金が流れて広がる
     "flow_graph", "flow_tree",
     # 番号つきの箱の列・読みにいく針・上限の線
@@ -271,6 +273,9 @@ from scriptvedit.fx_regex import (  # noqa: F401
 )
 from scriptvedit.fx_globe import (  # noqa: F401
     globe
+)
+from scriptvedit.fx_geomap import (  # noqa: F401
+    geomap
 )
 from scriptvedit.fx_flow import (  # noqa: F401
     flow_graph, flow_tree

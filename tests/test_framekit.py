@@ -1451,3 +1451,89 @@ def test_golden_label(request):
     fk.blit(d, s2, 150, 115, angle=-15, scale=0.8)
     assert_golden(request, "framekit", "label", fk.to_rgba8(d), ver=fk._FRAMEKIT_VER,
                   font_ffp=s1.fonts[0].ffp)
+
+
+# --- place_callouts（札の置き場所） --------------------------------------------------
+
+def test_place_callouts_is_deterministic_and_prefers_right():
+    pts = [(100.0, 100.0), (300.0, 120.0)]
+    sizes = [(40, 20), (50, 18)]
+    a = fk.place_callouts(pts, sizes, [], (0, 0, 400, 300))
+    b = fk.place_callouts(pts, sizes, [], (0, 0, 400, 300))
+    assert a == b
+    assert [d["side"] for d in a] == ["right", "right"]
+    assert a[0]["box"] == pytest.approx((114.0, 90.0, 154.0, 110.0))
+    # 引き出し線は点から箱の最も近い辺の中点まで
+    assert a[0]["leader"] == ((100.0, 100.0), pytest.approx((114.0, 100.0)))
+
+
+def test_place_callouts_picks_a_free_side():
+    pt = (100.0, 100.0)
+    # 右・右上・上をふさぐ矩形 → 左上へ
+    a = fk.place_callouts([pt], [(40, 20)], [(105, 40, 200, 130)], (0, 0, 400, 300))
+    assert a[0]["side"] == "top_left"
+    # 横の折れ線が右・左の箱を通る → 上（右上・左上・上のうち最初）
+    line = [(0.0, 100.0), (400.0, 100.0)]
+    b = fk.place_callouts([pt], [(40, 20)], [line], (0, 0, 400, 300))
+    assert b[0]["side"] == "top_right"
+    assert not fk._segment_meets_box(line[0], line[1], b[0]["box"])
+
+
+def test_place_callouts_minimum_overlap_when_all_blocked():
+    pt = (100.0, 100.0)
+    # 全部の側をふさぐ大きな矩形 1つと、右側だけに掛かる矩形をもう1つ
+    obs = [(0, 0, 400, 300), (110, 80, 200, 120)]
+    a = fk.place_callouts([pt], [(40, 20)], obs, (0, 0, 400, 300))
+    assert a[0]["side"] not in ("right", "top_right", "top")   # 触れる数が 2 の側は選ばない
+    assert a[0]["side"] == "top_left"                    # 触れる数 1 の側のうち順番が最初
+    # 先の札の箱にも重なる → 重なりの少ない側
+    b = fk.place_callouts([pt, (101.0, 100.0)], [(40, 20), (40, 20)], [], (0, 0, 400, 300))
+    boxes = [d["box"] for d in b]
+    assert not fk._boxes_meet(boxes[0], boxes[1])
+
+
+def test_place_callouts_bounds_first():
+    # 右端の点: 右・右上・上ははみ出すので、はみ出さない側（左上）が先
+    a = fk.place_callouts([(390.0, 150.0)], [(40, 20)], [], (0, 0, 400, 300))
+    assert a[0]["side"] == "top_left"
+    x0, y0, x1, y1 = a[0]["box"]
+    assert 0 <= x0 and x1 <= 400 and 0 <= y0 and y1 <= 300
+    # どこにも収まらなければ、はみ出す中で重なりの少ない側（順番で右）
+    b = fk.place_callouts([(5.0, 5.0)], [(500, 500)], [], (0, 0, 100, 100))
+    assert b[0]["side"] == "right"
+
+
+def test_place_callouts_earlier_point_wins():
+    # 縦に近い2つの点: 先の点が右を取り、後の点は先の札の箱を避ける
+    pts = [(100.0, 100.0), (100.0, 105.0)]
+    a = fk.place_callouts(pts, [(40, 20), (40, 20)], [], (0, 0, 400, 300))
+    assert a[0]["side"] == "right" and a[1]["side"] != "right"
+    assert not fk._boxes_meet(a[0]["box"], a[1]["box"])
+    rev = fk.place_callouts(pts[::-1], [(40, 20), (40, 20)], [], (0, 0, 400, 300))
+    assert rev[0]["side"] == "right" and rev[1]["side"] != "right"   # 並びを入れ替えると先が変わる
+    # ほかの点に重なる側は避ける（右の箱が次の点を覆う）
+    c2 = fk.place_callouts([(100.0, 100.0), (150.0, 100.0)], [(40, 20), (40, 20)], [],
+                           (0, 0, 400, 300))
+    assert c2[0]["side"] == "top_right"
+    # Sprite も受ける（寸法だけ読む）
+    sp = fk.label("t", "AB", size=16)
+    c = fk.place_callouts([(50.0, 50.0)], [sp], [], None)
+    x0, y0, x1, y1 = c[0]["box"]
+    assert (x1 - x0, y1 - y0) == (sp.w, sp.h)
+
+
+def test_place_callouts_errors():
+    with pytest.raises(ValueError, match="数が違います"):
+        fk.place_callouts([(0, 0)], [], [])
+    with pytest.raises(ValueError, match="points"):
+        fk.place_callouts([(0, float("nan"))], [(1, 1)], [])
+    with pytest.raises(ValueError, match="sprites"):
+        fk.place_callouts([(0, 0)], [(1, -1)], [])
+    with pytest.raises(ValueError, match="obstacles"):
+        fk.place_callouts([(0, 0)], [(1, 1)], [(5, 5, 1, 1)])
+    with pytest.raises(ValueError, match="obstacles"):
+        fk.place_callouts([(0, 0)], [(1, 1)], [[(1, 1)]])
+    with pytest.raises(ValueError, match="bounds"):
+        fk.place_callouts([(0, 0)], [(1, 1)], [], (0, 0, 1))
+    with pytest.raises(ValueError, match="gap"):
+        fk.place_callouts([(0, 0)], [(1, 1)], [], gap=-1)

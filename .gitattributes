@@ -27,3 +27,4 @@ src/scriptvedit/templates/vendor/** -text
 *.woff2 binary
 *.ttf binary
 *.otf binary
+*.svgeo binary
