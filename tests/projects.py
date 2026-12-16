@@ -592,6 +592,10 @@ _SPECS = [
                 doc="sc.screen(obj, on=…, anchor=…): 寄りの途中で出る物をメンバーの px の点・world の点へ "
                     "付ける（出た時の Camera.point_to_screen の点へ anchor を合わせた整数の左上。奇数の軸は "
                     "format=rgba,pad で 1px 足して偶数の位置へ overlay）"),
+    ProjectSpec("test146", ["test146_camera_tilt.py"],
+                doc="カメラの傾き（sc.zoom(tilt=(yaw, pitch))。scene M6）: 正面の寄り → 寄ったまま傾ける"
+                    "（角度が動く間の perspective の隅は st / ld の式）→ 傾けたまま流す → 正面へ戻しながら引く。"
+                    "傾けば pad・crop が必ず付く。screen(on=) の札は傾いた面の点を射影変換で写した位置"),
     # --- 以下は実レンダ専用（dry_run では踏めない経路） ---
     ProjectSpec("test92", ["test92_formula_scale.py"], snapshot=False,
                 configure=_cfg(width=640, height=360, fps=15), needs=("web",),

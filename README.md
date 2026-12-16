@@ -173,7 +173,7 @@ max(12px × 高さ/1080, 0.5 × 小さい方の size) より狭い（重なり�
 レイヤーキャッシュから再生したレイヤーは中身を点検できないので `layer-cache-uninspected`（info。
 レイヤーごとに1件）。カメラつきの場面で、メンバーが見えている間の寄りの倍率（world 1px が画面の何 px か）×
 メンバー自身の定数の `scale` が 1.5 を超えると `camera-upscale`（warning。カメラが寄っている（倍率 > 1）ときだけ。
-メンバーごとに1件。`scene(size=)` で world を大きくし、図を world の px で描く）。code ごとの重さと規則の数は
+傾いたカメラの倍率は画面の手前の隅の倍率。メンバーごとに1件。`scene(size=)` で world を大きくし、図を world の px で描く）。code ごとの重さと規則の数は
 `p.configure(audit={"levels": {"text-too-brief": "off"}, "min_show": 1.5, "unread_cps": 8,
 "unread_min_chars": 20, "text_gap": 12})` で変える
 （levels は全 code に効き、strict と render の要約にも効く。`audit=None` で既定へ戻す）。
@@ -2081,7 +2081,7 @@ title_text = p.param("title", "デフォルト")   # --param title=... / SCRIPTV
 
 ### カメラ（場面の world・zoom・screen）
 
-図・年表・スクリーンショットの組を1枚の画として寄る・流す・引く。`scene()` に `size=` か `sc.zoom(...)` が
+図・年表・スクリーンショットの組を1枚の画として寄る・流す・引く・傾ける。`scene()` に `size=` か `sc.zoom(...)` が
 あるとカメラつきの場面になり、with の中で作った映像の Object（メンバー）は本レンダのグラフの中で
 透明な world へ重なり、見る範囲だけが画面へ映る。中間ファイルは作らない（カメラを直してもメンバーの
 チェックポイントは作り直さない）。
@@ -2096,7 +2096,8 @@ with scene("資料", 12, size=(3840, 2160)) as sc:          # world は画面（
     pin = text_image("ここ", size=40).show(3) @ 5
     sc.screen(pin, on=(shot, (640, 300)), anchor="bottom")  # 5秒にその点が映る所へ下辺の中点を合わせる
     sc.zoom((shot, (200, 300, 1100, 520)), at=1.5, dur=3)  # 止め → 3秒で寄る → 止め
-    sc.zoom(None, land=10, dur=1.2)                        # 10秒に world 全体へ引き終える
+    sc.zoom((shot, (200, 300, 1100, 520)), at=6, tilt=(-18, 8))  # 寄ったまま傾ける
+    sc.zoom(None, land=10, dur=1.2, tilt=(0, 0))           # 10秒に正面の world 全体へ引き終える
 with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world を流す
     sc.zoom((0, 0, 1920, 1080), dur=0)
     sc.zoom((3840, 0, 5760, 1080), at=2, dur=14, easing=None)
@@ -2104,7 +2105,7 @@ with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world �
 
 - `scene(name, duration=None, *, size=None, info=None)`: `size` は world の寸法（各辺 8192・2000万画素まで。
   省略は画面と同じ）。メンバーの `move` は world への比率（`x=0.5` は world の横の中央）
-- `sc.zoom(target, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic", margin=0)`:
+- `sc.zoom(target, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic", margin=0, tilt=None)`:
   - 的: `None`（world 全体）／world の矩形 `(x0, y0, x1, y1)`／メンバー／`(メンバー, その画素の矩形)`。
     `margin`（world の px）を四方へ足し、画面の縦横比でそれを含む最小の範囲を映す。メンバーを的にできるのは
     move が定数で、寸法が宣言で決まり（素材・`text_image`・`stills` / `frames` / 図）、式の `scale` が無い物
@@ -2121,6 +2122,22 @@ with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world �
     ```
   - 補間: 幅は等比、中心は幅の変化に比例（幅が同じ流しは線形）。最初の画は world 全体。
     場面の尺を過ぎて映るメンバーには最後の画を保つ。world の外は透明（下の背景が見える）
+  - 傾き `tilt=(yaw, pitch)`（度）: 着地の傾き。`None` は前の動きの値のまま、`(0, 0)` は正面（最初は正面）。
+    向きは CSS の `rotateY` / `rotateX` と同じ（yaw > 0 で右の辺、pitch > 0 で上の辺が奥へ）。軸は的の中心を通り、
+    的の中心が画面の中心に映り、的の4隅が全部画面に入る最小の範囲を映す。画角は横 30° で固定。
+    |yaw|・|pitch| は 45 度まで、かつ画面の4隅の奥行きが中心の 3 倍まで（超えれば ValueError。16:9 なら 45°/45° でも
+    約 1.93 倍、縦長の画面は浅い角度でも超える）。動く間の角度は進行度に線形。world の外は透明、画面に固定の物は
+    傾かない。奥の側は縮むので細かい字がちらつく（**実用は 30° まで**）。原文に線を引いてから傾けて訳を出す例:
+    ```python
+    with scene("原文", 8, size=(3840, 2160)) as sc:
+        a = annotate(asset("images/page.png"), size=(1600, 900))
+        a.underline((120, 400, 980, 430), at=1)                  # 原文の一文に下線（画像の px）
+        page = a.build().show(8) <= move(x=0.5, y=0.5)
+        sc.zoom(page, at=0.3, dur=1, margin=40)                  # 紙面へ寄る
+        sc.zoom(page, at=3, dur=1.2, margin=40, tilt=(-20, 8))   # 寄ったまま傾ける
+        tr = text_image("訳: ……", size=48).show(4) @ 4.2
+        sc.screen(tr, on=(page, (800, 880)), anchor="top")      # 図の px の点（傾いた面を射影変換で写す）へ付ける
+    ```
   - 矩形から矩形へのパン&ズーム（旧 `ken_burns`）: `dur=0` のカットの直後に同じコマから動き出せる。
     ```python
     with scene("写真", 4) as sc:
@@ -2135,7 +2152,7 @@ with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world �
     `p.configure(audit={"levels": {"camera-upscale": "info"}})` にする
 - `sc.screen(obj, on=None, anchor="center")`: 画面に固定する。`on`（world の点 `(x, y)` か
   `(メンバー, その画素の点)`）を書くと、obj の出る時刻（最初のコマ）にその点が画面に映る位置へ obj の `anchor`
-  （`move` と同じ語彙: center / topleft / left / right / top / bottom）を合わせる。左上は整数の画素に丸め
+  （`move` と同じ語彙: center / topleft / left / right / top / bottom）を合わせる（傾いていれば、傾いた面の点を射影変換で写した位置）。左上は整数の画素に丸め
   （anchor の点は各軸 0.5px 以内）、カメラの動きには付いて行かない。`move`・`shake` と併用不可、drawtext 系
   （text・字幕など）には使えない（`text_image` で作る）。カメラの無い場面でも使える（world＝画面）。
   メンバーの点を使うときは、そのメンバーが的にできる物（上の条件）で、scale 以外で寸法を変える Effect が無いこと

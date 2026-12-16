@@ -1228,7 +1228,7 @@ _MANIFEST_NOTES = {
         "duration の省略は、中身の終わり（順次カーソル）を µs へ丸めて次のコマの格子へ切り上げた所まで。"
         "明示の duration と場面の頭は動かさない",
         "カメラ: size=(幅, 高さ) か sc.zoom(target, at=None, *, land=None, dur=1.0, "
-        "easing='ease_in_out_cubic', margin=0) があると、with の中で作った映像の Object（メンバー）を"
+        "easing='ease_in_out_cubic', margin=0, tilt=None) があると、with の中で作った映像の Object（メンバー）を"
         "透明な world へ重ね、見る範囲を画面へ映す（中間ファイルは作らない）。メンバーの move は "
         "world への比率。drawtext 系（text・字幕・counter）と sc.screen(obj) した物は画面に固定で、"
         "場面の画の上に作った順で重なる",
@@ -1240,6 +1240,11 @@ _MANIFEST_NOTES = {
         "sc.zoom の戻り値（動き mv）の mv.start / mv.end は動きの始まり・着地の Cue（obj @ mv.end・"
         "until(mv.end)・anchor(名前, at=mv.end)）。数値の at・land は「場面の頭 + 秒」、Cue・アンカー名は"
         "そのまま。カメラのコマも同じ Cue から決める（語へ着地: land=say.at('語') - 0.7）",
+        "sc.zoom の tilt=(yaw, pitch)（度）は着地の傾き。None は前の動きの値のまま、(0, 0) は正面。向きは CSS の "
+        "rotateY / rotateX と同じ（yaw > 0 で右の辺、pitch > 0 で上の辺が奥へ）。的の中心が画面の中心に映り、"
+        "的の4隅が全部画面に入る最小の範囲を映す。画角は横 30° で固定、|yaw|・|pitch| ≤ 45 かつ画面の4隅の"
+        "奥行きが中心の 3 倍まで（超えれば ValueError。実用は 30° まで）。動く間の角度は進行度に線形、world の外は"
+        "透明、画面に固定の物は傾かない。screen(on=) は傾いた面の点を射影変換で写す",
         "dur=0 のカットの直後に同じコマから動き出せる（矩形から矩形へのパン&ズーム: "
         "sc.zoom((obj, 矩形1), dur=0) → sc.zoom((obj, 矩形2), at=0, dur=尺)。消した ken_burns の置き換え）",
         "sc.screen(obj, on=None, anchor='center'): on（world の点 (x, y) か (メンバー, その px の点)）を書くと、"
@@ -1824,7 +1829,7 @@ _MANIFEST_NOTES = {
         "（レイヤーごとに1件）",
         "camera-upscale: カメラつきの場面のメンバーが見えている間の寄りの倍率（world 1px が画面の何 px か）× "
         "メンバー自身の定数の scale が 1.5 を超え、カメラが寄っている（倍率 > 1）とき（メンバーごとに1件。"
-        "1.5 ちょうどは出ない）。scene(size=) で world を大きくし、図を world の px で描く",
+        "1.5 ちょうどは出ない。傾いたカメラの倍率は画面の手前の隅の倍率）。scene(size=) で world を大きくし、図を world の px で描く",
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
         "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"

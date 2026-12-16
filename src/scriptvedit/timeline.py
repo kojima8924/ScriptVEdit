@@ -15,7 +15,7 @@ from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS, _s
 from scriptvedit.validate import (_require_number, _require_span, _require_time, _span_diff,
                                   _validate_placement_anchor)
 from scriptvedit.camera import (Camera, _MAX_MOVES as _CAM_MAX_MOVES, _require_rect as _require_cam_rect,
-                                _require_world, _resolve_easing as _resolve_cam_easing)
+                                _require_tilt, _require_world, _resolve_easing as _resolve_cam_easing)
 
 
 # --- Cue（後で解ける時刻）----------------------------------------------------
@@ -669,10 +669,10 @@ class _ZoomSpec:
     アンカー名か、数値なら cue("場面の ID.start") + 秒 から作る（T2）。カメラのコマ（k0・k1）も
     同じ Cue を _abs_seconds で解いて決めるので、`obj @ mv.end` の物と着地のコマが食い違わない。
     """
-    __slots__ = ("target", "at", "land", "dur", "easing", "ease", "margin", "k0", "k1",
+    __slots__ = ("target", "at", "land", "dur", "easing", "ease", "margin", "tilt", "k0", "k1",
                  "scene", "prev")
 
-    def __init__(self, target, at, land, dur, easing, ease, margin, scene, prev):
+    def __init__(self, target, at, land, dur, easing, ease, margin, tilt, scene, prev):
         self.target = target
         self.at = at
         self.land = land
@@ -680,6 +680,8 @@ class _ZoomSpec:
         self.easing = easing
         self.ease = ease
         self.margin = margin
+        # 着地の傾き (yaw, pitch)（度。None は前の動きの値のまま）
+        self.tilt = tilt
         # 動きの場面と、同じ場面で直前に呼んだ動き（at・land の両方を省いた動きの始まり）
         self.scene = scene
         self.prev = prev
@@ -831,7 +833,7 @@ class Scene:
         return self.size is not None or bool(self._zooms)
 
     def zoom(self, target, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic",
-             margin=0):
+             margin=0, tilt=None):
         """場面の画（world）の見る範囲を target へ動かす（止め → 動き → 止め）。
 
         target: None（world 全体）／world の矩形 (x0, y0, x1, y1)／メンバーの Object／
@@ -846,6 +848,12 @@ class Scene:
           時刻は最も近いコマへ丸める。
         easing: イージングの名前・関数・Expr（None は線形）。
         幅は等比、中心は幅の変化に比例して動く（幅が同じ流しは線形）。最初の画は world 全体。
+        tilt: 着地の傾き (yaw, pitch)（度）。None は前の動きの値のまま、(0, 0) は正面（最初は正面）。
+          向きは CSS の rotateY / rotateX と同じ（yaw > 0 で右の辺、pitch > 0 で上の辺が奥へ）。
+          軸は的の中心を通り、的の中心が画面の中心に映り、的の4隅が全部画面に入る最小の範囲を映す。
+          画角は横 30° で固定。|yaw|・|pitch| は 45 度まで、かつ画面の4隅の奥行きが中心の 3 倍まで
+          （超えれば ValueError。後者は書き出すときに確かめる）。動く間の角度は進行度に線形。
+          world の外は透明、画面に固定の物は傾かない。奥の側は縮むので細かい字がちらつく（実用は 30 度まで）。
         with を出た後も呼べる。1場面 32 個まで。
         戻り値は動き（mv）。mv.start / mv.end は動きの始まり・着地の Cue で、`obj @ mv.end`・
         `until(mv.end)`・`anchor(名前, at=mv.end)` に使える（数値の at・land は「場面の頭 + 秒」の
@@ -866,8 +874,9 @@ class Scene:
             raise TypeError(f"{fn}: margin は world の px（数値）で指定してください: {margin!r}")
         _require_time(fn, "margin", margin, lo=0)
         ease = _resolve_cam_easing(fn, easing)
+        tilt = _require_tilt(fn, tilt)
         prev = self._zooms[-1] if self._zooms else None
-        spec = _ZoomSpec(target, at, land, dur, easing, ease, margin, self, prev)
+        spec = _ZoomSpec(target, at, land, dur, easing, ease, margin, tilt, self, prev)
         self._zooms.append(spec)
         return spec
 
@@ -935,9 +944,10 @@ class Scene:
                 tsig = t
             else:
                 tsig = ref(t)
+            # 傾きは書いたときだけ足す（tilt を使わない場面の構造は M3 までと同じ）
             zooms.append((tsig, _cue_sig(z.at), _cue_sig(z.land), z.dur,
                           z.easing if isinstance(z.easing, (str, type(None))) else "fn",
-                          z.margin))
+                          z.margin) + (() if z.tilt is None else (("tilt", z.tilt),)))
         def screen_sig(o):
             spec = getattr(o, "_screen_on", None)
             if spec is None:
@@ -1560,7 +1570,8 @@ def _resolve_camera_scenes(project):
                     f"[{a[0]}, {a[1]}] と [{b[0]}, {b[1]}]）。前の動きの終わり以降に置いてください")
         cam = Camera(world, screen, fps)
         for k0, k1, rect, z in planned:
-            cam.add_move(k0, k1, rect, z.ease, float(z.margin))
+            cam.add_move(k0, k1, rect, z.ease, float(z.margin), z.tilt)
+        cam.check_depth(f"{fn}.zoom")
         sc._cam = cam
         sc._head_frame = head
         sc._members = members
@@ -1617,7 +1628,10 @@ def _place_screen_on(project, sc, cam, head, members):
         else:
             wx, wy = on
         k = _tpad_first_frame(o.start_time, fps) - ohead
-        sx, sy = ocam.point_to_screen(wx, wy, k)
+        try:
+            sx, sy = ocam.point_to_screen(wx, wy, k)
+        except ValueError as e:
+            raise ValueError(f"{fn}: on で点に付ける物（{o.source}）の点を画面へ写せません: {e}") from None
         xy, reason = _anchored_xy(o, screen, (sx, sy), anchor)
         if xy is None:
             raise ValueError(

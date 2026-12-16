@@ -7724,6 +7724,71 @@ def check_camera_screen_on_render_errors():
     return True, msg
 
 
+def check_camera_tilt_errors():
+    """sc.zoom(tilt=): 形（2つの数）・NaN・45 度超 → TypeError / ValueError（構築時。scene M6）"""
+    _mk_project()
+    sc = sv.scene("s", 3)
+    return _expect_each_raises([
+        ("tilt が数1つ", lambda: sc.zoom(None, tilt=10), TypeError, "(yaw, pitch)"),
+        ("tilt が3つの数", lambda: sc.zoom(None, tilt=(1, 2, 3)), TypeError, "(yaw, pitch)"),
+        ("tilt に bool", lambda: sc.zoom(None, tilt=(True, 0)), TypeError, "(yaw, pitch)"),
+        ("tilt の NaN", lambda: sc.zoom(None, tilt=(float("nan"), 0)), ValueError, "NaN"),
+        ("yaw が 45 度超", lambda: sc.zoom(None, tilt=(45.5, 0)), ValueError, "45"),
+        ("pitch が -45 度未満", lambda: sc.zoom(None, tilt=(0, -46)), ValueError, "pitch"),
+    ])
+
+
+def check_camera_tilt_depth_errors():
+    """傾き: 画面の4隅の奥行きが中心の 3 倍を超える（縦長の画面の (45, 45)・動いて着く (30, 45)）→
+    ValueError（書き出すとき。dry_run でも。scene M6）"""
+    for body in (
+            "    a = Object({img}).show(2)\n"
+            "    sc.zoom(None, 0.5, dur=0, tilt=(45, 45))\n",
+            # 動いて着く傾き (30, 45) が超える（縦長の画面では着地の止めだけで約 3.39 倍。
+            # 両端は 3 倍以下で途中だけが超える場合の刻みは tests/test_camera_tilt.py の
+            # test_depth_limit_checks_inside_of_move が見る）
+            "    a = Object({img}).show(2)\n"
+            "    sc.zoom(None, 0.2, dur=0, tilt=(30, 30))\n"
+            "    sc.zoom(None, 0.5, dur=1, tilt=(30, 45))\n"):
+        tmp = _tmp_file("_tmp_cam_tilt_depth.py")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("from scriptvedit import *\nwith scene('s', 2) as sc:\n" + body.format(img=_CAM_IMG))
+        p = Project()
+        p.configure(width=180, height=320, fps=30, background_color="black")
+        p.layer(tmp, priority=0)
+        try:
+            ok, msg = _expect_raise(lambda: p.render("_tmp.mp4", dry_run=True), ValueError,
+                                    ("奥行き", "3 倍"))
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        if not ok:
+            return False, msg
+    return True, msg
+
+
+
+def check_camera_tilt_screen_on_behind():
+    """傾き: screen(on=) の点が傾いたカメラの後ろにある → どの場面・どの物かを名乗る ValueError
+    （scene M6。書き出すとき。dry_run でも）"""
+    tmp = _tmp_file("_tmp_cam_tilt_behind.py")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("from scriptvedit import *\n"
+                "with scene('s', 2, size=(4000, 180)) as sc:\n"
+                f"    a = Object({_CAM_IMG}).show(2)\n"
+                f"    m = Object({_CAM_IMG}).show(1)\n"
+                "    sc.screen(m, on=(10, 90))\n"
+                "    sc.zoom((3800, 40, 3960, 130), 0, dur=0, tilt=(45, 0))\n")
+    p = Project()
+    p.configure(width=320, height=180, fps=30, background_color="black")
+    p.layer(tmp, priority=0)
+    try:
+        return _expect_raise(lambda: p.render("_tmp.mp4", dry_run=True), ValueError,
+                             ("scene 's'.screen", "後ろ"))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
 def check_ken_burns_removed():
     """ken_burns は消した（scene M3）: import は ImportError、レイヤーの中の呼び出しは sc.zoom を案内する
     NameError（古い書き方を受ける口は作らない）"""
@@ -7801,6 +7866,9 @@ ALL_TESTS += [
     ("camera screen(on=) の引数", check_camera_screen_on_errors),
     ("camera screen(on=) を解くときのエラー", check_camera_screen_on_render_errors),
     ("ken_burns は消した（sc.zoom を案内）", check_ken_burns_removed),
+    ("camera tilt の引数", check_camera_tilt_errors),
+    ("camera tilt の奥行きの上限", check_camera_tilt_depth_errors),
+    ("camera tilt の screen(on=) の点がカメラの後ろ", check_camera_tilt_screen_on_behind),
 ]
 
 

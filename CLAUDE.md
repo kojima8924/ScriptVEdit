@@ -549,6 +549,14 @@ Effect を足すときも同じ手当てを入れること。**
 - **α を持つ下地（連番 PNG・alpha=True）への overlay はスライスの並列で色差の境目が 1〜2 階調揺れる**
   （同じ入力のコマが別の値になる。カメラに依らない FFmpeg 8 の挙動）。画素を厳密に比べるテストは
   `-filter_complex_threads 1` で走らせる（`tests/test_camera.py` の `work`）。
+- **傾き（scene M6）も同じ4隅の写しの延長**: 画面の点から world へは光線と傾いた面の交点で、出力の隅の添字 + 0.5 − pad を
+  画面の (σu, σv) にして交点を求め、− 0.5 + pad で添字へ戻す（`camera._plane_coef`。sense=source の4隅は射影変換を
+  ちょうど決めるので、面の写像と画素まで同じ。FFmpeg 8.0 で印の重心が `point_to_screen` と 0.1px 以内）。傾けば見る範囲は
+  台形なので **pad と crop を必ず付ける**（world の外は透明）。角度が動く間の隅は三角関数の入った式になるので、
+  `st` / `ld` で「進行度 → イージング → 幅・角度（ラジアン6桁）→ 奥行きの倍率 t → 隅」の順に置き、先に評価させる値は
+  `if(isnan(st(…)),0,…)` の条件に入れ子で置く（`+` の両辺の評価順は決まっていない。§4.13 と同じ考え方）。
+  角度が動かない間（傾けたままの寄り・流し）は隅が幅の1次式なので M1 と同じ形の式。傾きの無い状態は M1 と同じ浮動小数の
+  計算を通る（`tilt=(0, 0)` だけの Project はコマンドがバイト一致）。
 
 ## 5. 設計規約（コードを変更するときに守ること）
 
@@ -1634,8 +1642,8 @@ segments → parallel の一方向で、逆向きにしない）。
 ### カメラ（scene の world・zoom・screen。`camera.py`・`timeline.py`・`filters/video.py`）
 
 - **書き方**: `scene(name, duration=None, *, size=None, info=None)` と `sc.zoom(target, at=None, *, land=None,
-  dur=1.0, easing="ease_in_out_cubic", margin=0)`・`sc.screen(obj, on=None, anchor="center")`（T12。`sc.look`・
-  `sc.box`・`sc.pin` は無い。tilt（M6）・`sc.follow`（M5）は後の段）。size も zoom も無い scene は今までと同じグラフ
+  dur=1.0, easing="ease_in_out_cubic", margin=0, tilt=None)`・`sc.screen(obj, on=None, anchor="center")`（T12。`sc.look`・
+  `sc.box`・`sc.pin` は無い。`sc.follow`（M5）は後の段）。size も zoom も無い scene は今までと同じグラフ
   （`_cam_roles` が空なら合成のループは1バイトも変わらない。スナップショットと並列レンダの控えが見張る）。
 - **メンバー**: with の中で作った映像の Object（`obj._scope` の一番内側のカメラつきの場面。`timeline._camera_scene_of`）。
   drawtext 系（media_type "text"）と `sc.screen(obj)`（`Object._on_screen`）は画面に固定。
@@ -1646,8 +1654,16 @@ segments → parallel の一方向で、逆向きにしない）。
   `Object._generated_dims`。`__cache__` の生成物は probe しない）で、焼く前に決めるので cold / warm で同じ。
   結果は場面の `_cam`（`camera.Camera`）・`_head_frame` と `project._cam_roles`（id → (場面, "member"/"fixed")）。
 - **`camera.py` は Project を持たない**（import は expr・state・validate だけ。SCC の外）。`Camera(world, screen, fps)` の
-  `view_at`・`point_to_screen`・`rect_to_screen`・`moves`・`min_zoom` / `max_zoom`・`filters(F)`。式は小数3桁の
-  座標（動く間の係数は6桁）、時刻は整数のコマ、進行度は `st(0,…)` を if の条件に置いてイージングが `ld(0)` で読む。
+  `view_at`・`tilt_at`・`point_to_screen`・`rect_to_screen`・`moves`・`min_zoom` / `max_zoom`・`zoom_at`・`check_depth`・
+  `filters(F)`。式は小数3桁の座標（動く間の係数は6桁、角度はラジアン6桁）、時刻は整数のコマ、進行度は `st(0,…)` を
+  if の条件に置いてイージングが `ld(0)` で読む。
+- **傾き（scene M6）**: 状態は (cx, cy, vw, yaw, pitch)（角度は度。`view_at` は (cx, cy, vw)、`tilt_at` は角度）。
+  `zoom(tilt=)` は `camera._require_tilt`（2つの数・|値| ≤ 45。None は前の動きの値のまま）、奥行き（画面の4隅が中心の
+  3 倍まで）は解いた後の `Camera.check_depth`（画面の縦横比で決まるので書き出すとき。角度が動く動きは進行度を刻む）。
+  vw は「的の4隅を写した点が全部画面に入る最小」（`_state_of`）、`point_to_screen` は射影、`rect_to_screen` は4隅の
+  外接矩形、`zoom_at` は画面の4隅のうち最大の倍率（world → 画面のヤコビアンの大きい方の特異値＝手前の隅）。
+  傾きの無い状態はどれも M1 と同じ式・同じ浮動小数（`_plane_coef` が (σu, σv) をそのまま返す）。構造の比較は tilt を
+  書いた動きだけ `("tilt", 値)` を足す。
 - **配置の計画は1つ（T7・T24）**: `filters/video._plan_placement(obj, canvas, start, dur, pad_size, dims)` →
   `_Placement`（`exprs()` は旧 `_build_move_exprs` と同じ文字列、`constant`・`xy_at(t)`・`box_at(t)`）。
   時刻表・点検 M4 もこれを読む（配置を再実装しない）。
@@ -1684,18 +1700,20 @@ segments → parallel の一方向で、逆向きにしない）。
   点に最も近く来る整数の左上を `Object._screen_xy` に置く。カメラの無い場面も world＝画面の恒等のカメラで解く。
   `_plan_placement` がそれを定数の位置にし、**yuv420 の overlay は位置を偶数へ丸めるので、奇数の軸は
   `_Placement.pre_filters()`（`format=rgba,pad=iw+1:…`）で透明な 1px を左・上へ足して1小さい偶数へ重ねる**
-  （on の無い Object は空なので出力は変わらない）。move・shake とは併用不可（解くときにも検査）。tilt（M6）は
-  `point_to_screen` を射影にするだけで同じ口を使う。
+  （on の無い Object は空なので出力は変わらない）。move・shake とは併用不可（解くときにも検査）。傾いた場面でも
+  同じ口（`point_to_screen` が射影になるだけ）。
 - **`camera-upscale`（scene M3。`audit._audit_camera`）**: メンバーが見えている間のコマの倍率の最大
   （`Camera.max_zoom_between`。区間の端と動きの端だけを見る）× メンバー自身の定数の scale（焼いた op は
   `_pre_checkpoint_ops`）が 1.5 を超え、倍率 > 1 のとき warning（メンバーごとに1件）。カメラの計算は点検の側に書かない
-  （M6 では `Camera.zoom_at` を手前の隅の倍率にする）。
+  （傾いたカメラの `Camera.zoom_at` は手前の隅の倍率。傾きが変わる動きは区間に入るコマを全部見る）。
 - **ken_burns は消した（scene M3）**。消した名前をレイヤーで呼ぶと、`Project._exec_layer_body` が `state._REMOVED_NAMES`
   の案内（sc.zoom の書き方）を足した NameError にする（古い名前を受ける口ではない）。
 - 回帰は `tests/test_camera.py`（数値・コマンドの形・鍵・cold / warm・実レンダの画素①〜⑧・VOICEVOX の語への着地の見本）・
   `tests/test_camera_screen.py`（screen(on=) の画素 ±0.5px・anchor・cold / warm・camera-upscale の前後・カットの直後の動き・
-  ken_burns の案内）・`tests/test_cue.py` の `test_camera_move_cue_*`（語を動かす・同じ時刻の書き方・repr）と test141・
-  test145（screen(on=)）・test47（カメラでのパン&ズーム）のスナップショット。
+  ken_burns の案内）・`tests/test_camera_tilt.py`（傾きの①〜⑩: (0, 0) のバイト一致・止めと動く間の印の重心 ±0.1px・的の
+  4隅・world の外の α・傾いた面の screen(on=)・部分 / 並列 / cold / warm・手前の隅の camera-upscale）・`tests/test_cue.py` の
+  `test_camera_move_cue_*`（語を動かす・同じ時刻の書き方・repr）と test141・test145（screen(on=)）・test146（傾き）・
+  test47（カメラでのパン&ズーム）のスナップショット。エラーは `check_camera_tilt_*`。
 
 ### 検査系（viz.py / p.inspect()）は本体の規則を再実装しない
 

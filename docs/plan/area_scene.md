@@ -90,14 +90,14 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 - M1（大。P2。refactor M1・base M1〜M3 の後） world・zoom（`timeline._abs_seconds` を通す）・字幕の自動固定・`screen(obj)`・T7・T8・canvas の鍵・`_generated_dims`（`_init_fields` に足す。T30）・並列 / 部分レンダ。到達点: 年表とスクリーンショットの組を止め → 寄り → 引き、字幕は動かない動画。
 - M2（小。P2） 戻り値の `.start` / `.end`（Cue）と、語への着地の見本。
 - M3（中。P3） `screen(on=)`・`camera-upscale`・ken_burns を消す。**実装済み**（細部は §14）。
-- M6 tilt（中。P3、M3 の後） `tilt=`・射影の `point_to_screen`・pad と crop。
+- M6 tilt（中。P3、M3 の後） `tilt=`・射影の `point_to_screen`・pad と crop。**実装済み**（細部は §14 の M6）。
 - M4（中。P4） レイヤーキャッシュ（場面の枝ごと焼き、再生では掛け直さない。メタに moves を控える）、時刻表へ出す口、段階的な書き出しとのつなぎ。
 - M5（中。P5） `sc.follow(member, fn, at=None, *, until=None)`: 中心が fn（メンバーの頭からの秒 → メンバーの px の (x, y)。chart の `figure.head(t)`・timeline の `figure.cursor(t)`）を追う（T29）。折れ線の式の部品（effects/paths.py）を葉へ出すのもこの段。
 
 ## 9. やらないこと・後回し・決めてもらうこと
 - やらない: README §10 のほか、画面の一部に映す場面、画角の引数、Blender の track を追うカメラ（Plan で未生成。札の追従は labels）。
 - 後回し: 動く間も付いて行く札、場面まるごとの fade。
-- 決めてもらうこと（M6 の見本を見てから）: 画角30°・上限45°のままでよいか。
+- 決めたこと（2026-12-16、M6 の見本を見て。裁量を任されて決めた）: 画角30°・上限45°のままにする。30° は原文が読めるままはっきり傾き、45° は奥の字が詰まるが絵は崩れない（§14 の所見）。
 
 ## 10. 採らなかった案と理由
 - annotate の tilt: 動く間の中間ファイルが大きく、透視の実装が2つになる（T9）。
@@ -128,7 +128,7 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 - 循環（`lab @ mv.end` の mv が `at=lab.start`、`anchor('k', at=mv.end)` の mv が `cue('k')` から）は、`_start_dependency` が普通の Cue と同じにたどって RuntimeError（`check_camera_move_cue_cycle*`）。
 - テスト: 偽のエンジンで語を動かすもの・同じ時刻の書き方・repr は `tests/test_cue.py` の `test_camera_move_cue_*`。実エンジンの見本（語の 0.7 秒前に寄り終える）は `tests/test_camera.py` の `test_zoom_lands_before_word_with_voicevox`（`__cache__/tts` の控えがあればエンジン停止でも通り、どちらも無ければ「VOICEVOX が無い環境」で skip）。api_surface.txt は変わらない（`Scene.zoom` のシグネチャは同じで、戻り値のクラスは表面に載せない）。
 
-## 14. M3 で決めた細部（実装の記録）
+## 14. M3・M6 で決めた細部（実装の記録）
 - `screen(obj, on=None, anchor="center")` は `Object._screen_on = (on, anchor)`（`_init_fields`）に控え、`_resolve_camera_scenes` の `_place_screen_on` が解いて `Object._screen_xy`（画面の整数の左上）に置く。点は world の点か `(メンバー, その px の点)`（`_member_box` の箱と倍率で world へ。倍率の決まらないメンバー（scale 以外で寸法を変える Effect）は ValueError）。写すのは obj の最初のコマ（`_tpad_first_frame`。enable と同じ丸め）の `Camera.point_to_screen`。
 - 「位置（整数）」は anchor の点が写した点に最も近く来る整数の左上（`floor(点 − 距離 + 0.5)`。anchor の点は各軸 0.5px 以内）。寸法は `filters/video._anchored_xy` が `_placed_base_dims` と Effect の pad_size / current_dims から求める（probe は素材だけ、焼く前。cold / warm で同じ）。
 - 画面の overlay（yuv420）は位置を偶数へ丸める。奇数の軸は `_Placement.pre_filters()` が `format=rgba,pad=iw+1:…` で透明な 1px を左・上へ足し、1 小さい偶数の位置へ重ねる（絵の画素はちょうど左上に来る）。on の無い Object は空なので、on を使わない Project のコマンドは変わらない。
@@ -139,3 +139,15 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 - ken_burns の置き換え `sc.zoom((obj, 矩形), dur=0)` → `sc.zoom((obj, 矩形2), at=0, dur=…)` が書けるように、カットの直後に同じコマから動き出す動きは重なりにしない（カットどうし・動きの後のカットを同じコマに置くのは ValueError のまま）。test47 はこの書き方へ置き換えた（ken_burns と違い見る範囲を画面いっぱいに映す）。
 - 消した名前をレイヤーで呼ぶと `Project._exec_layer_body` が `state._REMOVED_NAMES` の案内を足した NameError にする（ken_burns だけ。古い名前を受ける口ではない）。
 - テスト: `tests/test_camera_screen.py`（画素 ±0.5px: world＝画面・2倍の world の止め・動く寄りの途中のコマ。同じ点に描いたメンバーの印と ±0.15px。奇数の位置の画素・anchor・cold / warm・camera-upscale の 1.4 / 1.5 / 1.6 倍と scale・見えていない間の寄り・カットの直後の動き・ken_burns の案内）、エラーは `check_camera_screen_on_*`・`check_ken_burns_removed`、スナップショット test145（screen(on=)）と test47（置き換え）。
+
+### M6（傾き）
+- 状態は (cx, cy, vw, yaw, pitch)（角度は度）。`view_at` は今までどおり (cx, cy, vw)、角度は `tilt_at(k)`。`view_of(rect, margin, tilt=(0, 0))`。傾きの無い状態はどれも M1 と同じ式・同じ浮動小数を通す（`camera._plane_coef` が (σu, σv) をそのまま返す）ので、`tilt=(0, 0)`・None だけの Project のコマンドはバイト一致（`tests/test_camera_tilt.py` と既存のスナップショット・並列レンダの控え）。
+- 検証は2段: 形と角度（2つの数・有限・|値| ≤ 45）は `zoom()` を呼んだとき（`camera._require_tilt`。TypeError / ValueError）、奥行き（画面の4隅が中心の 3 倍まで）は画面の縦横比で決まるので解いた後（`Camera.check_depth`。dry_run でも ValueError）。角度が動く動きは進行度を 64 に刻んで見る。16:9 では (45, 45) でも約 1.93 倍で効かず、縦長の画面で効く（9:16 の (45, 45) は約 17 倍、(30, 45) は 3.4 倍）。
+- フィルタ: 傾いた状態が1つでもあれば pad と crop を必ず付ける。perspective の隅は、角度が動かない動き（傾けたままの寄り・流し）では幅の1次式（M1 と同じ形で、係数 σu・σv を傾いた面の係数に替えるだけ）。角度が動く動きだけ三角関数の式にし、st / ld の registers を「ld(0) 進行度・ld(1) イージング後・ld(2) 幅・ld(3) yaw・ld(4) pitch（ラジアン6桁）・ld(5) 奥行きの倍率 t」とし、先に評価させる値を `if(isnan(st(…)),0,…)` の条件へ入れ子で置く（`+` の両辺の評価順は決まっていない）。止めの4隅は Python で数にする（小数3桁）。
+- 実測（手元の FFmpeg 8）: 止めの (25,0)・(0,30)・(−20,15)・(45,±45) で、world＝画面の 8px・2倍の world の 16px の印の重心が `point_to_screen` と最大 0.083px（world＝画面）・0.046px（2倍）。印が大きいと面の射影の非線形で重心が写した中心からずれる（20px で 0.1px に近づく）ので、テストの印は小さくした。
+- `point_to_screen` は world の点がカメラの後ろ（P_z ≤ 0）なら ValueError。`rect_to_screen` は傾いていれば4隅を写した点の外接矩形（傾きが無ければ今までの2点）。
+- `camera-upscale` の倍率（`Camera.zoom_at`）は、傾いていれば画面の4隅のうち最大の倍率（world → 画面の写像のヤコビアンの大きい方の特異値。手前の隅）。中心の倍率 1.4 の寄りを yaw 30° にすると手前の隅は約 1.68 倍で warning になる。`max_zoom_between` は傾きが変わる動きでは区間に入るコマを全部見る（手前の隅の倍率は両端の間に収まるとは限らない）。`min_zoom` / `max_zoom` も同じ倍率。
+- 構造の比較（`Scene._camera_sig`）には tilt を書いた動きだけ `("tilt", 値)` を足す（書かない場面の構造は M3 と同じ）。
+- `screen(on=)` は同じ口のまま（`point_to_screen` が射影になるだけ）。札は出た最初のコマの傾いた面の点に合い、動きには付いて行かない。
+- 見本（1280×720・world 2560×1440。原文の紙面に annotate で下線 → 寄ったまま yaw −20 / −30 / −45・pitch 8 へ傾ける → 訳の text_image を傾いた面の点へ `screen(on=)`）の所見: 画角 30° は望遠寄りで線の収束が穏やかなので、20° は控えめでも立体に見え、30° ははっきり傾いていて原文も読める。45° は奥の側の字が横に約 0.7 倍（20° の見本と比べて）に詰まり読みにくくなるが、破綻はしない。上限 45°・既定の画角 30° のままでよく、文書の「実用は 30° まで」が妥当（§9 でこのままと決めた）。
+- テスト: `tests/test_camera_tilt.py`（§7 の M6 の ①〜⑩。⑧のエラーは `tests/test_errors.py` の `check_camera_tilt_errors`・`check_camera_tilt_depth_errors`）、スナップショット test146（正面の寄り → 寄ったまま傾ける → 傾けたまま流す → 正面へ戻しながら引く・傾いた面の screen(on=)）。api_surface.txt は `Scene.zoom` の `tilt=None` だけが増えた。

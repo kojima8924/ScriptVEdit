@@ -78,7 +78,7 @@ project_method	Project.thumbnail	Project.thumbnail(self, at, out, *, timeout=600
 class	Scene	Scene(project, name, duration=None, *, size=None, info=None)
 method	Scene.at	at(self, sec)
 method	Scene.screen	screen(self, obj, on=None, anchor='center')
-method	Scene.zoom	zoom(self, target, at=None, *, land=None, dur=1.0, easing='ease_in_out_cubic', margin=0)
+method	Scene.zoom	zoom(self, target, at=None, *, land=None, dur=1.0, easing='ease_in_out_cubic', margin=0, tilt=None)
 class	Transform	Transform(name, *, policy='auto', quality='final', **params)
 class	TransformChain	TransformChain(transforms)
 class	Var	Var(name)
