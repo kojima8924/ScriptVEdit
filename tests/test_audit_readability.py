@@ -12,6 +12,10 @@
   1px 以内の info・0.3 秒・重なり・spoken・block・size）、矩形が不明な Object（move・scale・
   寸法の違う stills・カメラの world のメンバー）、layer-cache-uninspected、text_gap の設定、
   cold・warm・実レンダ後の一致
+- M4: 矩形を時刻表から読む（恒等の場合は M3 と同じ指摘・定数の move / scale / resize・寸法の違う絵・
+  text_image でも出て、動く・回る Object とカメラのメンバーでは出ない）、label-during-move（式の move の
+  中ほど・0.1 秒の境目・動きの後・skim・読み上げる字・字幕・カメラの zoom の途中・画面に固定の物）、
+  カメラのメンバーの字の大きさに一番引いた倍率、出力と鍵が変わらないこと
 """
 import os
 import shutil
@@ -582,6 +586,55 @@ def test_annotate_label_parts_flow_into_audit(tmp_path):
                                             key=str)
 
 
+def test_figure_text_declaration_has_no_rect(tmp_path):
+    """図（framekit.build。fk.text_meta の字の申告）の項目には矩形を付けない（キャンバス全体は
+    字の箱ではない）。画面より大きい図に札を置いても text-outside-safe・text-crowded は出ない"""
+    pytest.importorskip("numpy", reason="numpy が無い環境")
+    pytest.importorskip("cv2", reason="numpy・opencv が無い環境")
+    from PIL import Image
+    page = tmp_path / "page.png"
+    Image.new("RGB", (320, 240), (248, 248, 244)).save(page)
+    font = os.path.join(os.path.dirname(os.path.abspath(__file__)), "golden", "textmove",
+                        "svtm_block.ttf")
+    for size in ("(1280, 720)", "(1328, 768)"):
+        p = _project(tmp_path,
+                     f"a = annotate({page.as_posix()!r}, size={size})\n"
+                     "a.label((20, 100, 300, 140), 'LABEL', at=0, dur=0, until=2.0, size=40,"
+                     f" font={font!r})\n"
+                     "a.build(duration=3).tag('図')\n")
+        findings = p.audit(quiet=True)
+        assert not _codes(findings, "text-outside-safe", "text-crowded"), findings
+        items, _sp = A._text_items(p, [o for o in p.objects if o.media_type is not None])
+        figs = [it for it in items if it["part"] is None]
+        assert figs and all(it["rect"] is None for it in figs)
+
+
+def test_timetable_is_lazy_and_failure_does_not_stop_audit(tmp_path, monkeypatch):
+    """時刻表は矩形・動き・カメラの倍率の要る項目があるときだけ作る。作れなくても点検・strict の
+    レンダを止めず、警告してその規則だけ飛ばす"""
+    calls = []
+    real = A._timetable_build
+
+    def counting(project):
+        calls.append(1)
+        return real(project)
+
+    monkeypatch.setattr(A, "_timetable_build", counting)
+    p = _project(tmp_path, "text('ただの字', size=48).time(2)\n")
+    p.audit(quiet=True)
+    assert calls == []
+
+    def broken(project):
+        raise RuntimeError("壊れた時刻表")
+
+    monkeypatch.setattr(A, "_timetable_build", broken)
+    body = _stills_layer(_RECT_PARTS)
+    p = _project(tmp_path, body, width=320, height=180, name="broken.py")
+    with pytest.warns(UserWarning, match="時刻表を作れない"):
+        findings = p.audit(quiet=True)
+    assert not _codes(findings, "text-outside-safe", "text-crowded", "label-during-move")
+
+
 def test_part_size_below_text_declaration_still_reported(tmp_path):
     """字の申告（text_image）を持つ Object でも、申告の一番小さい字より小さい part の size は
     部品の指摘になり、size_min 以上の part は出ない（同じ字を二重に知らせない）"""
@@ -729,29 +782,78 @@ _RECT_PARTS = [
 ]
 
 
-@pytest.mark.parametrize("variant", ["move", "scale", "size", "resize", "camera"])
-def test_rect_rules_need_identity_rect(tmp_path, variant):
-    """矩形が画面と恒等でない Object（move・scale つき・寸法の違う stills・resize・カメラの
-    world のメンバー）の part では矩形の規則を出さない（M4 で時刻表から読む）"""
-    size, extra, head = (320, 180), "", ""
-    if variant == "move":
-        extra = "s <= move(x=0.5, y=0.5)\n"
-    elif variant == "scale":
-        extra = "s <= scale(1.0)\n"
-    elif variant == "resize":
-        extra = "s <= resize(sx=1.0, sy=1.0)\n"
-    elif variant == "size":
-        size = (322, 180)
-    body = _stills_layer(_RECT_PARTS, size=size, extra=extra)
+def _rect_findings(p):
+    return {(f["code"], f["part"]): f for f in _codes(p.audit(quiet=True),
+                                                    "text-outside-safe", "text-crowded")}
+
+
+@pytest.mark.parametrize("variant", ["identity", "move", "resize"])
+def test_rect_rules_constant_placement_same_as_identity(tmp_path, variant):
+    """M4: 恒等の場合（画面と同じ寸法・配置の op 無し）と、中央の定数の move・等倍の resize の
+    指摘は M3 と同じ（矩形は時刻表の exact の矩形）"""
+    extra = {"identity": "", "move": "s <= move(x=0.5, y=0.5)\n",
+             "resize": "s <= resize(sx=1.0, sy=1.0)\n"}[variant]
+    p = _project(tmp_path, _stills_layer(_RECT_PARTS, extra=extra), width=320, height=180)
+    got = _rect_findings(p)
+    assert set(got) == {("text-outside-safe", "外"), ("text-crowded", "c1")}, got
+    f = got[("text-outside-safe", "外")]
+    assert f["severity"] == "warning" and f["rect"] == (300.0, 150.0, 330.0, 170.0)
+    c = got[("text-crowded", "c1")]
+    assert c["severity"] == "warning" and c["data"]["gap"] == 3.0
+    assert c["data"]["min_gap"] == 10.0 and c["rect"] == (20.0, 80.0, 100.0, 100.0)
+
+
+def test_rect_rules_scale_and_other_size_read_timetable(tmp_path):
+    """M4: 定数の scale つき・寸法の違う stills の part も時刻表の exact の矩形で見る。
+    scale(0.5) は 160x90 の絵が中央に置かれ（y は overlay が偶数へ丸めて 44）、字の高さも 0.5 倍
+    （あきの下限 5px）"""
+    p = _project(tmp_path, _stills_layer(_RECT_PARTS, extra="s <= scale(0.5)\n"),
+                 width=320, height=180)
+    got = _rect_findings(p)
+    assert set(got) == {("text-crowded", "c1")}, got
+    c = got[("text-crowded", "c1")]
+    assert c["data"]["rects"] == [[90.0, 84.0, 130.0, 94.0], [90.0, 95.5, 130.0, 105.5]]
+    assert c["data"]["min_gap"] == 5.0 and c["data"]["gap"] == 1.5
+    # 322x180 の絵は中央の x = -1 を overlay が偶数へ丸めて -2 に置かれる
+    p = _project(tmp_path, _stills_layer(_RECT_PARTS, size=(322, 180)), width=320, height=180)
+    got = _rect_findings(p)
+    assert set(got) == {("text-outside-safe", "外"), ("text-crowded", "c1")}, got
+    assert got[("text-outside-safe", "外")]["rect"] == (298.0, 150.0, 328.0, 170.0)
+
+
+@pytest.mark.parametrize("variant", ["move", "scale", "rotate", "camera"])
+def test_rect_rules_skip_moving_or_approx_objects(tmp_path, variant):
+    """動く Object（式の move・式の scale）・回る Object・カメラの world のメンバーの part
+    （時刻表の矩形が approx）では矩形の規則を出さない"""
+    extra = {"move": "s <= move(x=lambda u: 0.4 + 0.2 * u, y=0.5)\n",
+             "scale": "s <= scale(lambda u: 1 - 0.5 * u)\n",
+             "rotate": "s <= rotate(deg=10)\n", "camera": ""}[variant]
+    body = _stills_layer(_RECT_PARTS, extra=extra)
     if variant == "camera":
         body = ("from scriptvedit import *\nwith scene('場', size=(640, 360)):\n"
                 + "".join("    " + ln + "\n" for ln in body.splitlines() if ln.strip()))
     p = _project(tmp_path, body, width=320, height=180)
-    found = p.audit(quiet=True)
-    assert not _codes(found, "text-outside-safe", "text-crowded"), found
+    assert not _rect_findings(p)
 
 
-def test_identity_rect_allows_color_and_time_ops(tmp_path):
+def test_rect_rules_text_image_uses_object_rect(tmp_path):
+    """M4: text_image の字は時刻表の行の矩形（exact）で見る（部品名なし）"""
+    p = _project(tmp_path, "text_image('画面からはみ出す長い長い長い字', size=60, border=3)"
+                           ".time(2) <= move(x=0.9, y=0.5)\n", width=320, height=180)
+    got = [f for f in p.audit(quiet=True) if f["code"] == "text-outside-safe"]
+    assert len(got) == 1 and got[0]["severity"] == "warning" and "part" not in got[0], got
+    assert "の部品" not in got[0]["message"]
+    table = p.timetable()
+    row = table["objects"][0]
+    assert row["rect"]["q"] == "exact"
+    assert list(got[0]["rect"]) == row["rect"]["keys"][0][1:]
+
+
+def test_identity_rect_function_is_gone():
+    assert not hasattr(A, "_identity_rect")
+
+
+def test_exact_rect_allows_color_and_time_ops(tmp_path):
     """色・不透明度だけの op（fade）なら矩形は確定のまま"""
     body = _stills_layer(_RECT_PARTS, extra="s <= fade(alpha=lambda u: u)\n")
     p = _project(tmp_path, body, width=320, height=180)
@@ -835,3 +937,119 @@ def test_rect_findings_same_cold_warm_and_after_render(tmp_path, monkeypatch):
     assert os.listdir(tmp_path / "__cache__" / "artifacts" / "stills")
     warm, _p = found()
     assert warm == cold
+
+
+# =============================================================================
+# audit M4: label-during-move とカメラの倍率（時刻表から読む）
+# =============================================================================
+
+def _moves(findings):
+    return {f["part"]: f for f in findings if f["code"] == "label-during-move"}
+
+
+# 0〜1.5 秒（u = 0〜0.5）で左から右へ動き、後は止まる（区分線形。1コマに約 5.7px 動くので
+# 時刻表の moving は [[0, 45]]）
+_MOVE_HALF = "s <= move(x=lambda u: lerp(0.1, 0.9, clip(u * 2, 0, 1)), y=0.5)\n"
+
+
+def test_label_during_move_inside_edges_after_skim_spoken(tmp_path):
+    """式の move の中ほどで出る part に出る。端から 0.1 秒未満・動きの後・skim・読み上げる字・
+    6 字未満には出ない。0.1 秒ちょうどは出る"""
+    body = _stills_layer([
+        "'中', (20, 20, 100, 30), text='動いている間の字', at=0.75",
+        "'頭', (20, 40, 100, 50), text='動き始めの直後の字', at=0.09",
+        "'境', (20, 60, 100, 70), text='ちょうど一割の秒の字', at=0.1",
+        "'尾', (20, 80, 100, 90), text='動き終わりの直前の字', at=1.45",
+        "'後', (20, 100, 100, 110), text='動き終わった後の字', at=2.0",
+        "'流', (120, 20, 200, 30), text='流し読みでよい字です', at=0.75, skim=True",
+        "'声', (120, 40, 200, 50), text='読み上げる字幕の字です', at=0.75, spoken=True",
+        "'短', (120, 60, 200, 70), text='短い字', at=0.75",
+    ], extra=_MOVE_HALF)
+    p = _project(tmp_path, body, width=320, height=180)
+    got = _moves(p.audit(quiet=True))
+    assert set(got) == {"中", "境"}, got
+    f = got["中"]
+    assert f["severity"] == "info" and f["ref"] == "絵"
+    assert f["start"] == pytest.approx(0.75) and f["end"] == pytest.approx(3.0)
+    assert f["data"]["by"] == "move" and f["data"]["frames"] == [0, 45]
+    assert f["data"]["move"] == [0.0, 1.5] and f["data"]["at"] == pytest.approx(0.75)
+    assert "動き（00:00.0–00:01.5）" in f["message"]
+    # 時刻表の行の moving と同じ区間
+    row = [o for o in p.timetable()["objects"] if o["id"] == "絵"][0]
+    assert row["moving"] == [[0, 45]]
+
+
+def test_label_during_move_not_on_static_or_subtitles(tmp_path):
+    """止まっている Object・定数の move・字幕（drawtext。矩形は unknown で moving が無い）には出ない"""
+    srt = _srt(tmp_path, "1\n00:00:00,500 --> 00:00:02,500\n字幕の字が動きの途中に出る\n")
+    body = (_stills_layer(["'中', (20, 20, 100, 30), text='動いていない間の字', at=0.75"],
+                          extra="s <= move(x=0.4, y=0.5)\n")
+            + f"subtitles({srt!r}).time(3) <= move(x=lambda u: 0.3 + 0.4 * u, y=0.8)\n")
+    p = _project(tmp_path, body, width=320, height=180)
+    assert not _moves(p.audit(quiet=True))
+
+
+def _camera_body(parts, *, fixed_parts=(), zoom="sc.zoom((0, 0, 640, 360), 1, dur=2)"):
+    img = asset("images/shape_badge.png")
+    lines = ["with scene('場', 4, size=(640, 360)) as sc:",
+             f"    s = stills([({img!r}, 4)], size=(640, 360)).tag('紙')"]
+    lines += [f"    s.part({x})" for x in parts]
+    if fixed_parts:
+        lines.append(f"    f = stills([({img!r}, 4)], size=(320, 180)).tag('札')")
+        lines += [f"    f.part({x})" for x in fixed_parts]
+        lines.append("    sc.screen(f)")
+    lines.append(f"    {zoom}")
+    return "\n".join(lines) + "\n"
+
+
+def test_label_during_move_camera_zoom_members_only(tmp_path):
+    """カメラの zoom（場面の頭から 1〜3 秒）の途中に出るメンバーの part に出る。画面に固定の物
+    （sc.screen）・動きの前・端から 0.1 秒未満には出ない"""
+    body = _camera_body([
+        "'中', (20, 20, 200, 60), text='寄っている間に出る字', at=2.0",
+        "'前', (20, 80, 200, 120), text='寄る前に出ている字', at=0.5",
+        "'端', (20, 140, 200, 180), text='寄り始めの直後の字', at=1.05",
+    ], fixed_parts=["'固', (20, 20, 200, 60), text='画面に固定の札の字', at=2.0"],
+        zoom="sc.zoom((0, 0, 320, 180), 1, dur=2)")
+    p = _project(tmp_path, body, width=320, height=180)
+    got = _moves(p.audit(quiet=True))
+    assert set(got) == {"中"}, got
+    f = got["中"]
+    assert f["ref"] == "場/紙" and f["data"]["frames"] == [30, 90]
+    assert f["data"]["move"] == [1.0, 3.0]
+    scene = p.timetable()["scenes"][0]
+    assert scene["moves"] == [[30, 90]]
+
+
+def test_camera_member_text_size_uses_widest_zoom(tmp_path):
+    """カメラのメンバーの字の大きさ（text-too-small）に、場面で一番引いた倍率（scenes[].zoom の最小）を
+    掛ける。world 640x360 を 320x180 の画面へ映す場面の最小は 0.5 倍。画面に固定の物には掛けない"""
+    body = _camera_body(["'大', (20, 20, 200, 60), text='メンバーの字です', size=40"],
+                        fixed_parts=["'固', (20, 20, 200, 60), text='画面に固定の字', size=40"],
+                        zoom="sc.zoom((0, 0, 320, 180), 1, dur=2)")
+    # 320x180 の画面: 小さすぎる < 32/6 ≈ 5.33px、本文の目安 < 44/6 ≈ 7.33px。40 × 0.5 = 20 は出ない
+    p = _project(tmp_path, body, width=320, height=180)
+    assert p.timetable()["scenes"][0]["zoom"][0] == 0.5
+    small = [f for f in p.audit(quiet=True) if f["code"] == "text-too-small"]
+    assert not small, small
+    body = _camera_body(["'大', (20, 20, 200, 60), text='メンバーの字です', size=12"],
+                        fixed_parts=["'固', (20, 20, 200, 60), text='画面に固定の字', size=12"],
+                        zoom="sc.zoom((0, 0, 320, 180), 1, dur=2)")
+    # 12 × 0.5 = 6 は本文には小さめ（info）。固定の物の 12 は出ない
+    p = _project(tmp_path, body, width=320, height=180)
+    small = {f["part"]: f for f in p.audit(quiet=True) if f["code"] == "text-too-small"}
+    assert set(small) == {"大"}, small
+    assert small["大"]["severity"] == "info"
+    assert "一番引いたカメラの倍率 0.5" in small["大"]["message"]
+
+
+def test_audit_m4_does_not_change_output_or_key(tmp_path):
+    """M4 の点検（時刻表を読む）は dry_run の出力・render_key を変えない（audit の前後で同じ）"""
+    body = _stills_layer(["'中', (20, 20, 100, 30), text='動いている間の字', at=0.75"],
+                         extra=_MOVE_HALF)
+    p = _project(tmp_path, body, width=320, height=180)
+    before = p.render(str(tmp_path / "o.mp4"), dry_run=True)
+    key = p.render_key(str(tmp_path / "o.mp4"))
+    p.audit(quiet=True)
+    assert p.render(str(tmp_path / "o.mp4"), dry_run=True) == before
+    assert p.render_key(str(tmp_path / "o.mp4")) == key

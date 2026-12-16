@@ -1804,10 +1804,12 @@ _MANIFEST_NOTES = {
         "bgm-loop（info）・bgm-too-short（warning）・no-normalize-audio（info）・"
         "web-content-uninspected（info）・morph-sdf-crossfade（warning）・cue-approx（info）・"
         "text-too-brief（info）・unread-too-fast（warning / info）・text-outside-safe（warning / info）・"
-        "text-crowded（warning / info）・layer-cache-uninspected（info）・camera-upscale（warning）",
+        "text-crowded（warning / info）・layer-cache-uninspected（info）・camera-upscale（warning）・"
+        "label-during-move（info）",
         "text-too-small は obj.part(size=) の字にも効く（Object の resize / scale の縦の倍率を掛けた"
         "画面上の大きさ。装飾の規則は当てない。字の申告を持つ text_image・図では、申告の一番小さい字以上の"
-        "part は出さない＝同じ字を二重に知らせない）",
+        "part は出さない＝同じ字を二重に知らせない）。カメラつきの場面のメンバー（画面に固定の物を除く）の"
+        "text_image・part の字には、場面で一番引いたカメラの倍率（p.timetable() の scenes[].zoom の最小）も掛ける",
         "text-too-brief: 読み上げない字（6 字以上。区切り・句読点・制御文字を除き、ASCII の英数字は"
         "0.5 字）が min_show 秒（既定 1.0）未満しか見えない。字の項目は text()・subtitles() の"
         ".srt / .vtt の行・karaoke() の行・text_image()・obj.part(text=)。読み上げる字（narrate の字幕・"
@@ -1817,9 +1819,10 @@ _MANIFEST_NOTES = {
         " unread_cps 字/秒（既定 8）を超える（ちょうどは出ない）。単独の字と、見え始めの差が 0.5 秒"
         "以内の字の組（skim を除き、消えるのが早い順に足した字数 ÷ その字の見えている秒）を見る。"
         "warning は part(spoken=False) の字か、読み上げる字のある Project だけ（ほかと skim の字は info）",
-        "画面の矩形が確定するのは、寸法が画面と同じ生成物（stills / frames / 図・text_image）で、"
-        "配置・寸法の op（move・scale・resize・crop など。色・不透明度・時間の op は可）が無く、"
-        "カメラの world のメンバーでない Object の part(rect=…, text=…) だけ（ほかは矩形の規則を出さない）",
+        "画面の矩形は時刻表（p.timetable() と同じ表）から読む。確定するのは矩形の精度 q が exact の"
+        "part(rect=…, text=…)（部品の rect を写した矩形）と text_image（Object の矩形）だけ"
+        "（寸法が分かり配置が定数の物。定数の move・scale・resize つきも可。動く・回る・カメラの world の"
+        "メンバー・drawtext 系などは approx / unknown で、矩形の規則を出さない）",
         "text-outside-safe: 確定の矩形が画面の外へ出れば warning、各辺 2.5% の内側（安全域）から"
         "出れば info（境目ちょうどは出ない）",
         "text-crowded: 確定の矩形の字どうしが 0.3 秒以上同時に見え、あきが max(text_gap × 画面の高さ"
@@ -1830,6 +1833,10 @@ _MANIFEST_NOTES = {
         "camera-upscale: カメラつきの場面のメンバーが見えている間の寄りの倍率（world 1px が画面の何 px か）× "
         "メンバー自身の定数の scale が 1.5 を超え、カメラが寄っている（倍率 > 1）とき（メンバーごとに1件。"
         "1.5 ちょうどは出ない。傾いたカメラの倍率は画面の手前の隅の倍率）。scene(size=) で world を大きくし、図を world の px で描く",
+        "label-during-move: 読み上げない字（6 字以上。skim・読み上げる字・推定で読み上げる字を除く）の見え始めが、"
+        "持ち主の Object の動き（時刻表の行の moving）か、持ち主がカメラつきの場面のメンバーならその場面の"
+        "カメラの動き（scenes[].moves）の内側（両端から 0.1 秒以上）にある（項目ごとに1件。data に"
+        "動きの区間と出た秒）。画面に固定の物にカメラの動きは当てず、図の中だけの動きは見ない",
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
         "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"

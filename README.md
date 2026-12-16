@@ -164,12 +164,15 @@ p.audit()                             # 品質チェック（文字が小さい�
 見え始めが 0.5 秒以内に揃う字の組）と `unread-too-fast`。warning になるのは `part(spoken=False)` の字か、
 読み上げる字のある Project だけで、ほかと `part(skim=True)` の字は info。`part(size=)` の字にも
 `text-too-small` が効く（字の申告を持つ `text_image`・図では、申告の一番小さい字より小さい部品だけ。同じ字を二重に知らせない）。
-画面と同じ寸法の生成物（`stills`・`frames`・図・`text_image`）で、配置・寸法の op（`move`・`scale`・
-`resize` など。色・不透明度・時間の op は可）が無く、カメラの world のメンバーでない Object の
-`part(rect=…, text=…)` は矩形が画面の px と確定し、画面の外へ出ると `text-outside-safe`（warning。
+カメラつきの場面のメンバー（画面に固定の物を除く）の `text_image`・部品の字には、場面で一番引いたカメラの倍率も掛けて見る。
+字の矩形と動きの区間は時刻表（`p.timetable()` と同じ表）から読む。矩形の精度が exact（寸法が分かり、
+配置が定数。定数の `move`・`scale`・`resize` や色・不透明度・時間の op は可）の Object の
+`part(rect=…, text=…)` と `text_image` は矩形が画面の px と確定し、画面の外へ出ると `text-outside-safe`（warning。
 各辺 2.5% の安全域から出るだけなら info）、2つの字が 0.3 秒以上同時に見えて、あきが
 max(12px × 高さ/1080, 0.5 × 小さい方の size) より狭い（重なりも）と `text-crowded`（不足が 1px 以内なら info。
-両方が読み上げる字の組と、同じ `part(block=…)` の組は比べない）。ほかの Object の矩形は不明として見ない。
+両方が読み上げる字の組と、同じ `part(block=…)` の組は比べない）。動く・回る Object とカメラの world のメンバーの矩形は
+近似なので見ない。読み上げない字（6 字以上。skim を除く）が、持ち主の Object の動き（式の `move`・`scale`）や
+カメラの `sc.zoom` の途中（両端から 0.1 秒以上内側）で出ると `label-during-move`（info。画面に固定の物にカメラの動きは当てない）。
 レイヤーキャッシュから再生したレイヤーは中身を点検できないので `layer-cache-uninspected`（info。
 レイヤーごとに1件）。カメラつきの場面で、メンバーが見えている間の寄りの倍率（world 1px が画面の何 px か）×
 メンバー自身の定数の `scale` が 1.5 を超えると `camera-upscale`（warning。カメラが寄っている（倍率 > 1）ときだけ。

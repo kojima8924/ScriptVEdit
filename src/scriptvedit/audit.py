@@ -42,15 +42,23 @@
                                    unread_cps（既定 8）字/秒を超える（単独の字と、見え始めが
                                    0.5 秒以内に揃う字の組）。warning は spoken=False の字か
                                    読み上げる字のある Project だけ。skim の字はいつも info
-  text-outside-safe (warning/info) … 画面の矩形が確定した part の字（_identity_rect）が画面の外へ
-                                   出る（warning）／各辺 2.5% の安全域から出る（info）
+  text-outside-safe (warning/info) … 画面の矩形が確定した字（時刻表の矩形の精度が exact の part と
+                                   text_image() の Object。図の字は除く）が画面の外へ出る（warning）／各辺 2.5% の安全域から
+                                   出る（info）
   text-crowded (warning/info)    … 確定の矩形の字どうしが 0.3 秒以上同時に見え、あきが
                                    max(text_gap × 高さ/1080, 0.5 × 小さい方の size) 未満（重なりも。
                                    不足 1px 以内は info。両方が読み上げる字・同じ block の組は比べない）
   layer-cache-uninspected (info) … レイヤーキャッシュから再生したレイヤー（中身を点検しない。
                                    レイヤーごとに1件）
+  camera-upscale (warning)       … カメラつきの場面のメンバーの画素が寄りで 1.5 倍を超えて引き伸ばされる
+  label-during-move (info)       … 読み上げない字（skim を除く。6 字以上）の見え始めが、持ち主の
+                                   Object の動き（時刻表の moving）かカメラの動き（場面の moves）の
+                                   内側（両端から 0.1 秒以上）にある
   ※ text-too-small は obj.part(size=) の字にも効く（Object の resize / scale の縦の倍率を掛けた
-    画面上の大きさ。装飾の規則は当てない）
+    画面上の大きさ。装飾の規則は当てない）。カメラつきの場面のメンバー（画面に固定の物を除く）の
+    text_image と part の字には、場面で一番引いた倍率（時刻表の scenes[].zoom の最小）も掛ける
+  ※ 矩形と動きの区間は時刻表（wheremap.build。p.timetable() と同じ表）からだけ読み、配置を
+    点検の側で計算しない
 
 指摘の形: {severity, code, message} に、あるものだけ start・end（タイムラインの秒）・
 ref（名札の ID。nametags.object_ids）・part（部品名）・rect（画面の px）・data（字数・秒・基準など）。
@@ -81,9 +89,11 @@ from scriptvedit.filters.audio import (
 from scriptvedit.nametags import _shown_duration, object_ids as _object_ids
 from scriptvedit.nametags import cues as _nametag_cues
 from scriptvedit.expr import Const
-from scriptvedit.filters.video import _tpad_first_frame
+from scriptvedit.filters.video import _fps_fraction, _tpad_first_frame
 from scriptvedit.timeline import _camera_scene_of, _is_screen_fixed
 from scriptvedit.validate import _parse_color_rgb
+from scriptvedit.wheremap import build as _timetable_build
+from scriptvedit.warn import _warn
 
 
 # 文字サイズの目安（1080p基準。人間レビュー由来: 本文44px以上・注釈32px以上）
@@ -480,13 +490,15 @@ def _text_image_is_rotated(obj):
     return any(getattr(e, "name", None) == "rotate_to" for e in effects)
 
 
-def _audit_text_images(project, objects, findings):
+def _audit_text_images(project, objects, findings, tt=None):
     """text_image() の文字を、画面上の実寸で検査する。
 
     text() 系と同じ基準（text-too-small / text-no-decoration / text-overflow /
     font-missing-glyph）を、Object が申告した文字サイズ・装飾・寸法に当てる。
     画像の中の文字は ffmpeg からは見えないので、申告が無い画像（自前の PNG・
     動画・HTML）は従来どおり検査されない。
+    tt（_Timetable）を渡せば、カメラつきの場面のメンバーの字の大きさに場面で一番引いた倍率を
+    掛ける（_camera_zoom。text-too-small だけ）。
     """
     ratio = (project.height or 1080) / 1080.0
     min_px = _TEXT_MIN_PX_1080 * ratio
@@ -498,10 +510,11 @@ def _audit_text_images(project, objects, findings):
         if info is None:
             continue
         sx, sy = _text_image_scale(obj)
+        zoom = _camera_zoom(tt, obj)
         scaled = abs(sx - 1.0) > 1e-9 or abs(sy - 1.0) > 1e-9
-        size = float(info.get("size_min", info.get("size", 0))) * sy
+        size = float(info.get("size_min", info.get("size", 0))) * sy * zoom
         note = (f"（text_image の size={info.get('size_min'):g}px × 倍率 {sy:g}）"
-                if scaled else "")
+                if scaled else "") + _zoom_note(zoom)
         if size < min_px:
             findings.append(_finding(
                 "warning", "text-too-small",
@@ -543,7 +556,7 @@ def _audit_text_images(project, objects, findings):
                 f"（その字を持つフォントを font= か区間の書式で指定してください）", obj=obj))
 
 
-def _audit_part_sizes(project, objects, findings):
+def _audit_part_sizes(project, objects, findings, tt=None):
     """obj.part(size=) の字の大きさ（text-too-small）。size は Object の元の画素の字の高さで、
     text_image と同じく resize / scale の縦の倍率を掛けた画面上の大きさで見る。
 
@@ -551,7 +564,8 @@ def _audit_part_sizes(project, objects, findings):
     映像を消した Object と web の Object の part は見ない（_text_items と同じ）。
     字の申告（_text_image。text_image と fk.text_meta の図）を持つ Object では、part の size が
     申告の一番小さい字（size_min）以上なら出さない（_audit_text_images がその字を見ているので、
-    annotate の札のように同じ字を2回知らせない）。size_min より小さい part だけ部品の指摘になる。"""
+    annotate の札のように同じ字を2回知らせない）。size_min より小さい part だけ部品の指摘になる。
+    カメラつきの場面のメンバーの字には、場面で一番引いた倍率も掛ける（_camera_zoom）。"""
     ratio = (project.height or 1080) / 1080.0
     min_px = _TEXT_MIN_PX_1080 * ratio
     body_px = _TEXT_BODY_PX_1080 * ratio
@@ -567,11 +581,13 @@ def _audit_part_sizes(project, objects, findings):
             if not parts:
                 continue
         _sx, sy = _text_image_scale(obj)
+        zoom = _camera_zoom(tt, obj)
         scaled = abs(sy - 1.0) > 1e-9
         for p in parts:
-            size = float(p["size"]) * sy
+            size = float(p["size"]) * sy * zoom
             where = f"{_obj_label(obj)} の部品 '{p['name']}'"
-            note = f"（part の size={float(p['size']):g}px × 倍率 {sy:g}）" if scaled else ""
+            note = (f"（part の size={float(p['size']):g}px × 倍率 {sy:g}）"
+                    if scaled else "") + _zoom_note(zoom)
             if size < min_px - 1e-9:
                 findings.append(_finding(
                     "warning", "text-too-small",
@@ -1116,12 +1132,13 @@ def _clip(span, window):
     return (s, e) if e > s else None
 
 
-def _text_items(project, objects):
+def _text_items(project, objects, tt=None):
     """字の項目を作る唯一の場所。戻り値 (項目のリスト, 読み上げる字があるか)。
 
     項目は {text, spans, spoken, skim, obj, part, size, rect, block}（spans はタイムラインの秒の
-    区間。rect は画面の矩形が確定した part（_identity_rect）だけ画面の px、ほかは None。block は
-    part の info の 'block'）:
+    区間。rect は画面の矩形が確定した字（時刻表 tt の矩形の精度が exact の part と text_image。
+    _exact_rect。図（framekit.build）の字の申告は除く）だけ画面の px、ほかは None。rect のある項目の size は画面の上の字の高さ。block は
+    part の info の 'block'）。tt を省けば時刻表を作る（解決済みの Project に呼ぶ）:
     - text(): 文は _text_spec["content"]（typewriter・counter・progress_bar は外す）。
       narrate の字幕は _text_spec["spoken"] が True
     - subtitles(): .srt / .vtt の時刻行ごと（読み上げる字）。karaoke() は _text_spec["cues"] の
@@ -1130,6 +1147,8 @@ def _text_items(project, objects):
     - obj.part(text=…): 区間は at〜until（Object の頭からの秒。省略は全区間）。時間を変える op の
       Object と web の Object の part は見ない
     区間は Object の見えている区間で切る。判定できない Object は項目にしない。"""
+    if tt is None:
+        tt = _Timetable(project)
     items = []
     has_spoken = False
     for obj in objects:
@@ -1164,12 +1183,23 @@ def _text_items(project, objects):
                 if span is not None:
                     items.append(dict(base, text=str(text), spans=[span], spoken=True,
                                       size=None))
+        # 行を引くのは矩形の要る項目だけ（時刻表は最初に引いたときに作る。_Timetable._load）
+        row = tt.row(obj) if image is not None or parts else None
         if image is not None:
+            size = image.get("size_min")
+            # 矩形を付けるのは text_image() の Object だけ（PNG 全体が字の箱）。framekit.build の図
+            # （fk.text_meta の申告。obj.figure を持つ）はキャンバス全体が字の箱ではないので付けない
+            rect = (_exact_rect(row["rect"])
+                    if row is not None and getattr(obj, "figure", None) is None else None)
+            if rect is not None and size is not None:
+                size = float(size) * _text_image_scale(obj)[1]
             items.append(dict(base, text=str(image.get("content", "")), spans=[window],
-                              spoken=None, size=image.get("size_min")))
+                              spoken=None, size=size, rect=rect, block=None))
         if parts and not _has_time_shift(obj) and not getattr(obj, "_web_source", None):
             start, end = window
-            identity = _identity_rect(project, obj)
+            # 時刻表の部品の行は obj._parts と同じ順（nametags の行の parts）
+            part_rows = {id(p): pr for p, pr in zip(obj._parts, row["parts"])} \
+                if row is not None and len(row["parts"]) == len(obj._parts) else {}
             for p in parts:
                 at = p.get("at")
                 until = p.get("until")
@@ -1177,11 +1207,17 @@ def _text_items(project, objects):
                               start + until if until is not None else end), window)
                 if span is None:
                     continue
-                rect = p.get("rect")
+                size = p.get("size")
+                rect = None
+                pr = part_rows.get(id(p))
+                if p.get("rect") and pr is not None:
+                    # rect の無い part の行は Object の矩形なので使わない（字の箱ではない）
+                    rect = _exact_rect(pr["rect"])
+                    if rect is not None and size is not None:
+                        size = float(size) * _rect_ratio(p["rect"], rect)
                 items.append(dict(obj=obj, part=p["name"], text=p["text"], spans=[span],
                                   spoken=p.get("spoken"), skim=bool(p.get("skim")),
-                                  size=p.get("size"),
-                                  rect=tuple(float(v) for v in rect) if rect and identity else None,
+                                  size=size, rect=rect,
                                   block=(p.get("info") or {}).get("block")))
     if any(it["spoken"] for it in items):
         has_spoken = True
@@ -1270,10 +1306,11 @@ def _short_text(text, n=20):
     return text[:n] + ("…" if len(text) > n else "")
 
 
-def _merged_text(project, objects):
+def _merged_text(project, objects, tt=None):
     """字の項目（_text_items）・それをまとめたもの（_merge_items）・読み上げる字があるか。
-    規則どうしで共用する（矩形の規則はまとめる前の項目を、時刻の規則はまとめた項目を読む）"""
-    items, has_spoken = _text_items(project, objects)
+    規則どうしで共用する（矩形の規則と動きの途中の規則はまとめる前の項目を、時刻の規則は
+    まとめた項目を読む）"""
+    items, has_spoken = _text_items(project, objects, tt)
     return items, (_merge_items(items, project.fps) if items else []), has_spoken
 
 
@@ -1418,7 +1455,88 @@ def _audit_unread(project, merged, has_spoken, findings, rules):
                   "texts": [_short_text(x["text"]) for x in ms]}))
 
 
-# --- 画面の矩形（恒等の矩形。M3）・レイヤーキャッシュの再生 -------------------
+# --- 時刻表（wheremap.build）の読み手。矩形・動きの区間・カメラの倍率（M4） ------------------
+
+class _Timetable:
+    """audit_project の頭で1回作る時刻表（wheremap.build。p.timetable() と同じ表。表そのものは最初に
+    行を引いたときに作る。_load）と、Object・
+    場面からその行を引く表。点検は矩形・動きの区間・場面の倍率をここからだけ読む（配置を
+    計算しない。T5・T7・T24）。Object の行は名札の ID（nametags.object_ids）で引く
+    （自動の ID を数え直さない）。キャッシュから再生したレイヤーの Object は行を引かない。"""
+
+    def __init__(self, project, refs=None):
+        self.project = project
+        self.refs = _object_ids(project) if refs is None else refs
+        self.fps = float(_fps_fraction(project.fps))
+        self._rows = None
+        self._scenes = None
+
+    def _load(self):
+        """表は最初に行を引いたときに1回だけ作る（字の項目もカメラも無い Project では作らない。
+        render() はレンダの後の要約でも毎回点検するため）。時刻表の計算が失敗しても点検・レンダを
+        止めない（wheremap.layer_where と同じ方針。時刻表は出力に効かない）: 警告して空の表にし、
+        矩形・動きの区間・カメラの倍率の規則だけが出なくなる。"""
+        if self._rows is not None:
+            return
+        try:
+            table = _timetable_build(self.project)
+        except Exception as e:   # 検査の失敗で点検・レンダを止めない
+            _warn(self.project, f"点検: 時刻表を作れないので、字の矩形・動き・カメラの倍率の規則を"
+                                f"飛ばします（{type(e).__name__}: {e}）")
+            table = {"objects": [], "scenes": []}
+        rows = {r["id"]: r for r in table["objects"]}
+        self._rows = {oid: rows[tid] for oid, tid in self.refs.items() if tid in rows}
+        self._scenes = {r["id"]: r for r in table["scenes"]}
+
+    def row(self, obj):
+        """obj の時刻表の行（無ければ None）"""
+        self._load()
+        return self._rows.get(id(obj))
+
+    def scene_row(self, obj):
+        """obj がカメラつきの場面のメンバー（画面に固定の物・drawtext 系を除く）なら、その場面の行。
+        ほかは None"""
+        sc = _camera_scene_of(obj)
+        if sc is None or _is_screen_fixed(obj) or getattr(obj, "media_type", None) == "text":
+            return None
+        row = self.row(obj)
+        if row is not None and row.get("screen"):
+            return None
+        self._load()
+        srow = self._scenes.get(sc.id)
+        return srow if srow is not None and srow.get("world") is not None else None
+
+
+def _exact_rect(rect):
+    """時刻表の矩形（{q, keys}）が exact で1つの箱に決まれば (x0, y0, x1, y1)、ほかは None"""
+    if not rect or rect.get("q") != "exact" or not rect.get("keys"):
+        return None
+    boxes = {tuple(k[1:]) for k in rect["keys"]}
+    if len(boxes) != 1:
+        return None
+    return tuple(float(v) for v in next(iter(boxes)))
+
+
+def _rect_ratio(src, dst):
+    """part の元の画素の矩形 src が画面の矩形 dst になる縦の倍率（高さ 0 なら 1）"""
+    h = float(src[3]) - float(src[1])
+    return (dst[3] - dst[1]) / h if h > 0 else 1.0
+
+
+def _camera_zoom(tt, obj):
+    """カメラつきの場面のメンバーの字の大きさに掛ける倍率（場面で一番引いた倍率。時刻表の
+    scenes[].zoom の最小。T23）。メンバーでない物・tt が無いときは 1"""
+    srow = None if tt is None else tt.scene_row(obj)
+    if srow is None or not srow.get("zoom"):
+        return 1.0
+    return float(srow["zoom"][0])
+
+
+def _zoom_note(zoom):
+    return "" if abs(zoom - 1.0) <= 1e-9 else f"（場面で一番引いたカメラの倍率 {zoom:g} を掛けた大きさ）"
+
+
+# --- 画面の矩形（時刻表の exact の矩形。M3・M4）・レイヤーキャッシュの再生 -------------------
 
 # 安全域: 画面の各辺からこの比の内側（text-outside-safe の info）
 _SAFE_INSET_RATIO = 0.025
@@ -1428,41 +1546,6 @@ _CROWDED_MIN_SEC = 0.3
 _CROWDED_SOFT_PX = 1.0
 # text-crowded: 字の大きさに掛ける、あきの下限の比
 _CROWDED_SIZE_RATIO = 0.5
-# 画面の矩形を動かさない op（これ以外の op が1つでもあれば矩形は不明）。
-# 色・不透明度・時間・合成の仕方だけを変え、絵の画素の位置と寸法を変えないもの
-_IDENTITY_TRANSFORMS = frozenset({"blur", "eq"})
-_IDENTITY_EFFECTS = frozenset({
-    "fade", "opacity", "wipe", "color_shift", "chroma_key", "vignette", "pixelize", "glow",
-    "lut", "glitch", "tint", "mask", "mask_wipe", "rounded", "blend_mode",
-    "trim", "speed", "reverse", "freeze_frame", "repeat",
-})
-
-
-def _identity_rect(project, obj):
-    """obj の元の画素がそのまま画面の px か（part の rect を画面の矩形として確定してよいか。M3）。
-
-    確定するのは、生成物の寸法（_generated_dims。T6）が画面と同じで、配置・寸法の op が無い
-    （Transform は blur・eq だけ、Effect は _IDENTITY_EFFECTS だけ。チェックポイントで焼いた
-    op は焼く前の控え _pre_checkpoint_ops を見る）Object だけ。中央に置かれた画面と同じ寸法の絵
-    なので、元の画素の座標が画面の px になる。カメラつきの場面のメンバー（world へ重なる）・
-    web・映像を消した Object・寸法の宣言の無い Object（素材の画像など。probe しない）は不明。
-    配置は計算しない（M4 で時刻表の _Placement から読む）。"""
-    gd = getattr(obj, "_generated_dims", None)
-    if not gd or (int(gd[0]), int(gd[1])) != (int(project.width), int(project.height)):
-        return False
-    if getattr(obj, "_video_deleted", False) or getattr(obj, "_web_source", None):
-        return False
-    if _camera_scene_of(obj) is not None and not _is_screen_fixed(obj):
-        return False
-    if getattr(obj, "_screen_on", None) is not None:
-        # sc.screen(obj, on=…) の物は点に合わせて置かれる（中央ではない）
-        return False
-    ops = getattr(obj, "_pre_checkpoint_ops", None)
-    transforms, effects = ops if ops else (obj.transforms, obj.effects)
-    return (all(getattr(t, "name", None) in _IDENTITY_TRANSFORMS for t in transforms)
-            and all(getattr(e, "name", None) in _IDENTITY_EFFECTS for e in effects))
-
-
 def _rect_text(r):
     return "(" + ", ".join(f"{v:g}" for v in r) + ")"
 
@@ -1483,8 +1566,13 @@ def _together(a, b):
     return sorted(out)
 
 
+def _item_where(it):
+    return _obj_label(it["obj"]) + (f" の部品 '{it['part']}'" if it["part"] else "")
+
+
 def _audit_rects(project, items, findings, rules):
-    """text-outside-safe・text-crowded: 画面の矩形が確定した字の項目（_text_items の rect）。
+    """text-outside-safe・text-crowded: 画面の矩形が確定した字の項目（_text_items の rect。
+    時刻表の矩形の精度が exact の part と text_image）。
 
     - text-outside-safe: 矩形が画面の外へ出れば warning、画面の各辺 2.5% の内側（安全域）から
       出れば info（境目ちょうどは出ない）
@@ -1507,7 +1595,7 @@ def _audit_rects(project, items, findings, rules):
             shown.append((it, spans))
     for it, spans in shown:
         r = it["rect"]
-        where = _obj_label(it["obj"]) + f" の部品 '{it['part']}'"
+        where = _item_where(it)
         if r[0] < -1e-9 or r[1] < -1e-9 or r[2] > W + 1e-9 or r[3] > H + 1e-9:
             level, what = "warning", f"画面（{W:g}x{H:g}）の外へ出ます"
         elif (r[0] < safe[0] - 1e-9 or r[1] < safe[1] - 1e-9
@@ -1548,8 +1636,8 @@ def _audit_rects(project, items, findings, rules):
                     else f"あきが {gap:g}px しかありません（{need:g}px 以上を目安に）")
             findings.append(_finding(
                 level, "text-crowded",
-                f"{_obj_label(a['obj'])} の部品 '{a['part']}' と "
-                f"{_obj_label(b['obj'])} の部品 '{b['part']}': '{_short_text(a['text'], 12)}' と "
+                f"{_item_where(a)} と "
+                f"{_item_where(b)}: '{_short_text(a['text'], 12)}' と "
                 f"'{_short_text(b['text'], 12)}' が同時に {_floor_cs(seconds):.2f} 秒見え、{what}"
                 f"（離すか、出す時をずらす。同じ塊の字は part(block=…) で申告するか、"
                 f"configure(audit={{'text_gap': …}}) で変える）",
@@ -1644,6 +1732,64 @@ def _audit_camera(project, findings):
                                "zoom": round(zoom, 4), "scale": scale}))
 
 
+# label-during-move: 動きの両端からこの秒以上内側で出る字だけ数える
+_MOVE_EDGE_SEC = 0.1
+
+
+def _audit_moves(project, items, merged, tt, findings):
+    """label-during-move: 読み上げない字（skim を除く。6 字以上。推定で読み上げる字も除く）の
+    見え始めが、動きの区間の内側（両端から 0.1 秒以上）にある（項目ごとに1件。info）。
+
+    動きの区間は時刻表から読む（T10・T23）: ①持ち主の Object の行の moving（矩形が変わるコマの
+    区間。カメラのメンバーはカメラの動きも入る）、②持ち主がカメラつきの場面のメンバー（画面に
+    固定の物・drawtext 系を除く）ならその場面の moves。区間はコマ [f0, f1] で、秒は f / fps。
+    矩形の分からない物（drawtext 系など。moving が空）・図の中だけの動きは見ない。
+    見え始めは、まとめる前の項目の最初の区間の始まり（Object の見えている区間で切った秒）。"""
+    if not items:
+        return
+    fps = tt.fps
+    for it in items:
+        if it["skim"] or it["spoken"] is True:
+            continue
+        norm = _norm_text(it["text"])
+        if not norm or _char_count(norm) < _TIMED_MIN_CHARS:
+            continue
+        obj = it["obj"]
+        if getattr(obj, "media_type", None) == "text":
+            # drawtext 系は時刻表の矩形が分からず（moving が空）、カメラでも画面に固定
+            continue
+        moves = []
+        row = tt.row(obj)
+        if row is not None:
+            moves.extend(("move", f0, f1) for f0, f1 in row["moving"])
+        srow = tt.scene_row(obj)
+        if srow is not None:
+            moves.extend(("camera", f0, f1) for f0, f1 in srow["moves"])
+        if not moves:
+            continue
+        s = float(it["spans"][0][0])
+        hit = None
+        for by, f0, f1 in sorted(moves, key=lambda m: (m[1], m[2], m[0])):
+            a, b = f0 / fps, f1 / fps
+            if a + _MOVE_EDGE_SEC - 1e-9 <= s <= b - _MOVE_EDGE_SEC + 1e-9:
+                hit = (by, f0, f1, a, b)
+                break
+        if hit is None:
+            continue
+        if _infer_spoken(dict(it, norm=norm), merged):
+            continue
+        by, f0, f1, a, b = hit
+        what = "カメラの動き" if by == "camera" else "動き"
+        findings.append(_finding(
+            "info", "label-during-move",
+            f"{_item_where(it)}: '{_short_text(it['text'])}' が{what}（{_clock(a)}–{_clock(b)}）の"
+            f"途中の {_clock(s)} に出ます（動いている間に出る字は読みにくい。動き終わってから出すか、"
+            f"流し読みでよい字は part(skim=True) で申告する）",
+            obj=obj, start=s, end=float(it["spans"][-1][1]), part=it["part"],
+            data={"at": round(s, 6), "move": [round(a, 6), round(b, 6)], "frames": [f0, f1],
+                  "by": by}))
+
+
 def _floor_cs(seconds):
     """表示用に秒を 0.01 秒へ切り捨てる（0.999 秒を「1.00 秒しか」と出さない。浮動小数の端は 1e-6 で吸う）"""
     return math.floor(seconds * 100 + 1e-6) / 100
@@ -1674,6 +1820,7 @@ _CODES = {
     "text-crowded": "warning",
     "layer-cache-uninspected": "info",
     "camera-upscale": "warning",
+    "label-during-move": "info",
 }
 
 # 規則の数の既定（configure(audit=) のキー。levels のほかに、その規則を入れた段が足す）
@@ -1756,9 +1903,10 @@ def _obj_extra(project, obj, refs):
     return extra
 
 
-def _finish(project, findings, rules):
+def _finish(project, findings, rules, refs=None):
     """Object の start・end・ref を足し（extra に無いものだけ）、levels を当てる（'off' は除く）"""
-    refs = _object_ids(project)   # 読むだけの純関数。壊れたら黙って ref を落とさず止める
+    if refs is None:
+        refs = _object_ids(project)   # 読むだけの純関数。壊れたら黙って ref を落とさず止める
     levels = rules["levels"]
     out = []
     for f in findings:
@@ -1785,8 +1933,12 @@ def audit_project(project, *, transparent=False):
     出力先から決めて渡す。透過出力では background_color が使われないので、
     text-no-decoration を「単色の背景の上」として info へ格下げしない。
     単独の p.audit() は出力先を知らないので False（不透明な出力を仮定）。
+
+    頭で時刻表（wheremap.build。公開の p.timetable() は内部で dry_run するので呼ばない）を1回作り、
+    矩形・動きの区間・カメラの倍率はそこからだけ読む（M4）。
     """
     rules = _rules(project)
+    tt = _Timetable(project)
     findings = []
     objects = [o for o in project.objects
                if getattr(o, "media_type", None) is not None]
@@ -1796,19 +1948,20 @@ def audit_project(project, *, transparent=False):
     _audit_text_overflow(project, objects, findings)
     _audit_outside_duration(project, objects, findings)
     _audit_font_glyphs(objects, findings)
-    _audit_text_images(project, objects, findings)
-    _audit_part_sizes(project, objects, findings)
+    _audit_text_images(project, objects, findings, tt)
+    _audit_part_sizes(project, objects, findings, tt)
     _audit_audio(project, objects, findings)
     _audit_web(objects, findings)
     _audit_morph(objects, findings)
     _audit_cues(project, findings)
-    items, merged, has_spoken = _merged_text(project, objects)
+    items, merged, has_spoken = _merged_text(project, objects, tt)
     _audit_brief(project, merged, findings, rules)
     _audit_unread(project, merged, has_spoken, findings, rules)
     _audit_rects(project, items, findings, rules)
+    _audit_moves(project, items, merged, tt, findings)
     _audit_cache_replay(objects, findings)
     _audit_camera(project, findings)
-    return _finish(project, findings, rules)
+    return _finish(project, findings, rules, tt.refs)
 
 
 def _clock(t):

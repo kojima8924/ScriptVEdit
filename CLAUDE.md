@@ -1724,7 +1724,7 @@ segments → parallel の一方向で、逆向きにしない）。
   `wheremap.build(project)` を呼び、形式 `scriptvedit.timetable/1` の dict を返す（path は `_atomic_write_text`・LF）。
   列は T23（docs/plan/area_review.md §3）。**名札・部品・時刻表はどの鍵にも入れない**（コマンド・スナップショット・
   並列レンダの控え・図の画素は1バイトも変わらない。`tests/test_timetable.py` が render_key を見張る）。
-- `wheremap.py` は project を第1引数に取る自由関数（SCC の外。import するのは project.py・layercache.py）。
+- `wheremap.py` は project を第1引数に取る自由関数（SCC の外。import するのは project.py・layercache.py・audit.py）。
   **本体の規則を再実装しない**: 行と ID は `nametags.object_rows`、位置は `_plan_placement` の `_Placement.box_at`、
   寸法は `_placed_base_dims`（生成物は `_generated_dims`。probe しない）と `_effect_ctx(trace=…)`（Effect ごとの
   寸法の移り変わり。trace はフィルタを変えない）、重ねる順 z は `filters/video._overlay_steps`（`_build_overlay_chain`
@@ -1757,8 +1757,10 @@ segments → parallel の一方向で、逆向きにしない）。
   動画の z。**layer_where は Object ごとに例外を捕まえて警告し、その行を None（再生では unknown）にする**（時刻表は
   出力に効かないので、検査の失敗でレイヤーキャッシュの書き出しを止めない）。
 - 重ねる順の元の並び（priority の安定ソート）は `Project._render_order()` の1か所（本レンダ・並列チャンク・
-  `wheremap._z_order` が共有）。`_Inner` は `_fx_scale`・`_fx_outline`・`_fx_drop_shadow` の式と既定値を写している
-  （あちらの docstring に「wheremap._Inner も直す」と書いてある。変えたら両方と画素のテストを）。
+  `wheremap._z_order` が共有）。`_Inner` は引数の既定値と drop_shadow の広げ方を `filters/video.py` の
+  `_scale_value`・`_outline_width`・`_drop_shadow_extent` で本体のフィルタと共用し、scale の「偶数へ切り捨て・pad の
+  中央」と outline の「四方へ縁の幅」だけを Python で書いている（`_fx_scale`・`_fx_outline` の docstring に
+  「wheremap._Inner も直す」と書いてある。変えたら両方と画素のテストを）。
 - `wheremap.concat([(接頭辞, 表), …], segments=None)` は dict だけを読み、ID に「接頭辞/」、コマを前の表の総コマ数、
   z を前の表の映像の Object の数だけずらす。章の終わりちょうどまで映る物は、一体の表では次の章の頭のコマにも入る
   （章の書き出しにはそのコマが無い）ので、そこだけ一体の表と違う。
@@ -1799,13 +1801,22 @@ ffmpeg も PIL も走らない）なので検査から呼んで安全。**ここ
   part の size の text-too-small（`_audit_part_sizes`）は text_image と同じ `_text_image_scale` の縦の倍率を
   掛ける（装飾の規則は当てない）。字の申告（`_text_image`）を持つ Object では、申告の `size_min` 以上の
   part は出さない（annotate の札のように同じ字が `_audit_text_images` と二重に出ないように）。
-- **画面の矩形（M3）は恒等の判定だけ**（`_identity_rect`）: `_generated_dims` が画面と同じで、Transform は
-  blur・eq だけ、Effect は `_IDENTITY_EFFECTS`（色・不透明度・時間・合成の仕方だけを変える op）だけ
-  （チェックポイントで焼いた op は `_pre_checkpoint_ops`）、カメラつきの場面のメンバー（画面に固定の物を除く）・
-  web・映像を消した Object でないときだけ、part の rect を画面の px とする（`_text_items` の項目の `rect`）。
-  ほかは不明で矩形の規則を出さない。**配置を計算しない・素材を probe しない**（M4 で時刻表の
-  `_Placement` から読む。`_identity_rect` は M4 で消す）。`_audit_rects` が text-outside-safe・text-crowded を、
-  まとめる前の項目（`_merged_text` の1つ目）で見る。layer-cache-uninspected は再生した Object の印
+- **画面の矩形と動きの区間は時刻表から読む（M4）**: `audit_project` の頭で `_Timetable(project)` が
+  `wheremap.build(project)` を1回呼ぶ（公開の `p.timetable()` は内部で dry_run するので呼ばない）。Object の行は
+  名札の ID（`nametags.object_ids`）で引き、部品の行は `obj._parts` と同じ順。矩形は精度 q が exact で1つの箱に
+  決まるもの（`_exact_rect`）だけ確定: `part(rect=…)` の部品の行の rect（rect の無い部品の行は Object の矩形
+  なので使わない）と、text_image() の Object の行の rect（図（framekit.build。`obj.figure` を持つ）の字の申告には
+  付けない。キャンバス全体は字の箱ではない）。確定した項目の size は画面の上の字の高さ（部品は
+  写した矩形と元の矩形の高さの比、text_image は `_text_image_scale` の縦の倍率を掛ける）。**配置・寸法を
+  点検の側で計算しない**（恒等の判定 `_identity_rect` は M4 で消した）。`_audit_rects` が text-outside-safe・
+  text-crowded を、まとめる前の項目（`_merged_text` の1つ目）で見る。label-during-move（`_audit_moves`）は、
+  読み上げない字（skim・spoken・推定の spoken・6 字未満を除く）の見え始めが、行の `moving` か、カメラつきの
+  場面のメンバー（`_Timetable.scene_row`。画面に固定の物・drawtext 系・行の `screen` を除く）なら場面の `moves` の
+  区間（コマ f / fps 秒）の両端から 0.1 秒以上内側にあれば1件。カメラのメンバーの text_image・part の
+  text-too-small には場面で一番引いた倍率（`scenes[].zoom` の最小。`_camera_zoom`）を掛ける。時刻表は生成物を
+  probe しないので cold / warm で同じ指摘になる。表は最初に行を引いたときに1回だけ作り（`_Timetable._load`。
+  part・text_image の字・動きを見る項目・カメラのメンバーが無ければ作らない）、計算が失敗したら警告して空の表に
+  する（矩形・動き・カメラの倍率の規則だけ飛ぶ。点検・strict のレンダを止めない）。layer-cache-uninspected は再生した Object の印
   `Object._cache_replay`（`layercache._load_cached_layer` が置くレイヤーのファイル名）を読む。
 
 ### pad でキャンバスを広げたら `pad_size` を更新する

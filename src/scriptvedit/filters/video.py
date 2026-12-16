@@ -955,12 +955,40 @@ def _expr_frame_max(expr, start, dur):
     return _builtins.max(ev(u) for u in us) if us else None
 
 
+# --- 寸法を変える Effect の引数の既定値（本体のフィルタと時刻表の中身の箱 wheremap._Inner が共用） ---
+
+def _scale_value(params):
+    """scale の倍率の式（既定 Const(1)）"""
+    return params.get("value", Const(1))
+
+
+def _outline_width(params):
+    """outline の縁の幅（既定 2px。四方へこの幅だけ広げる）"""
+    return params.get("width", 2)
+
+
+def _drop_shadow_extent(params):
+    """drop_shadow の (dx, dy, blur, 裾野 m, left, right, top, bottom)。
+
+    裾野 m は gblur の約 3σ、left・right・top・bottom はキャンバスを広げる幅（影が収まるよう、
+    影の側へ m ± dx・m ± dy。負は 0）。_fx_drop_shadow と時刻表（wheremap._Inner）が共用する。
+    """
+    dx = params.get("dx", 5)
+    dy = params.get("dy", 5)
+    bl = params.get("blur", 8)
+    m = int(_math.ceil(3 * bl))  # gblurの裾野(約3σ)
+    return (dx, dy, bl, m, _builtins.max(0, m - dx), _builtins.max(0, m + dx),
+            _builtins.max(0, m - dy), _builtins.max(0, m + dy))
+
+
 def _fx_scale(e, eff_idx, ctx):
     """動的スケール（+ base_dims 既知時は固定サイズpad + SEGVバリア）。
 
-    時刻表の中身の箱（wheremap._Inner）が同じ式・既定値を写して読む。変えたら wheremap._Inner も直すこと（寸法を偶数へ切り捨て・最大の寸法の pad の中央）。
+    倍率の既定値は _scale_value（時刻表の wheremap._Inner と共用）。寸法の決め方（偶数へ切り捨て・
+    最大の寸法の pad の中央）は wheremap._Inner が Python で同じ式を書いているので、変えたら
+    wheremap._Inner も直すこと。
     """
-    scale_expr = e.params.get("value", Const(1))
+    scale_expr = _scale_value(e.params)
     u_expr = _u_expr(ctx.start, ctx.dur)
     ffmpeg_str = scale_expr.to_ffmpeg(u_expr)
     ctx.filters.append(
@@ -1344,18 +1372,11 @@ def _fx_drop_shadow(e, eff_idx, ctx):
     """ドロップシャドウ（split→色付け+ぼかし→本体を影の上にoverlay。
     キャンバスは影が収まるよう拡張）。
 
-    時刻表の中身の箱（wheremap._Inner）が同じ式・既定値を写して読む。変えたら wheremap._Inner も直すこと（dx・dy・blur の既定値と広げ方）。
+    dx・dy・blur の既定値と広げ方は _drop_shadow_extent（時刻表の wheremap._Inner と共用）。
     """
-    dxv = e.params.get("dx", 5)
-    dyv = e.params.get("dy", 5)
-    bl = e.params.get("blur", 8)
+    dxv, dyv, bl, m, left, right, top, bottom = _drop_shadow_extent(e.params)
     op_ = e.params.get("opacity", 0.5)
     cr, cg, cb = _parse_color_rgb(e.params.get("color", "black"))
-    m = int(_math.ceil(3 * bl))  # gblurの裾野(約3σ)
-    left = _builtins.max(0, m - dxv)
-    right = _builtins.max(0, m + dxv)
-    top = _builtins.max(0, m - dyv)
-    bottom = _builtins.max(0, m + dyv)
     p = f"{ctx.label_prefix}e{eff_idx}"
     # ぼかしは pad の後に適用（端まで不透明な素材でも影が枠外へにじむように）
     blur_part = f",gblur=sigma={bl}" if bl > 0 else ""
@@ -1416,11 +1437,12 @@ def _fx_tint(e, eff_idx, ctx):
 def _fx_outline(e, eff_idx, ctx):
     """縁取り（alpha膨張ベース。色付けした複製のalphaを膨張させ本体をoverlay）。
 
-    時刻表の中身の箱（wheremap._Inner）が同じ式・既定値を写して読む。変えたら wheremap._Inner も直すこと（width の既定値と、縁の幅だけ四方へ広げること）。
+    width の既定値は _outline_width（時刻表の wheremap._Inner と共用）。縁の幅だけ四方へ広げることは
+    wheremap._Inner も同じに数えるので、変えたら wheremap._Inner も直すこと。
     """
     # alpha膨張（dilationをwidth回連結）ベースの縁取り。
     # 色付けした複製のalphaを膨張させ、本体をその上にoverlayする。
-    wd = e.params.get("width", 2)
+    wd = _outline_width(e.params)
     cr, cg, cb = _parse_color_rgb(e.params.get("color", "white"))
     p = f"{ctx.label_prefix}e{eff_idx}"
     dil = ",".join(["dilation"] * wd)

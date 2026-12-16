@@ -3,8 +3,8 @@
 
 「どのコマの・どこに・どの名札が映っているか」を dict にする。project を第1引数に取る自由関数
 だけを置く（parallel.py・nametags.py と同じ型。project.py は import しない）。import は SCC の外の
-モジュールと SCC の中のモジュールへの一方向で、ここを import するのは project.py・layercache.py
-だけなので SCC（7）は増えない。
+モジュールと SCC の中のモジュールへの一方向で、ここを import するのは project.py・layercache.py・
+audit.py（点検 M4 が矩形と動きの区間を読む）だけなので SCC（7）は増えない。
 
 本体の規則は再実装しない（CLAUDE.md §5「検査系は本体の規則を再実装しない」）:
   - 行・ID・自動の葉・sig・site・info・部品の表は nametags.object_rows（自動の ID を数え直さない）
@@ -54,9 +54,9 @@ from scriptvedit.expr import Const, Expr
 from scriptvedit.expr_scan import _compile_u_eval, _pl_ends, _pl_pieces
 from scriptvedit.filters.audio import _sounding_intervals
 from scriptvedit.filters.video import (
-    _canvas_dims, _effect_ctx, _fps_fraction, _output_frame_count, _overlay_steps,
-    _placed_base_dims, _plan_placement, _t_ceil, _t_floor, _tpad_first_frame,
-    _video_tail_hold)
+    _canvas_dims, _drop_shadow_extent, _effect_ctx, _fps_fraction, _outline_width,
+    _output_frame_count, _overlay_steps, _placed_base_dims, _plan_placement, _scale_value,
+    _t_ceil, _t_floor, _tpad_first_frame, _video_tail_hold)
 from scriptvedit.nametags import object_rows
 from scriptvedit.nametags import cues as _word_cues
 from scriptvedit.state import _TERMINAL_FRAME_EFFECTS, _TIME_SHIFT_EFFECTS
@@ -334,9 +334,11 @@ class _Inner:
     切り捨て、最大の寸法の pad の中央」（_fx_scale と同じ書き方を読む）、outline は縁の幅だけ
     広げる、drop_shadow は影の側へ広げる（approx）、ほかで寸法を変える Effect は中身の位置が
     決まらないので pic を None・outer をフレーム全体にする（approx）。
-    scale・outline・drop_shadow の式と既定値は filters/video の _fx_scale・_fx_outline・_fx_drop_shadow の
-    写し（あちらの docstring にも「ここも直す」と書いてある）。どちらかを変えたら両方を直し、
-    tests/test_timetable.py の画素の外接矩形のテストで確かめる。
+    引数の既定値と drop_shadow の広げ方は filters/video の _scale_value・_outline_width・
+    _drop_shadow_extent を本体のフィルタ（_fx_scale・_fx_outline・_fx_drop_shadow）と共用する。
+    scale の「偶数へ切り捨て・pad の中央」と outline の「四方へ縁の幅」は ffmpeg の式と同じ数え方を
+    ここに Python で書いている（あちらの docstring にも「ここも直す」と書いてある）。どちらかを
+    変えたら両方を直し、tests/test_timetable.py の画素の外接矩形のテストで確かめる。
     """
 
     def __init__(self, base, trace, dur):
@@ -348,7 +350,7 @@ class _Inner:
         for e, before, after in trace:
             name = e.name
             if name == "scale":
-                v = e.params.get("value", Const(1))
+                v = _scale_value(e.params)
                 if before is None or before[0] is None or after is None:
                     self.steps.append(("whole", after))
                     self.mappable = False
@@ -362,7 +364,7 @@ class _Inner:
                     float(v) if not isinstance(v, Expr) else None)
                 self.steps.append(("scale", before, after, ev, const))
             elif name == "outline":
-                wd = int(e.params.get("width", 2))
+                wd = int(_outline_width(e.params))
                 self.steps.append(("outline", wd, after))
             elif name == "drop_shadow":
                 self.steps.append(("shadow", e.params, after))
@@ -406,9 +408,7 @@ class _Inner:
                 outer = (outer[0], outer[1], outer[2] + 2 * wd, outer[3] + 2 * wd)
             elif kind == "shadow":
                 p, after = st[1], st[2]
-                dx, dy = p.get("dx", 5), p.get("dy", 5)
-                m_ = int(_math.ceil(3 * p.get("blur", 8)))
-                left, top = max(0, m_ - dx), max(0, m_ - dy)
+                dx, dy, _bl, m_, left, _right, top, _bottom = _drop_shadow_extent(p)
                 pic = None if pic is None else (pic[0] + left, pic[1] + top,
                                                 pic[2] + left, pic[3] + top)
                 body = (outer[0] + left, outer[1] + top, outer[2] + left, outer[3] + top)

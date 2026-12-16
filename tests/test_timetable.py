@@ -10,7 +10,8 @@
   * 名札と part を変えても render_key が変わらない（時刻表を書き出しても）
   * keyframes 128 点・3600 秒で wheremap.build が 1 秒以内
   * concat した表が一体の表と一致
-  * 点検 M3 の恒等の矩形（audit._text_items の rect）と部品の矩形が一致
+  * 点検（audit._text_items の rect。M4 は時刻表から読む）の矩形が、画面と同じ寸法で中央に置いた
+    絵の列の部品では元の画素の座標（小数1桁）と同じ
   * 絶対パスが出ない。レイヤーキャッシュの再生でも同じ行（控えの where）
   * viz（p.inspect()）に名札の ID が出る
 エラーは tests/test_errors.py の check_timetable_*。
@@ -329,8 +330,10 @@ def test_concat_matches_the_whole(work):
     assert seg["segments"] == [{"f0": 0, "f1": 9, "id": "x"}]
 
 
-def test_identity_rect_matches_audit_m3(work):
-    """点検 M3 の恒等の矩形（_text_items の rect）と、時刻表の部品の矩形が同じ値"""
+def test_audit_rect_equals_source_coords_when_identity(work):
+    """点検の矩形（_text_items の rect。M4 は時刻表の exact の矩形を読む）が、画面と同じ寸法で
+    中央に置いた絵の列の部品では元の画素の座標（時刻表の小数1桁へ丸めた値）と同じ。
+    時刻表の部品の矩形もその値（M3 の恒等の判定と同じ値になる）"""
     from scriptvedit import audit as audit_mod
     p = _project(_layer("id.py", (
         "s = stills([('full.png', 1)]).time(1).tag('page')\n"
@@ -340,9 +343,10 @@ def test_identity_rect_matches_audit_m3(work):
     part = _by_id(table)["page"]["parts"][0]
     items, _sp = audit_mod._text_items(p, [o for o in p.objects if isinstance(o, Object)])
     rects = [it["rect"] for it in items if it.get("part") == "見出し"]
-    assert rects and rects[0] is not None
+    want = tuple(round(v, 1) for v in (12.5, 20, 300, 64.25))
+    assert rects == [want]
     assert part["rect"]["q"] == "exact"
-    assert part["rect"]["keys"] == [[part["f0"]] + [round(v, 1) for v in rects[0]]]
+    assert part["rect"]["keys"] == [[part["f0"], *want]]
 
 
 def test_no_absolute_paths_and_written_json(work):
