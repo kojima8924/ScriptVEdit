@@ -20,7 +20,7 @@ parallel.py のものをそのまま使う（segments → parallel の一方向�
     数え方＝filters.video._output_frame_count。総尺は Project の尺＝音声側の尺）
     であることを確かめる（違えば ValueError）。dry_run は probe しない。
   - 音声は parallel.py と同じ _build_audio_leg_cmd（_build_ffmpeg_cmd の音声専用経路）で、
-    normalize_audio(mode="linear") の増幅も _ensure_linear_gain 経由の同じ値。
+    normalize_audio() の増幅も _ensure_linear_gain 経由の同じ値。
   - 出力は _unique_tmp_path へ書いて os.replace（render() の単一出力と同じ作法）。
 
 区間の取り込み（どちらも parallel.py のチャンクの結合と共通）:
@@ -42,7 +42,7 @@ parallel.py のものをそのまま使う（segments → parallel の一方向�
   （CLAUDE.md §5「キャッシュ書き込みは原子的に」。0 バイト・音声ストリームの無い残骸は
   命中扱いにしない）。鍵は音声レグのコマンドの入力を _src_signature にしたもの（render_key と
   同じ作法）で、増幅量は dry_run と同じ表記（<MEASURED_GAIN>dB）のまま入れ、代わりに
-  normalize_audio(mode="linear") の target / true_peak / limiter を足す（増幅量はこれらと
+  normalize_audio() の target / true_peak / limiter を足す（増幅量はこれらと
   測定値で決まり、測定値は同じ音声グラフ・同じ素材なら同じ）。だから命中したときは
   測定パスも走らせない。
 
@@ -66,7 +66,7 @@ import subprocess
 from scriptvedit.cache import _sig_key, _src_signature
 from scriptvedit.chapters import _chapters_metadata_path, _write_chapters_metadata
 from scriptvedit.ffmpeg import _run_ffmpeg, _run_ffmpeg_to_cache, _unique_tmp_path
-from scriptvedit.loudness import _collect_loudness_cmds, _ensure_linear_gain, _linear_mode
+from scriptvedit.loudness import _collect_loudness_cmds, _ensure_linear_gain, _normalize_on
 from scriptvedit.objects import Object
 from scriptvedit.parallel import _build_audio_leg_cmd, _build_concat_mux_cmd, _parallel_chunk_bounds, _write_concat_list
 from scriptvedit.state import _ARTIFACT_DIR, _CACHE_DIR, _ENGINE_VER
@@ -219,7 +219,7 @@ def _audio_leg_key_cmd(project):
 
 
 def _audio_leg_key(project):
-    """音声レグの内容鍵（16桁）。音声グラフ・素材の内容・linear の増幅の設定で決まる。
+    """音声レグの内容鍵（16桁）。音声グラフ・素材の内容・normalize_audio の増幅の設定で決まる。
 
     入力は _src_signature（素材は内容指紋・__cache__ の生成物はパス署名。lavfi は除く）、
     出力は入れない（cache._render_cmds_signature / loudness._loudness_measure_path と同じ作法）。
@@ -232,7 +232,7 @@ def _audio_leg_key(project):
             sigs.append(f"in:{_src_signature(arg)}")
         else:
             sigs.append(arg)
-    if _linear_mode(project):
+    if _normalize_on(project):
         # 増幅量はコマンドでは表記なので、増幅量を決める値（loudness._decide_linear_gain の
         # 引数のうち測定値以外）を足す。limiter=False では true_peak が増幅の上限を決めるが
         # コマンドには現れない（リミッターが無い）
@@ -305,14 +305,14 @@ def _collect_segments_cmds(project, output_path, paths):
 def _ensure_audio_leg(project, output_path, audio_path, timeout):
     """実レンダ用: 音声レグをキャッシュから使うか、測定 → レンダして原子的に残す。
 
-    命中すれば増幅量の測定（normalize_audio(mode="linear")）も要らない
+    命中すれば増幅量の測定（normalize_audio()）も要らない
     （鍵が「同じ音声グラフ・同じ素材・同じ増幅の設定」を表すので、増幅量も同じ）。
     """
     project._note_planned_artifact(audio_path)
     if _audio_leg_ok(audio_path):
         print(f"  音声レグ: キャッシュを使います（{audio_path}）")
         return
-    # normalize_audio(mode="linear") の増幅量（本レンダと同じ関数・同じ値）
+    # normalize_audio() の増幅量（本レンダと同じ関数・同じ値）
     _ensure_linear_gain(project, output_path, timeout)
     audio_cmd = _build_audio_leg_cmd(project, audio_path)
     if project._verbose():

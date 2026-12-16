@@ -144,7 +144,7 @@ def test_duck_under_pads_sidechain_and_keeps_bgm_to_project_end(tmp_path):
 
 
 def test_normalize_audio_adds_limiter_and_fixed_sample_rate(tmp_path):
-    """従来呼び出しでも loudnorm 後のピーク保護と48kHz化が有効。"""
+    """既定の呼び出しで増幅後のピーク保護と48kHz化が有効。"""
     bgm = os.path.abspath(_asset("audio/bgm_loop.mp3"))
     layer = _write_layer(
         tmp_path,
@@ -157,7 +157,8 @@ def test_normalize_audio_adds_limiter_and_fixed_sample_rate(tmp_path):
 
     command = p.render(str(tmp_path / "normalized.mp4"), dry_run=True)["main"]
     graph = command[command.index("-filter_complex") + 1]
-    assert "loudnorm=I=-16:TP=-2.0:LRA=11" in graph
+    assert "volume=<MEASURED_GAIN>dB" in graph
+    assert "loudnorm" not in graph
     assert "alimiter=limit=0.794328235:attack=5:release=50:level=0:latency=1" in graph
     assert "aresample=48000" in graph
     assert graph.index("aresample=48000") < graph.index("alimiter=")
@@ -180,12 +181,12 @@ def test_normalize_audio_custom_controls_and_validation(tmp_path):
     )
     p = _project()
     p.normalize_audio(
-        -18, true_peak=-2.5, lra=7, limiter=False, sample_rate=None)
+        -18, true_peak=-2.5, limiter=False, sample_rate=None)
     p.layer(layer)
 
     command = p.render(str(tmp_path / "custom.mp4"), dry_run=True)["main"]
     graph = command[command.index("-filter_complex") + 1]
-    assert "loudnorm=I=-18:TP=-3.0:LRA=7" in graph
+    assert "volume=<MEASURED_GAIN>dB" in graph
     assert "alimiter=" not in graph
     assert "aresample=" not in graph
     assert "-ar" not in command

@@ -11,7 +11,7 @@ scriptvedit 内の import は state.py（パッケージ内 import ゼロの葉�
 dict のキー順序は describe の出力順に直結する。**定義順を変えないこと。**
 """
 
-from scriptvedit.state import _AUDIO_VIZ_KINDS, _FLY_COLOR_PATHS, _FLY_MATCH_MODES, _FLY_STAGGER_BY, _NORMALIZE_AUDIO_MODES
+from scriptvedit.state import _AUDIO_VIZ_KINDS, _FLY_COLOR_PATHS, _FLY_MATCH_MODES, _FLY_STAGGER_BY
 
 MANIFEST_VERSION = "2.0"
 
@@ -535,20 +535,11 @@ _MANIFEST_PARAM_META = {
     ("Project.normalize_audio", "true_peak"): {"type": "number", "default": -1.5,
                                                "min": -9, "max": 0,
                                                "desc": "最終lossy音声のtrue peak目標(dBTP)。内部で0.5dB余裕を確保"},
-    ("Project.normalize_audio", "lra"): {"type": "number", "default": 11,
-                                         "min": 1, "max": 50,
-                                         "desc": "目標LRA(LU)。mode='dynamic' のみ有効"},
     ("Project.normalize_audio", "limiter"): {"type": "bool", "default": True,
-                                             "desc": "正規化後のピークリミッター（alimiter。look-ahead 5ms）"},
+                                             "desc": "増幅後のピークリミッター（alimiter。look-ahead 5ms）"},
     ("Project.normalize_audio", "sample_rate"): {"type": "int", "default": 48000,
                                                  "min": 8000, "max": 384000,
                                                  "desc": "最終音声sample rate。Noneで自動"},
-    # choices は実装（project.py の normalize_audio の検証）と同じ集合を参照する
-    ("Project.normalize_audio", "mode"): {
-        "type": "choice", "default": "dynamic",
-        "choices": list(_NORMALIZE_AUDIO_MODES),
-        "desc": "dynamic=1パスloudnorm（BGMだけの区間が膨らむ）/ "
-                "linear=測定パス→一定の増幅+リミッター（区間の音量差を保つ）"},
     ("typewriter", "font"): {"type": "string", "desc": "フォントファイルパス（省略時は自動選択）"},
     ("counter", "font"): {"type": "string", "desc": "フォントファイルパス（省略時は自動選択）"},
     # choices（実装の検証コードと同じ集合を参照する）
@@ -1785,18 +1776,16 @@ _MANIFEST_NOTES = {
         "モノラル素材は中央定位になり各チャンネル約 -3dB（パンの法則）",
         "入力がすべてモノラルだと出力はステレオ（各チャンネル約 -3dB）になり、"
         "以前のモノラル出力より再生音量が約 3dB 下がる。音量を揃えるには normalize_audio を使う",
-        "mode='dynamic'（既定）は1パスの loudnorm で短期ラウドネスを目標へ寄せ続ける。"
-        "声の無い BGM だけの区間が持ち上がり、声が入ると沈む（ポンピング）。"
-        "ナレーション＋BGM の動画は mode='linear' を推奨",
-        "mode='linear' は本レンダの前に音声だけを全編1回 null 出力で流して統合ラウドネスと"
+        "本レンダの前に音声だけを全編1回 null 出力で流して統合ラウドネスと"
         " true peak を測り（loudnorm print_format=json）、volume=(target-測定値)dB →"
-        " aresample → alimiter で仕上げる。区間どうしの音量差は変わらない",
-        "mode='linear' の測定結果は __cache__/artifacts/loudness/<鍵>.json に保存され、"
+        " aresample → alimiter で仕上げる。区間どうしの音量差は変わらない"
+        "（短期ラウドネスを寄せ続ける1パスの loudnorm は使わない）",
+        "測定結果は __cache__/artifacts/loudness/<鍵>.json に保存され、"
         "音声グラフと音声素材が同じなら再測定しない（target / true_peak / limiter を"
         "変えても測り直さない）。部分レンダ（start/end）も全編の測定値で増幅する",
-        "mode='linear' の dry_run は測定しない: 測定コマンドは cache 側に出し、main の"
+        "dry_run は測定しない: 測定コマンドは cache 側に出し、main の"
         "増幅量は volume=<MEASURED_GAIN>dB と表記する（キャッシュ状態に依存しない）",
-        "mode='linear' でピークの多い素材（TTS の声など）を大きく持ち上げると、上限を超える"
+        "ピークの多い素材（TTS の声など）を大きく持ち上げると、上限を超える"
         "ピークをリミッターが削る分だけ統合ラウドネスが目標よりやや低くなる"
         "（実測: TTS の声 +8.8dB で -0.46 LU）。limiter=False のときは true peak が上限を"
         "超える場合に限り、超えない所で増幅を止める（目標より低くなり、警告を出す）",

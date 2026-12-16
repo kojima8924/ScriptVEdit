@@ -29,7 +29,7 @@ from scriptvedit.formula import _render_formula_png
 from scriptvedit.objects import Object, _web_frames_dir
 from scriptvedit.assets import resolve_layer_path
 from scriptvedit.plugins import _autoload_plugins
-from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORMALIZE_AUDIO_MODES, _PRESETS, _REMOVED_NAMES, _TERMINAL_TIMING_KEYS, _suggest_hint
+from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _PRESETS, _REMOVED_NAMES, _TERMINAL_TIMING_KEYS, _suggest_hint
 from scriptvedit.timeline import (
     Cue, Pause, Scene, _AnchorMarker, _ScenePad, _abs_seconds, _anchor_definers, _anchor_hint,
     _check_until_zero_duration, _cue_sig, _item_anchor_bases, _offline_tag_owners,
@@ -162,7 +162,7 @@ class Project:
         # 「生成」側だけで、そちらはこの辞書を読み書きしない）。
         self._layer_meta_cache = {}
         self._loudnorm_target = None  # normalize_audio() 設定時のLUFS目標
-        self._loudnorm_options = None  # TP/LRA/limiter/sample_rate の実用出力設定
+        self._loudnorm_options = None  # TP/limiter/sample_rate の実用出力設定
         self._markers = []  # [(time, label)] チャプターマーカー（time は秒・アンカー名・Cue。後の2つはレンダ時に解決）
         # レイヤーの実行中に打った marker（_markers の要素そのもの）をレイヤーごとに控える。
         # そのレイヤーを実行し直すときに外して打ち直す（chapters._forget_layer_markers）。
@@ -185,13 +185,13 @@ class Project:
         self._dry_run = False           # dry_run（コマンド収集のみ）
         self._alpha = False             # 透過出力（from_project のサブレンダ等）
         self._audio_only_render = False  # 並列レンダの音声専用パス
-        # normalize_audio(mode="linear") の測定パス（音声だけ・全編・null 出力）を
+        # normalize_audio() の測定パス（音声だけ・全編・null 出力）を
         # 組んでいる間だけ True（loudness.py の _build_loudness_measure_cmd）
         self._loudness_measure_render = False
         # p.audit(source=) の系列の測定（BGM 役の合計と前景の合計のコマごとの M）を組んでいる間だけ
         # ametadata の書き出し先のフォルダ（loudness.py の _build_stem_measure_cmd）。ほかは None
         self._stem_measure_dir = None
-        # linear の増幅量 (dB)。実レンダで測定してから本レンダ・音声レグを組む。
+        # normalize_audio() の増幅量 (dB)。実レンダで測定してから本レンダ・音声レグを組む。
         # None のまま main を組むのは dry_run だけ（増幅量は表記で置く）
         self._linear_gain_db = None
         # 実レンダでも増幅量を表記（<MEASURED_GAIN>dB）で組んでよい間だけ True。
@@ -308,30 +308,23 @@ class Project:
         self._encoder_args = list(info["args"])
         self._encoder_draft_args = list(info["draft"])
 
-    def normalize_audio(self, target=-14, *, true_peak=-1.5, lra=11,
-                        limiter=True, sample_rate=48000, mode="dynamic"):
-        """最終音声を EBU R128 準拠で正規化し、出力ピークを保護する。
+    def normalize_audio(self, target=-14, *, true_peak=-1.5, limiter=True,
+                        sample_rate=48000):
+        """最終音声のラウドネスを測定して一定の増幅で目標へ合わせ、出力ピークを保護する。
 
         target:      目標ラウドネス (LUFS)。既定 -14。
         true_peak:   最終lossy音声の目標上限 (dBTP)。エンコード時の
                      再上昇に備え、内部処理は0.5dB低く設定する。
-        lra:         目標ラウドネスレンジ (LU)。mode="dynamic" のみ有効。
-        limiter:     True なら正規化の後に look-ahead limiter を適用。
+        limiter:     True なら増幅の後に look-ahead limiter を適用。
         sample_rate: 最終音声のサンプルレート。None で自動。
-        mode:        "dynamic"（既定）か "linear"。dynamic は1パスの loudnorm で、
-                     短期ラウドネスを目標へ寄せ続けるため声の無い区間の BGM が
-                     膨らみ、声が入ると沈む（ポンピング）。linear は本レンダ前に
-                     音声だけを全編1回流して統合ラウドネスを測り、一定の増幅
-                     (target - 測定値 dB) + リミッターで仕上げる（区間どうしの
-                     音量差を保つ）。
 
-        従来の ``normalize_audio(-14)`` はそのまま使える。
+        本レンダの前に音声だけを全編1回流して統合ラウドネスを測り、一定の増幅
+        (target - 測定値 dB) + リミッターで仕上げる（区間どうしの音量差を保つ。
+        loudness.py）。測定結果は鍵つきで控え、音声が変わらなければ測り直さない。
         """
-        # 従来契約（-70〜0 LUFS）を維持する。実用値は通常-24〜-9付近だが、
-        # 互換性のためAPI側で狭めない。
+        # 従来契約（-70〜0 LUFS）を維持する。実用値は通常-24〜-9付近。
         _require_number("normalize_audio", "target", target, -70, 0)
         _require_number("normalize_audio", "true_peak", true_peak, -9, 0)
-        _require_number("normalize_audio", "lra", lra, 1, 50)
         if not isinstance(limiter, bool):
             raise ValueError(
                 f"normalize_audio: limiter は bool で指定してください: {limiter!r}")
@@ -344,18 +337,11 @@ class Project:
                 raise ValueError(
                     "normalize_audio: sample_rate は 8000〜384000 の範囲で"
                     f"指定してください: {sample_rate}")
-        if mode not in _NORMALIZE_AUDIO_MODES:
-            hint = _suggest_hint(mode, _NORMALIZE_AUDIO_MODES)
-            raise ValueError(
-                f"normalize_audio: mode は {' / '.join(map(repr, _NORMALIZE_AUDIO_MODES))}"
-                f" のいずれかで指定してください: {mode!r}{hint}")
         self._loudnorm_target = target
         self._loudnorm_options = {
             "true_peak": true_peak,
-            "lra": lra,
             "limiter": limiter,
             "sample_rate": sample_rate,
-            "mode": mode,
         }
 
     # --- テンプレート変数（実装は params.py。委譲メソッドは manifest 掲載用）---
@@ -1316,7 +1302,7 @@ class Project:
 
         if dry_run:
             all_extra = self._collect_all_extra_cmds(output_path)
-            # normalize_audio(mode="linear") の増幅量は測定して初めて決まる。
+            # normalize_audio() の増幅量は測定して初めて決まる。
             # dry_run は測定しないので main には _LINEAR_GAIN_PLACEHOLDER
             # （volume=<MEASURED_GAIN>dB）が入り、測定パスは cache 側に載る。
             cmd = self._build_ffmpeg_cmd(output_path)
@@ -1338,7 +1324,7 @@ class Project:
         for path in self._pending_compute_cmds:
             self._note_planned_artifact(path)
         self._ensure_checkpoints()
-        # normalize_audio(mode="linear"): 本レンダ（並列なら音声レグ）を組む前に
+        # normalize_audio(): 本レンダ（並列なら音声レグ）を組む前に
         # 同じ音声グラフを音声だけ全編流して測り、増幅量を確定する。
         # 入力（チェックポイント差し替え後の source）が本レンダと同じになるよう
         # _ensure_checkpoints の後に置く。部分レンダでも全編を測る。
@@ -1435,7 +1421,7 @@ class Project:
             リポジトリの置き場所が違う別マシンでは同じ Project でも鍵が変わる。
             フィルタ文字列の中のパスは書き換えない（エスケープ規則がフィルタごとに
             違い、安全に取り出せない）。同じマシンで使うこと。
-          - normalize_audio(mode="linear") の増幅量は dry_run と同じ表記
+          - normalize_audio() の増幅量は dry_run と同じ表記
             （<MEASURED_GAIN>dB）のまま鍵に入る（測定値そのものは入らない。測定の
             入力が同じなら測定値も同じ）。
 
@@ -1562,7 +1548,7 @@ class Project:
         strict=True は実測の warning でも止まる。FileNotFoundError: source が無い。
         ValueError: source に音声が無い・読めない。RuntimeError: 系列の測定の入力（チェックポイントなど）が
         無い（先に render する）。系列を測るときは quiet=True でも測定の開始を1行 print する
-        （normalize_audio(mode="linear") の測定と同じ扱い。quiet はレポートだけを抑える）。
+        （normalize_audio() の測定と同じ扱い。quiet はレポートだけを抑える）。
         """
         from importlib import import_module as _import_module
         _sva = _import_module("scriptvedit.audit")
@@ -1678,7 +1664,7 @@ class Project:
         破壊的に差し替えるため、cache を先に集めると「実レンダでは走らない
         コマンド」（素材を直接入力にしたレイヤーキャッシュ）を返してしまう。
         収集順は必ずこの1箇所に閉じ込めること。
-        normalize_audio(mode="linear") の測定パス（loudness.py）は、実レンダと
+        normalize_audio() の測定パス（loudness.py）は、実レンダと
         同じく**チェックポイント差し替えの後**の source で組む。output_path は
         その出力形式が音声を持てるか（測定が要るか）の判定に使う。
         """
@@ -2127,7 +2113,7 @@ class Project:
     def _build_ffmpeg_cmd(self, output_path):
         inputs = []
         filter_parts = []
-        # ラウドネス測定パス（normalize_audio(mode="linear")。loudness.py）:
+        # ラウドネス測定パス（normalize_audio()。loudness.py）:
         # 音声グラフは本レンダと同一のまま、正規化チェーンの代わりに測定フィルタを
         # 付けて null へ出す。出力パスは "-"（拡張子から形式を決めない）
         measure = bool(self._loudness_measure_render)

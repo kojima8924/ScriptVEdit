@@ -43,7 +43,7 @@ def _project(base, body, *, normalize=False):
     project = Project()
     project.configure(width=64, height=36, fps=16, background_color="black")
     if normalize:
-        project.normalize_audio(-16, mode="linear")
+        project.normalize_audio(-16)
     project.layer(str(layer))
     return project
 

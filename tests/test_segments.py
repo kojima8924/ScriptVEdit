@@ -113,7 +113,7 @@ def _build_dummy_audio_project(tmp_path, *, linear=False):
             "o.time(6)\n")
     p.layer(_write_layer(tmp_path, "l_dummy.py", body), priority=0)
     if linear:
-        p.normalize_audio(mode="linear")
+        p.normalize_audio()
     return p
 
 
@@ -380,7 +380,7 @@ def test_render_key_same_before_and_after_real_render(tmp_path):
 
     def build():
         p = _configure(sv.Project())
-        p.normalize_audio(mode="linear")
+        p.normalize_audio()
         p.layer(_write_layer(tmp_path, "l_real.py", body), priority=0)
         return p
 
@@ -570,7 +570,7 @@ def test_segments_audio_leg_lives_in_cache(tmp_path):
     # ので、鍵に入る
     def linear_key(**kw):
         p = _build_dummy_audio_project(tmp_path)
-        p.normalize_audio(mode="linear", **kw)
+        p.normalize_audio(**kw)
         return _audio_leg_path(p.render(str(tmp_path / "a.mp4"), dry_run=True,
                                         video_segments=segs))
 
@@ -610,7 +610,7 @@ def test_segments_audio_leg_is_reused(tmp_path, monkeypatch):
 
     def build():
         p = _configure(sv.Project())
-        p.normalize_audio(mode="linear")
+        p.normalize_audio()
         p.layer(_write_layer(tmp_path, "l_audio.py", _audio_body(wav)), priority=0)
         return p
 

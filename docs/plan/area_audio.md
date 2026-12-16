@@ -94,7 +94,7 @@ findings = p.audit(source="out.mp4")   # 計画の点検＋音の実測
 | M0 | 小 | P1（base M3 の後） | duck した音の末尾が欠ける件（利用側の報告: 最大 0.74 秒）の再現テスト。相手1つでは再現しなかった。相手と入力の多い形で調べ、再現したら直す。**済み**（下の「M0 の結果」） |
 | M1 | 中 | P1（base M3 の後） | `mute`（3つの形を最初から）・計画の点検・viz・manifest・README・スナップショット。**済み**（下の「M1 の結果」） |
 | M3 | 中 | P4（refactor M4 の直後） | `p.audit(source=)`・系列の測定・`_audit_audio_measured`。**済み**（下の「M3 の結果」） |
-| M4 | 小 | P4（M3 の後） | `normalize_audio` を測定 → 一定の増幅だけに |
+| M4 | 小 | P4（M3 の後） | `normalize_audio` を測定 → 一定の増幅だけに。**済み**（下の「M4 の結果」） |
 
 M2 は欠番（Cue の受け口は M1 に含めた）。
 
@@ -133,6 +133,20 @@ M2 は欠番（Cue の受け口は M1 に含めた）。
   （§11 の2）。source の尺が総尺と 0.5 秒以上違えば文に書く。
 - 分位は隣り合う値の線形補間。しきい値（`bgm_under_voice`・`lra_max`）は `_merge_rules` の規則（正の有限数）。
 - 見本（VOICEVOX の語り3文＋合成の BGM（`loop()`・`avolume(0.12)`）、19 秒）: 系列の差の中央値 7.70 dB（P10 −0.55・P90 12.07、両方鳴るコマ 134）。声だけ・BGM だけを別々に書き出した mp4 を ebur128 の framelog で測り同じ基準で求めた値は 7.70 dB（−0.58・12.07）。duck_under（ratio=4）を足すと 9.77 dB。統合は ebur128 の Summary と同じ −27.1 LUFS。統合・LRA とも loudnorm の値なので ebur128 の Summary とは計算が違い、統合は 0.5 LU 程度まで違いうる（ほかの素材で 0.3 LU、語りと正弦波の BGM の 18 秒の見本で loudnorm −27.1・ebur128 −26.6 LUFS の 0.5 LU）。LRA はこの見本で loudnorm 3.9 LU・ebur128 5.0 LU。
+
+**M4 の結果**（実装で決めた細部）:
+- `normalize_audio(target=-14, *, true_peak=-1.5, limiter=True, sample_rate=48000)`。`mode`・`lra` は引数ごと消した
+  （渡すと Python の TypeError。受けて置き換える口・案内つきのエラーは作らない）。`state._NORMALIZE_AUDIO_MODES` と
+  manifest の `mode`・`lra` の項も消した。`Project._loudnorm_options` は `{true_peak, limiter, sample_rate}` の3つ。
+- `audiograph._normalize_tail` は分岐なしで増幅（`volume=<増幅>dB` か dry_run の表記）→ aresample → alimiter。
+  `_loudnorm_options` が無いときの既定の dict（dynamic の頃の名残）も消した。
+- `loudness._linear_mode` は `_normalize_on`（正規化が設定されているか）へ改名した（segments.py の音声レグの鍵が使う）。
+  音声レグの鍵・測定の鍵・測定 JSON は変えていない。
+- `from_project` の署名は `dict(_loudnorm_options)` に `mode='linear'` を足した文字列（旧 linear と同じ）。
+- スナップショットの差は test57（旧 dynamic）だけ: main の `[aout]loudnorm=I=-14:TP=-2.0:LRA=11[aout_ln];[aout_ln]aresample`
+  が `[aout]volume=<MEASURED_GAIN>dB[aout_gain];[aout_gain]aresample` になり、cache 側に測定コマンド
+  （`__cache__/artifacts/loudness/<鍵>.json`）が1つ増えた。並列レンダの控えは変わらない（normalize を使う spec が無い）。
+- `tests/test_duck_tail.py` の一覧から旧 dynamic の形（`voices20_dynamic`）を外した（M0 の表の行は直す前の記録として残す）。
 
 ## 9. やらないこと・後回し・ユーザに決めてもらうこと
 - **作らない**（README §10 のほか）: BGM 役を名乗るだけの API、フェードの曲線の選択、止めた曲を頭から戻す引数、時刻のタプル。

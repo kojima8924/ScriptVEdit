@@ -686,7 +686,7 @@ def _manifest_filter_name(manifest, name):
     for section, e in found:
         out.setdefault(section, []).append(e)
     # enums も該当エントリが実際に使うものだけへ絞る（全列挙は数千文字ある）
-    # 引数名だけで引くと別物を拾う（normalize_audio(mode=) の dynamic/linear に
+    # 引数名だけで引くと別物を拾う（mode= という引数に
     # blend_mode の列挙、audio_viz(kind=) に xfade の列挙）ので、
     # その引数の choices が列挙に含まれるときだけ紐づける。
     used_enum_keys = set()

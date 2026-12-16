@@ -17,7 +17,7 @@ amix(duration=first) の先頭に置いて決める（amix は先頭入力の残
 - グラフの形（dry_run）は常に走る。
 - 実レンダ: 欠けが一番出やすい形（本線は素材の終わりで終わり、相手は本線の後まで鳴る）を
   6 回レンダする軽い回帰は常に走る（直す前は 6 回のうち数回で欠けた）。
-- 相手が多い形・hold・loop の BGM・断片に切った BGM・normalize_audio の dynamic / linear・
+- 相手が多い形・hold・loop の BGM・断片に切った BGM・normalize_audio・
   並列レンダの音声レグ・区間結合の音声レグの一覧は realrender の印つき（--realrender-all）。
 
 測り方: BGM は左チャンネルだけ、声（相手）は中央（モノラル）に置き、出力の L−R
@@ -220,20 +220,20 @@ def _voices_body(tmp_path, n, t_end):
 
 
 _FORMS = [
-    # (id, 声の本数, hold, BGM の形, normalize_audio の mode, レンダの経路)
-    ("one_long_other", 1, 0, "file", None, "plain"),
-    ("voices10", 10, 0, "file", None, "plain"),
-    ("voices10_bgm44k", 10, 0, "file44k", None, "plain"),
-    ("voices10_hold", 10, 600, "file", None, "plain"),
-    ("voices40", 40, 0, "file", None, "plain"),
-    ("voices40_hold", 40, 600, "file", None, "plain"),
-    ("loop_voices20_hold", 20, 600, "loop", None, "plain"),
-    ("pieces_voices20", 20, 0, "pieces", None, "plain"),
-    ("pieces_voices20_hold", 20, 600, "pieces", None, "plain"),
-    ("voices20_dynamic", 20, 0, "file", "dynamic", "plain"),
-    ("voices20_linear", 20, 600, "file", "linear", "plain"),
-    ("voices20_parallel", 20, 600, "file", None, "parallel"),
-    ("voices20_linear_segments", 20, 600, "file", "linear", "segments"),
+    # (id, 声の本数, hold, BGM の形, normalize_audio を掛けるか, レンダの経路)
+    # 直す前の一覧にあった1パスの loudnorm（旧 dynamic）の形は audio M4 で正規化から消した
+    ("one_long_other", 1, 0, "file", False, "plain"),
+    ("voices10", 10, 0, "file", False, "plain"),
+    ("voices10_bgm44k", 10, 0, "file44k", False, "plain"),
+    ("voices10_hold", 10, 600, "file", False, "plain"),
+    ("voices40", 40, 0, "file", False, "plain"),
+    ("voices40_hold", 40, 600, "file", False, "plain"),
+    ("loop_voices20_hold", 20, 600, "loop", False, "plain"),
+    ("pieces_voices20", 20, 0, "pieces", False, "plain"),
+    ("pieces_voices20_hold", 20, 600, "pieces", False, "plain"),
+    ("voices20_linear", 20, 600, "file", True, "plain"),
+    ("voices20_parallel", 20, 600, "file", False, "parallel"),
+    ("voices20_linear_segments", 20, 600, "file", True, "segments"),
 ]
 
 
@@ -241,7 +241,7 @@ _FORMS = [
 @pytest.mark.parametrize("form", _FORMS, ids=[f[0] for f in _FORMS])
 def test_tail_survives_in_many_forms(form, tmp_path, monkeypatch):
     _need_ffmpeg()
-    name, n, hold, shape, mode, route = form
+    name, n, hold, shape, normalize, route = form
     monkeypatch.chdir(tmp_path)        # __cache__（音声レグ・測定 JSON）を試験ごとに空にする
     t_end = 12.0 if n <= 20 else 24.0  # BGM の終わり（40 本は長めに並べる）
     body, voice_spans = _voices_body(tmp_path, n, t_end)
@@ -270,8 +270,8 @@ def test_tail_survives_in_many_forms(form, tmp_path, monkeypatch):
                      f"o <= duck_under(*others, hold={hold})\n")
             spans.append((a, b))
     p = _project(tmp_path, body, name=f"l_{name}.py")
-    if mode is not None:
-        p.normalize_audio(mode=mode)
+    if normalize:
+        p.normalize_audio()
     out = tmp_path / f"{name}.mp4"
     total = max(e for _s, e in voice_spans)
     if route == "plain":

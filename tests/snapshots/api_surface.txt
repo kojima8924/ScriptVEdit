@@ -68,7 +68,7 @@ project_method	Project.export_metadata	Project.export_metadata(self, path=None, 
 project_method	Project.inspect	Project.inspect(self, out_html=None, *, title=None)
 project_method	Project.layer	Project.layer(self, filename, priority=0, cache='off', cache_quality=None)
 project_method	Project.marker	Project.marker(self, time, label)
-project_method	Project.normalize_audio	Project.normalize_audio(self, target=-14, *, true_peak=-1.5, lra=11, limiter=True, sample_rate=48000, mode='dynamic')
+project_method	Project.normalize_audio	Project.normalize_audio(self, target=-14, *, true_peak=-1.5, limiter=True, sample_rate=48000)
 project_method	Project.param	Project.param(self, name, default=None)
 project_method	Project.render	Project.render(self, output_path, *, dry_run=False, timeout=None, start=None, end=None, draft=False, alpha=False, strict=False, parallel=None, video_segments=None, incremental=False)
 project_method	Project.render_key	Project.render_key(self, output_path, *, draft=False)

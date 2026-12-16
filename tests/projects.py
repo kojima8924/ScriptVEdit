@@ -451,9 +451,9 @@ _SPECS = [
     ProjectSpec("test98", ["test98_flip.py"],
                 doc="flip Transform: 左右(hflip)/上下(vflip)/両方 を PNG チェックポイントへ焼く"),
     ProjectSpec("test99", ["test99_normalize_linear.py"],
-                setup=lambda p: p.normalize_audio(-14, mode="linear"),
+                setup=lambda p: p.normalize_audio(-14),
                 render_kwargs={"start": 1, "end": 3},
-                doc="normalize_audio(mode='linear'): main は volume=<MEASURED_GAIN>dB"
+                doc="normalize_audio(): main は volume=<MEASURED_GAIN>dB"
                     "（loudnorm なし）、cache に全編の測定パス（部分レンダでも -t は総尺）"),
     ProjectSpec("test100", ["test100_stills.py"],
                 doc="stills: 時刻表つきの静止画列を入力1本に（concat → qtrle）/ "

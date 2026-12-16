@@ -189,12 +189,6 @@ _REMOVED_NAMES = {
 # 以前は manifest だけが存在しない 'bars' を公称し、実在の 'spectrum' を隠していた。
 _AUDIO_VIZ_KINDS = ("waves", "spectrum", "cqt")
 
-# normalize_audio(mode=) の方式。実装（project.py の normalize_audio の検証）と
-# manifest の choices が同じ集合を見るように一本化する（_AUDIO_VIZ_KINDS と同じ方式）。
-#   dynamic … 1パスの loudnorm（短期ラウドネスを目標へ寄せ続ける。BGMだけの区間が膨らむ）
-#   linear  … 測定パス → 一定の増幅 + リミッター（区間どうしの音量差を保つ。loudness.py）
-_NORMALIZE_AUDIO_MODES = ("dynamic", "linear")
-
 # text / typewriter / counter の anchor（drawtext の x 起点）。
 # overlay 配置の _PLACEMENT_ANCHORS とは別軸の語彙なので値も別に持つ。
 _TEXT_ANCHORS = ("center", "left")

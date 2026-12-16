@@ -1,6 +1,6 @@
 from scriptvedit import *
 
-# normalize_audio(mode="linear")（setup は tests/projects.py の test99）の dry_run 表記:
+# normalize_audio()（setup は tests/projects.py の test99）の dry_run 表記:
 #   main  … 正規化は一定の増幅 volume=<MEASURED_GAIN>dB → aresample → alimiter。
 #           動的な loudnorm は出ない。増幅量は測定して初めて決まるので dry_run では
 #           表記（_LINEAR_GAIN_PLACEHOLDER）になる

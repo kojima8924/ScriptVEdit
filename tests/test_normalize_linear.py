@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""normalize_audio(mode="linear")（2パス線形正規化）の回帰テスト。
+"""normalize_audio()（2パス線形正規化）の回帰テスト。
 
 実素材で実測して固定すること:
 
-- linear は「静かな BGM だけの区間」と「大きな声の区間」の音量差を正規化の前後で
-  保つ（±0.5dB）。dynamic（測定値を渡さない1パス loudnorm）はその差を崩す
-  （声の無い区間の BGM を目標付近まで持ち上げる＝ポンピング）。
-- linear の出力は統合ラウドネスが目標 ±0.5 LU、true peak が上限以下。
+- 正規化は「静かな BGM だけの区間」と「大きな声の区間」の音量差を前後で
+  保つ（±0.5dB）。測定値を渡さない1パスの loudnorm（audio M4 で消した旧 dynamic）は
+  その差を崩した（声の無い区間の BGM を目標付近まで持ち上げる＝ポンピング）。
+- 出力は統合ラウドネスが目標 ±0.5 LU、true peak が上限以下。
 - dry_run はキャッシュ状態に依存しない（main は増幅量の表記、測定パスは cache 側）。
 - 並列レンダの音声レグ・部分レンダも全編の測定値による同じ増幅量を使う。
   音声を出さない経路（gif・サムネイル）は測定しない。
@@ -19,8 +19,8 @@
         1.5kHz バースト（ピーク）。約 -20.8 LUFS。6秒目から6秒間
 実測（FFmpeg 8.0 / AAC 160k）: 正規化前の区間差 15.77dB。linear は増幅 +6.86dB で
 区間差 15.68dB・統合 -14.14 LUFS・true peak -1.93dBTP（子音的なピークは上限を
-1.47dB 超えるのでリミッターが実際に働く）。dynamic は区間差 1.37dB
-（BGM だけの区間が -36.5 → -14.7 LUFS へ持ち上がる）。
+1.47dB 超えるのでリミッターが実際に働く）。消した1パスの loudnorm は区間差 1.37dB
+（BGM だけの区間が -36.5 → -14.7 LUFS へ持ち上がった）。
 """
 
 import json
@@ -88,11 +88,11 @@ def _make_material(dirpath):
     return layer
 
 
-def _project(layer, mode=None, target=TARGET, **kwargs):
+def _project(layer, normalize=True, target=TARGET, **kwargs):
     p = Project()
     p.configure(width=160, height=90, fps=8, background_color="black")
-    if mode is not None:
-        p.normalize_audio(target, true_peak=TRUE_PEAK, mode=mode, **kwargs)
+    if normalize:
+        p.normalize_audio(target, true_peak=TRUE_PEAK, **kwargs)
     p.layer(layer)
     return p
 
@@ -121,7 +121,7 @@ def _section_difference(path):
 
 def _measure_path(layer, **kwargs):
     """dry_run の cache 側から測定結果 JSON のパスを1つ取り出す"""
-    p = _project(layer, "linear", **kwargs)
+    p = _project(layer, **kwargs)
     dry = p.render(os.path.join(os.path.dirname(layer), "dry.mp4"), dry_run=True)
     paths = [k for k in dry["cache"] if os.sep + "loudness" + os.sep in k]
     assert len(paths) == 1, dry["cache"].keys()
@@ -130,7 +130,7 @@ def _measure_path(layer, **kwargs):
 
 @pytest.fixture(scope="module")
 def renders(tmp_path_factory):
-    """正規化なし / linear / dynamic の3本を1回だけ実レンダする"""
+    """正規化なし / 正規化ありの2本を1回だけ実レンダする"""
     if _NO_FFMPEG:
         pytest.skip("ffmpeg/ffprobe が無い環境")
     base = str(tmp_path_factory.mktemp("normalize_linear"))
@@ -142,12 +142,12 @@ def renders(tmp_path_factory):
 
     out = {"layer": layer, "base": base, "measure_path": measure_path,
            "dry_cold": dry_cold}
-    for mode in (None, "linear", "dynamic"):
-        p = _project(layer, mode)
-        path = os.path.join(base, f"out_{mode or 'none'}.mp4")
+    for name, normalize in (("none", False), ("linear", True)):
+        p = _project(layer, normalize)
+        path = os.path.join(base, f"out_{name}.mp4")
         p.render(path, timeout=120)
-        out[mode or "none"] = path
-        if mode == "linear":
+        out[name] = path
+        if normalize:
             out["linear_gain"] = p._linear_gain_db
     return out
 
@@ -172,19 +172,6 @@ def test_linear_keeps_section_difference_and_meets_targets(renders):
         f"（BGM {bgm0:.2f}→{bgm1:.2f} / 声 {voice0:.2f}→{voice1:.2f}）")
     assert abs(integrated - TARGET) <= 0.5, integrated
     assert true_peak <= TRUE_PEAK, true_peak
-
-
-@needs_ffmpeg
-def test_dynamic_breaks_section_difference(renders):
-    """dynamic は声の無い区間の BGM を持ち上げる（linear を足した理由の実証）"""
-    before, bgm0, _ = _section_difference(renders["none"])
-    after, bgm_dyn, _ = _section_difference(renders["dynamic"])
-    _, bgm_lin, _ = _section_difference(renders["linear"])
-
-    assert before - after > 3, (
-        f"dynamic でも区間差が保たれている: 前 {before:.2f}dB → 後 {after:.2f}dB")
-    # BGM だけの区間が linear より大きく持ち上がっている
-    assert bgm_dyn - bgm_lin > 5, (bgm_dyn, bgm_lin)
 
 
 # ---------------------------------------------------------------------------
@@ -224,7 +211,7 @@ def test_linear_measurement_is_deterministic_and_cached(renders, monkeypatch):
 
     # 測り直しても同じ値（決定的）
     os.remove(path)
-    p = _project(renders["layer"], "linear")
+    p = _project(renders["layer"])
     p.render(os.path.join(renders["base"], "again.mp4"), timeout=120)
     with open(path, encoding="utf-8") as f:
         assert f.read() == first
@@ -234,14 +221,14 @@ def test_linear_measurement_is_deterministic_and_cached(renders, monkeypatch):
     def _no_measure(*args, **kwargs):
         raise AssertionError("測定キャッシュがあるのに測定パスを実行した")
     monkeypatch.setattr(loudness_mod, "_run_ffmpeg", _no_measure)
-    p2 = _project(renders["layer"], "linear")
+    p2 = _project(renders["layer"])
     p2.render(os.path.join(renders["base"], "cached.mp4"), timeout=120)
     assert p2._linear_gain_db == renders["linear_gain"]
 
     # 目標値は測定の鍵に入らない（target を変えても測り直さない）。増幅量は目標差だけ動く
     path_16, _ = _measure_path(renders["layer"], target=TARGET - 2)
     assert path_16 == path
-    p3 = _project(renders["layer"], "linear", target=TARGET - 2)
+    p3 = _project(renders["layer"], target=TARGET - 2)
     p3.render(os.path.join(renders["base"], "target16.mp4"), timeout=120)
     assert p3._linear_gain_db == pytest.approx(renders["linear_gain"] - 2, abs=0.011)
 
@@ -255,7 +242,7 @@ def test_broken_measurement_cache_is_measured_again(renders):
     with open(path, "w", encoding="utf-8") as f:
         f.write('{"integrated_lufs": "壊れた値"')
     assert _read_measurement(path) is None
-    p = _project(renders["layer"], "linear")
+    p = _project(renders["layer"])
     p.render(os.path.join(renders["base"], "healed.mp4"), timeout=120)
     with open(path, encoding="utf-8") as f:
         assert f.read() == good
@@ -277,7 +264,7 @@ def test_linear_parallel_render_uses_measured_gain(renders, monkeypatch):
         return real(cmd, *args, **kwargs)
 
     monkeypatch.setattr(parallel_mod, "_run_ffmpeg", spy)
-    p = _project(renders["layer"], "linear")
+    p = _project(renders["layer"])
     out = os.path.join(renders["base"], "parallel.mp4")
     p.render(out, timeout=120, parallel=2)
 
@@ -296,7 +283,7 @@ def test_linear_parallel_render_uses_measured_gain(renders, monkeypatch):
 @needs_ffmpeg
 def test_linear_partial_render_uses_whole_timeline_measurement(renders):
     """部分レンダも全編の測定値で増幅する（窓だけ測ると BGM だけの窓が +20dB 以上になる）"""
-    p = _project(renders["layer"], "linear")
+    p = _project(renders["layer"])
     out = os.path.join(renders["base"], "partial.mp4")
     p.render(out, timeout=120, start=0, end=VOICE_AT)
     assert p._linear_gain_db == renders["linear_gain"]
@@ -312,13 +299,13 @@ def test_linear_outputs_without_audio_do_not_measure(renders, tmp_path, monkeypa
         raise AssertionError("音声を出さない経路で測定パスを実行した")
     monkeypatch.setattr(loudness_mod, "_run_ffmpeg", _no_measure)
 
-    p = _project(renders["layer"], "linear")
+    p = _project(renders["layer"])
     dry = p.render(str(tmp_path / "anim.gif"), dry_run=True)
     assert not any("loudness" in k for k in dry["cache"])
     p.render(str(tmp_path / "anim.gif"), timeout=120)
     assert p._linear_gain_db is None
 
-    p = _project(renders["layer"], "linear")
+    p = _project(renders["layer"])
     p.thumbnail(3, str(tmp_path / "thumb.png"))
     assert os.path.getsize(tmp_path / "thumb.png") > 0
 
@@ -329,7 +316,7 @@ def test_linear_outputs_without_audio_do_not_measure(renders, tmp_path, monkeypa
         "Object(asset('images/shape_badge.png')).time(1)\n", encoding="utf-8")
     p = Project()
     p.configure(width=160, height=90, fps=8, background_color="black")
-    p.normalize_audio(TARGET, mode="linear")
+    p.normalize_audio(TARGET)
     p.layer(str(silent_layer))
     dry = p.render(str(tmp_path / "silent.mp4"), dry_run=True)
     assert not any("loudness" in k for k in dry["cache"])
@@ -391,14 +378,18 @@ def test_read_measurement_rejects_malformed(tmp_path):
         "integrated_lufs": None, "true_peak_dbtp": None}
 
 
-def test_normalize_audio_mode_is_stored_and_validated():
+def test_normalize_audio_has_no_mode_or_lra():
+    """mode・lra は引数ごと消した（audio M4）。渡すと TypeError（受けて置き換える口は作らない）"""
     p = Project()
-    p.normalize_audio(-16, mode="linear")
-    assert p._loudnorm_options["mode"] == "linear"
     p.normalize_audio(-16)
-    assert p._loudnorm_options["mode"] == "dynamic"
-    with pytest.raises(ValueError, match="linear"):
-        p.normalize_audio(-16, mode="liner")
+    assert p._loudnorm_options == {
+        "true_peak": -1.5, "limiter": True, "sample_rate": 48000}
+    with pytest.raises(TypeError, match="mode"):
+        p.normalize_audio(-16, mode="linear")
+    with pytest.raises(TypeError, match="mode"):
+        p.normalize_audio(-16, mode="dynamic")
+    with pytest.raises(TypeError, match="lra"):
+        p.normalize_audio(-16, lra=11)
 
 
 @needs_ffmpeg
@@ -409,7 +400,7 @@ def test_linear_main_command_requires_measurement_outside_dry_run(tmp_path):
     layer = tmp_path / "l.py"
     layer.write_text("from scriptvedit import *\n"
                      f"Object({str(wav)!r}).time(1)\n", encoding="utf-8")
-    p = _project(str(layer), "linear")
+    p = _project(str(layer))
     p.render(str(tmp_path / "d.mp4"), dry_run=True)
     p._dry_run = False
     p._linear_gain_db = None
@@ -422,8 +413,8 @@ def test_linear_main_command_requires_measurement_outside_dry_run(tmp_path):
 # ---------------------------------------------------------------------------
 
 @needs_ffmpeg
-def test_from_project_signature_by_mode(tmp_path, monkeypatch):
-    """dynamic の署名は mode 導入前と同一、linear は lra を含まず mode を含む"""
+def test_from_project_signature(tmp_path, monkeypatch):
+    """署名は audio M4 の前の mode='linear' と同じ文字列（旧 linear の webm が命中し続ける）"""
     import scriptvedit.objects as objects_mod
     png = tmp_path / "a.png"
     _ffmpeg("-f", "lavfi", "-i", "color=c=red:s=4x4:d=1", "-frames:v", "1", png)
@@ -436,8 +427,7 @@ def test_from_project_signature_by_mode(tmp_path, monkeypatch):
         "from scriptvedit import *\n"
         "sub = Project()\n"
         f"sub.layer({str(sub_layer)!r})\n"
-        "mode, lra = os.environ['SV_TEST_LN'].split(':')\n"
-        "sub.normalize_audio(-16, mode=mode, lra=int(lra))\n"
+        "sub.normalize_audio(-16, true_peak=float(os.environ['SV_TEST_TP']))\n"
         "Object.from_project(sub).time(1)\n", encoding="utf-8")
 
     captured = []
@@ -449,9 +439,9 @@ def test_from_project_signature_by_mode(tmp_path, monkeypatch):
 
     monkeypatch.setattr(objects_mod, "_sig_key", spy)
 
-    def sig(mode, lra):
+    def sig(true_peak):
         captured.clear()
-        monkeypatch.setenv("SV_TEST_LN", f"{mode}:{lra}")
+        monkeypatch.setenv("SV_TEST_TP", str(true_peak))
         p = Project()
         p.layer(str(parent_layer))
         p.render(str(tmp_path / "o.mp4"), dry_run=True)
@@ -459,11 +449,7 @@ def test_from_project_signature_by_mode(tmp_path, monkeypatch):
         assert found, "from_project の署名に loudnorm_options が無い"
         return found[-1][0]
 
-    assert sig("dynamic", 11) == (
-        "loudnorm_options={'true_peak': -1.5, 'lra': 11, 'limiter': True,"
-        " 'sample_rate': 48000}")
-    assert sig("dynamic", 7) != sig("dynamic", 11)
-    assert sig("linear", 11) == (
+    assert sig(-1.5) == (
         "loudnorm_options={'true_peak': -1.5, 'limiter': True,"
         " 'sample_rate': 48000, 'mode': 'linear'}")
-    assert sig("linear", 7) == sig("linear", 11)  # linear では lra が効かない
+    assert sig(-2.0) != sig(-1.5)  # true_peak は効く

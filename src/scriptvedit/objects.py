@@ -1184,14 +1184,13 @@ class Object:
         loudnorm_options = getattr(sub_project, "_loudnorm_options", None)
         if loudnorm_options is not None:
             # 効く設定だけを署名へ入れる（CLAUDE.md §5「同一出力なら同一鍵」）。
-            # mode="dynamic"（既定）は mode 導入前と同じ署名のまま、"linear" は
-            # loudnorm を通さないので lra が効かない → 署名から外して mode を足す。
-            # linear の増幅量は測定値＝サブProjectの素材で決まり、素材は dep= で
-            # 署名済み
+            # 文字列は audio M4 の前の mode='linear' と同じ形（true_peak・limiter・
+            # sample_rate・mode='linear' の順）に保つ。正規化は測定 → 一定の増幅
+            # だけになったので mode は定数だが、旧 linear の webm を命中させるために
+            # 残す（旧 dynamic の webm は署名が違うので外れる）。増幅量は測定値＝
+            # サブProjectの素材で決まり、素材は dep= で署名済み
             opts_sig = dict(loudnorm_options)
-            if opts_sig.pop("mode", "dynamic") == "linear":
-                opts_sig.pop("lra", None)
-                opts_sig["mode"] = "linear"
+            opts_sig["mode"] = "linear"
             sigs.append(f"loudnorm_options={opts_sig}")
         # duck_under のsidechain padや最終音声グラフはレイヤー/素材FFPに
         # 現れない。音声グラフ変更後に旧subproject WebMを再利用しないための

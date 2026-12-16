@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""normalize_audio(mode="linear") の2パス線形正規化（測定パスと増幅量の決定）。
+"""normalize_audio() の2パス線形正規化（測定パスと増幅量の決定）。
 
-dynamic（既定）は測定値を渡さない1パスの loudnorm で、3秒窓の短期ラウドネスを
-目標へ寄せ続ける。声の無い区間では BGM が持ち上がり、声が入ると沈む
-（ポンピング）。linear は次の2段で、区間どうしの音量差を変えない:
+正規化は次の2段で、区間どうしの音量差を変えない（測定値を渡さない1パスの
+loudnorm は短期ラウドネスを目標へ寄せ続け、声の無い区間の BGM を持ち上げて
+声が入ると沈めるので、audio M4 で消した）:
 
 1. 測定パス: 本レンダと同じ音声グラフ（audiograph.py。_build_ffmpeg_cmd から呼ぶ）を
    音声だけ・全編・null 出力で1回流し、ミックス結果の統合ラウドネスと
@@ -30,7 +30,7 @@ dry_run との関係（CLAUDE.md §3「dry_run はキャッシュ状態に依存
   - `_build_stem_measure_cmd` / `_ensure_stems` / `_read_stems` … 本レンダと同じ音声グラフを、
     最後の amix の代わりに BGM 役と前景の2組に分けて流し、組ごとのコマごとの M（0.1 秒）を
     ``__cache__/artifacts/loudness/stems_<鍵>.json`` に控える。render の外（p.audit(source=) を
-    呼んだときだけ）で走り、dry_run の収集経路には載せない。linear の測定パスと JSON は変えない。
+    呼んだときだけ）で走り、dry_run の収集経路には載せない。正規化の測定パスと JSON は変えない。
 
 parallel.py / preview.py と同じく「project を第1引数に取る自由関数」として
 project.py から切り出している（Project は import しない＝循環 import を増やさない）。
@@ -78,7 +78,7 @@ def _processing_peak(true_peak):
 
     AAC/Opus の量子化で true peak がわずかに再上昇するため、利用者の
     true_peak は最終出力の目標とし、内部処理は 0.5dB 低くする。
-    loudnorm の TP の許容下限は -9。dynamic / linear で同じ値を使う。
+    loudnorm の TP の許容下限は -9（測定に使う loudnorm と同じ範囲に保つ）。
     """
     return max(-9.0, float(true_peak) - 0.5)
 
@@ -91,11 +91,10 @@ def _format_gain_db(gain):
     return f"{gain:.2f}dB"
 
 
-def _linear_mode(project):
-    """normalize_audio(mode="linear") が設定されているか"""
-    opts = project._loudnorm_options
-    return (project._loudnorm_target is not None and bool(opts)
-            and opts.get("mode") == "linear")
+def _normalize_on(project):
+    """normalize_audio() が設定されているか（正規化は測定 → 一定の増幅だけ）"""
+    return (project._loudnorm_target is not None
+            and bool(project._loudnorm_options))
 
 
 def _needs_measurement(project, output_path):
@@ -105,7 +104,7 @@ def _needs_measurement(project, output_path):
     音声を持てる出力形式（h264 / webm）で、音声を持つ Object がある。
     gif / webp / png連番 / サムネイル / 絵コンテは音声枝自体を組まない。
     """
-    if not _linear_mode(project):
+    if not _normalize_on(project):
         return False
     if not project._resolve_output_format(output_path)["has_audio"]:
         return False
@@ -174,7 +173,7 @@ def _parse_loudnorm_json(lines):
     matches = _LOUDNORM_JSON_RE.findall(text)
     if not matches:
         raise RuntimeError(
-            "normalize_audio(mode='linear'): ラウドネス測定の結果（loudnorm の "
+            "normalize_audio(): ラウドネス測定の結果（loudnorm の "
             "JSON）が ffmpeg の出力に見つかりません")
     raw = json.loads(matches[-1])
     try:
@@ -186,7 +185,7 @@ def _parse_loudnorm_json(lines):
         }
     except (KeyError, TypeError, ValueError) as e:
         raise RuntimeError(
-            "normalize_audio(mode='linear'): ラウドネス測定の結果を読めません: "
+            "normalize_audio(): ラウドネス測定の結果を読めません: "
             f"{raw!r}") from e
 
 
@@ -254,7 +253,7 @@ def _ensure_linear_gain(project, output_path, timeout):
     measured = _read_measurement(path)
     cached = measured is not None
     if not cached:
-        print("ラウドネス測定（normalize_audio mode='linear'）: "
+        print("ラウドネス測定（normalize_audio）: "
               "音声だけを全編1回流して統合ラウドネスを測ります")
         if project._verbose():  # SCRIPTVEDIT_VERBOSE=1（本レンダのコマンド表示と同じ扱い）
             print(f"  ffmpeg {' '.join(str(a) for a in cmd[1:])}")
@@ -262,7 +261,7 @@ def _ensure_linear_gain(project, output_path, timeout):
         # 親へは流さない。失敗時は FFmpegError が stderr 末尾の原因行を載せる。
         tail = _run_ffmpeg(
             cmd, timeout=timeout, echo=False,
-            context="normalize_audio(mode='linear') のラウドネス測定"
+            context="normalize_audio() のラウドネス測定"
                     "（音声のみ・全編・null 出力）")
         measured = _parse_loudnorm_json(tail)
         _atomic_write_text(
@@ -288,7 +287,7 @@ def _ensure_linear_gain(project, output_path, timeout):
     print(line)
     if capped:
         _warn(project,
-              f"normalize_audio(mode='linear', limiter=False): true peak を"
+              f"normalize_audio(limiter=False): true peak を"
               f" {opts['true_peak']} dBTP 以下に保つため増幅を {gain:+.2f} dB に"
               f"抑えました。統合ラウドネスは目標 {target} LUFS より約"
               f" {float(target) - integrated - gain:.2f} LU 低くなります"

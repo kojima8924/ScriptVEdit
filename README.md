@@ -1549,8 +1549,6 @@ proof.time(3) <= move(x=0.5, y=0.5, anchor="center") & scale(lambda u: lerp(0.8,
 
 ```python
 p.normalize_audio(target=-14, true_peak=-1.5, limiter=True, sample_rate=48000)
-# loudnorm → 48kHz化 → 最終ピークリミッター（mode="dynamic"。既定）
-p.normalize_audio(-14, mode="linear")
 # 音声だけ全編を1回測る → 一定の増幅 → 48kHz化 → 最終ピークリミッター（BGM がポンピングしない）
 
 bgm <= loop() & duck_under(narration, ratio=8)   # ループ + 自動ダッキング（time() は呼ばない）
@@ -1599,11 +1597,9 @@ viz = audio_viz("bgm.mp3", kind="waves", color="cyan") # 波形/スペクトル�
     （「最初の周の前半」の後に「前の周の終わりを fade out・次の周の頭を fade in して重ねた1周期」を繰り返す）なので、
     メモリは引数なしの `loop()` と同程度で、周の数が増えてもフィルタグラフは大きくならない
 - `audio_sequence` は連結後の実尺を返却Objectの`duration`へ自動設定する。`Narration`を直接渡すと字幕もcrossfade込みで並び、返却Objectの数値`@`配置へ追従する。追加の`.time(total)`は不要
-- `normalize_audio(target=-14, *, true_peak=-1.5, lra=11, limiter=True, sample_rate=48000, mode="dynamic")` は最終音声へ正規化、サンプルレート確定、任意のピークリミッター（`alimiter`。look-ahead 5ms）を順に適用する。`true_peak`は最終lossy出力の目標で、AAC/Opus再上昇向けに内部で0.5dBの余裕を確保する。WebM/Opusの出力レートは48kHz固定
-- **`mode` は正規化の方式**:
-  - `"dynamic"`（既定）… 測定値を渡さない1パスの `loudnorm`。3秒窓の短期ラウドネスを目標へ寄せ続けるので、**声の無い区間の BGM が膨らみ、声が入ると沈む（ポンピング）**。実測（静かな BGM -36.5 LUFS の区間 + 声 -20.8 LUFS の区間、目標 -14）: 区間の音量差が 15.8dB → 1.4dB に潰れ、BGM だけの区間が -14.7 LUFS まで持ち上がる
-  - `"linear"` … 本レンダの前に、同じ音声グラフを**音声だけ・全編・null 出力で1回流して**統合ラウドネスと true peak を測り（`loudnorm=print_format=json`）、`volume=<target − 測定値>dB` → `aresample` → `alimiter` で仕上げる。動的な `loudnorm` は通さないので、**区間どうしの音量差がそのまま保たれる**（同じ素材で 15.8dB → 15.7dB、統合 -14.1 LUFS、true peak -1.9dBTP）。`lra` は使わない。ナレーション＋BGM の動画はこちらを推奨
-- `mode="linear"` の補足:
+- `normalize_audio(target=-14, *, true_peak=-1.5, limiter=True, sample_rate=48000)` は最終音声へ一定の増幅、サンプルレート確定、任意のピークリミッター（`alimiter`。look-ahead 5ms）を順に適用する。`true_peak`は最終lossy出力の目標で、AAC/Opus再上昇向けに内部で0.5dBの余裕を確保する。WebM/Opusの出力レートは48kHz固定
+- **正規化は「測定 → 一定の増幅」だけ**: 本レンダの前に、同じ音声グラフを**音声だけ・全編・null 出力で1回流して**統合ラウドネスと true peak を測り（`loudnorm=print_format=json`）、`volume=<target − 測定値>dB` → `aresample` → `alimiter` で仕上げる。動的な `loudnorm` は通さないので、**区間どうしの音量差がそのまま保たれる**（静かな BGM -36.5 LUFS の区間 + 声 -20.8 LUFS の区間、目標 -14 の実測: 区間差 15.8dB → 15.7dB、統合 -14.1 LUFS、true peak -1.9dBTP）。以前の既定だった1パスの `loudnorm`（短期ラウドネスを寄せ続け、声の無い区間の BGM を持ち上げる。同じ素材で区間差が 1.4dB に潰れた）と、その `mode`・`lra` の引数は無い（渡すと `TypeError`）
+- 補足:
   - 測定結果は `__cache__/artifacts/loudness/<鍵>.json` に保存し、**音声グラフと音声素材が同じなら2回目以降は測り直さない**（映像だけ直した再レンダで全編を流さない）。鍵は測定コマンドから作る（素材は内容指紋）ので、`target` / `true_peak` / `limiter` / `sample_rate` を変えても測り直さない
   - **部分レンダ（`start` / `end`）・並列レンダ（`parallel=N`）も全編の測定値で増幅する**（BGM だけの窓を書き出しても、その窓だけで測って +20dB 持ち上げたりしない）。gif / webp / 連番PNG / サムネイル / 絵コンテなど音声を出さない出力と、音声の無いプロジェクトでは測定しない
   - `render(dry_run=True)` は測定しない。測定コマンドは戻り値の `cache` 側に「実行予定」として載り、`main` の増幅量は `volume=<MEASURED_GAIN>dB` と表記される（dry_run はキャッシュの有無に依存しない）
@@ -2356,9 +2352,9 @@ p.render("out.mp4", parallel=4)   # 4分割並列。未指定/1 なら従来ど�
   チャンク側では「背景PTSを +t0 シフト → 全フィルタ評価 → -t0 で戻す」だけで
   フィルタ文字列は全編レンダと同一のまま成立する。各オブジェクトは tpad 整列直後に
   `trim` で区間前のフレームを破棄し、区間に重ならないオブジェクトは入力ごと除外する
-- **音声は分割しない**: `loudnorm` / `duck_under` は全尺依存のため、音声は全編1本を
+- **音声は分割しない**: `normalize_audio` の測定 / `duck_under` は全尺依存のため、音声は全編1本を
   並行レンダし、concat 結果へ mux する（境界のサンプルずれも起きない）。
-  チャプター（marker）も mux 時に付与される。`normalize_audio(mode="linear")` の
+  チャプター（marker）も mux 時に付与される。`normalize_audio()` の
   増幅量はチャンクを起動する前に全編を測って決め、音声レグにも同じ値が入る
 - **出力の同一性**: フィルタ文字列が全編レンダと同一のため、エンコード前のフレームは
   一致する。最終出力は H.264 のレート制御が GOP 境界で変わるためビット同一には
@@ -2735,7 +2731,7 @@ mux」と同じ3段）。チャプター（`marker`）も mux 時に付く。
 p = Project()
 p.configure(width=1920, height=1080, fps=30)
 p.layer("audio.py")                 # 音声 Object（声・BGM・効果音）と marker だけ
-p.normalize_audio(mode="linear")
+p.normalize_audio()
 p.render("final.mp4", video_segments=["part1.mp4", "part2.mp4", "part3.mp4"])
 ```
 
@@ -2747,14 +2743,14 @@ p.render("final.mp4", video_segments=["part1.mp4", "part2.mp4", "part3.mp4"])
   1本レンダの出力と同じ枚数**（µs に切り捨てた総尺 × fps の四捨五入。総尺は音声側の尺。
   `ceil` ではない: 271.666667 秒・30fps なら 8151 ではなく 8150 枚）でなければ `ValueError`。再エンコードしないので、
   区間は同じ設定（同じ configure の Project）で書き出すこと
-- `normalize_audio(mode="linear")` の増幅量は通常のレンダと同じ測定・同じ値
+- `normalize_audio()` の増幅量は通常のレンダと同じ測定・同じ値
 - 各区間の尺は probe したコマ数 / fps として結合する（区間の mp4 の尺がミリ秒へ丸まって
   いても後ろの区間はずれない）。区間に音声トラックがあっても映像は遅れない。結合した mp4 の
   映像の尺もコマ数 / fps ちょうどになる。区間を映像だけに写し直したり、movie timescale を
   変えて写し直したりする前処理は要らない
 - 音声レグは `__cache__/artifacts/audio_leg/<鍵>.m4a` に残り、音声グラフ・音声素材・
   `normalize_audio` の設定が同じなら次回は再利用する（映像の区間だけを直したときに音声を全編
-  レンダし直さない。linear の測定も走らない）。古いものは `python -m scriptvedit cache --gc` で消える
+  レンダし直さない。正規化の測定も走らない）。古いものは `python -m scriptvedit cache --gc` で消える
 - `dry_run` は `{"main": mux コマンド, "cache": {音声レグ: コマンド, 測定 JSON: 測定コマンド}}`
   （キャッシュが空なら何を実行するか。音声レグのキャッシュがあっても同じ）。
   concat リストは `__cache__/work/segments_<鍵>/` に置き、mux の後に消す

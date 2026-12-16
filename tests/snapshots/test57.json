@@ -16,7 +16,7 @@
     "-i",
     "__cache__/artifacts/sfx/816ec1640f8d0d7c.m4a",
     "-filter_complex",
-    "[1:a]atrim=duration=3,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[2:a]atrim=duration=4,asetpts=PTS-STARTPTS,adelay=3000:all=1,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a1];[a0][a1]amix=inputs=2:normalize=0[aout];[aout]loudnorm=I=-14:TP=-2.0:LRA=11[aout_ln];[aout_ln]aresample=48000[aout_sr];[aout_sr]alimiter=limit=0.794328235:attack=5:release=50:level=0:latency=1[aout_lim]",
+    "[1:a]atrim=duration=3,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[2:a]atrim=duration=4,asetpts=PTS-STARTPTS,adelay=3000:all=1,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a1];[a0][a1]amix=inputs=2:normalize=0[aout];[aout]volume=<MEASURED_GAIN>dB[aout_gain];[aout_gain]aresample=48000[aout_sr];[aout_sr]alimiter=limit=0.794328235:attack=5:release=50:level=0:latency=1[aout_lim]",
     "-map",
     "0:v",
     "-map",
@@ -79,6 +79,33 @@
       "-t",
       "3.858005",
       "__cache__/artifacts/sfx/816ec1640f8d0d7c.m4a"
+    ],
+    "__cache__/artifacts/loudness/753cdfe3a8556e05.json": [
+      "ffmpeg",
+      "-hide_banner",
+      "-nostdin",
+      "-y",
+      "-loglevel",
+      "info",
+      "-nostats",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=black:s=16x16:d=0.1:r=30",
+      "-i",
+      "__cache__/artifacts/aseq/d78ad7a9b8aa2dd1.m4a",
+      "-i",
+      "__cache__/artifacts/sfx/816ec1640f8d0d7c.m4a",
+      "-filter_complex",
+      "[1:a]atrim=duration=3,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[2:a]atrim=duration=4,asetpts=PTS-STARTPTS,adelay=3000:all=1,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a1];[a0][a1]amix=inputs=2:normalize=0[aout];[aout]loudnorm=print_format=json[ameas]",
+      "-map",
+      "[ameas]",
+      "-vn",
+      "-f",
+      "null",
+      "-t",
+      "7",
+      "-"
     ]
   }
 }

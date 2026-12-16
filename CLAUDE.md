@@ -238,7 +238,7 @@ pad（SEGVバリア, §4.1）が付かないコマンドになる。**formula + 
 | web Object | `project.py` の `_collect_web_cmds` |
 | レイヤーキャッシュ | `layercache.py` の `_collect_cache_cmds`（生成は `cache='make'` のときだけ。存在は見ない） |
 | compute / from_project / xfade 生成物 | `objects.py` の `compute` / `from_project`、`media.py` の `_finalize_generated_object` |
-| ラウドネス測定（`normalize_audio(mode="linear")`） | `loudness.py` の `_collect_loudness_cmds`（測定結果 JSON の有無は見ない） |
+| ラウドネス測定（`normalize_audio()`） | `loudness.py` の `_collect_loudness_cmds`（測定結果 JSON の有無は見ない） |
 | `stills()` / `frames()` の動画（図解アニメの `framekit.build`・Blender の切り絵 `puppet_clip()` も） | `stillseq.py` の `_finalize_hold_object`（dry_run 分岐が存在チェックより前。`frames()` の `draw` は dry_run では呼ばない。`puppet_clip()` は dry_run で Blender を起動せず、連番 PNG を書く Blender のコマンドも cache 側に載せる） |
 | 区間結合（`render(video_segments=)`）の音声レグ | `segments.py` の `_collect_segments_cmds`（音声レグは `__cache__/artifacts/audio_leg/<鍵>.m4a`、concat リストは `__cache__/work/segments_<鍵>/` の決定的な名前。音声レグのキャッシュ・作業ディレクトリの有無は見ない） |
 | 段階的な書き出しの区間（`render(incremental=True)`） | `increment.py` の `_collect_increment_cmds`（ほかの経路の収集の後に、全区間 `__cache__/artifacts/vseg/<鍵>.mp4`・区間で切り出した列（`stills/`）・最後のコマの .mov（`frames/`）・音声レグを載せ、main は結合と mux。concat リストは `__cache__/work/increment_<鍵>/`。区間・生成物の有無は見ない） |
@@ -249,7 +249,7 @@ compute / from_project / xfade の経路だけが存在チェックを dry_run �
 現在は全経路が揃っており、`tests/test_compute_cache_path.py` が
 **cold と warm の dry_run 出力が完全一致すること**を検証している。
 
-**`normalize_audio(mode="linear")` の増幅量だけは dry_run の main に実値が入らない。**
+**`normalize_audio()` の増幅量だけは dry_run の main に実値が入らない。**
 増幅量は測定パス（音声だけ・全編・null 出力の ffmpeg）を実行して初めて決まり、dry_run は
 測定しないので、main の正規化は `volume=<MEASURED_GAIN>dB`（`loudness.py` の
 `_LINEAR_GAIN_PLACEHOLDER`）と表記する。測定パスのコマンドは cache 側に
@@ -662,7 +662,7 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
 `_build_ffmpeg_cmd` の音声チェーンは `audiograph.py`（project を第1引数に取る自由関数。import は
 project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_cmd` は `_audio_inputs`（音声専用入力）と
 `_build_audio_graph`（filter_complex の部品と -map する出力ラベル）を呼ぶだけ。本レンダ・並列レンダと区間結合の
-音声レグ（`_audio_only_render`）・linear の測定パス（`_loudness_measure_render`）がここを通る。中は段ごとの関数:
+音声レグ（`_audio_only_render`）・正規化の測定パス（`_loudness_measure_render`）がここを通る。中は段ごとの関数:
 `_duck_plans`（検出用枝の計画）→ `_object_chains`（Object ごとの loop → 前処理 → 音声 Effect → adelay → mute →
 `_MIX_AUDIO_FORMAT`。ラベル `[aK]`）→ `_duck_graph`（`[duckK]` へ置き換え）→ `_mix_labels`（amix）→
 `_normalize_tail`（測定フィルタか正規化 → aresample → alimiter）。loop の補助（`_build_aloop_filter`・
@@ -722,11 +722,13 @@ project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_c
   `from_project` は duck_under を含むサブプロジェクトだけ `audio_graph=5`。回帰は `tests/test_duck_tail.py`。
 - 48000 は `normalize_audio()` の `sample_rate` 既定値・libopus の固定値と同じ。
 
-### `normalize_audio(mode="linear")` は測定パス → 一定の増幅（`loudness.py`）
+### `normalize_audio()` は測定パス → 一定の増幅だけ（`loudness.py`）
 
-`mode="dynamic"`（既定）は測定値を渡さない1パスの `loudnorm` で、短期ラウドネスを
-目標へ寄せ続けるため、声の無い区間の BGM が膨らみ声が入ると沈む（ポンピング。
-実測で区間差 15.8dB → 1.4dB）。`mode="linear"` は次の2段:
+`normalize_audio(target=-14, *, true_peak=-1.5, limiter=True, sample_rate=48000)`。
+測定値を渡さない1パスの `loudnorm`（旧 `mode="dynamic"`。短期ラウドネスを目標へ寄せ続け、
+声の無い区間の BGM が膨らみ声が入ると沈む。実測で区間差 15.8dB → 1.4dB）は audio M4 で
+消し、`mode`・`lra` も引数ごと消した（渡すと TypeError。受けて置き換える口は作らない）。
+正規化は次の2段だけ:
 
 1. **測定パス**: `_build_ffmpeg_cmd` を `_loudness_measure_render=True` で呼び（音声グラフは `audiograph.py`）、
    本レンダと同じ音声グラフの末尾に `loudnorm=print_format=json` を付けて
@@ -749,8 +751,9 @@ project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_c
 - 測定結果の鍵は**測定コマンドそのもの**（入力は `_src_signature`）。映像だけの Object は
   測定コマンドに入れない。`target` / `true_peak` / `limiter` / `sample_rate` は測定コマンドに
   現れないので、変えても測り直さない（同一出力なら同一鍵の逆で、同一測定なら同一鍵）。
-- `from_project` の署名は効く設定だけ: dynamic は mode 導入前と同じ文字列、linear は
-  `lra` を外して `mode` を足す（`objects.py`）。
+- `from_project` の署名は audio M4 の前の `mode="linear"` と同じ文字列（`true_peak`・`limiter`・
+  `sample_rate`・`mode='linear'` の順。`objects.py`）。旧 linear の webm は命中し、旧 dynamic の
+  webm は署名が違うので外れる（`audio_graph` は上げていない）。
 - ピークの多い素材を大きく持ち上げると、リミッターが削る分だけ統合ラウドネスが目標より
   低くなる（実測: TTS の声＋BGM を +8.8dB、ピークを最大 5dB 抑えて -14.46 LUFS）。
   **補正の再測定はしていない**（仕様は「target − 測定値」の一定増幅）。
@@ -759,7 +762,7 @@ project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_c
 
 - **render の外**（`p.audit(source=…)` を呼んだときだけ）で測る。dry_run の収集経路には載せない。source なしの
   `p.audit()`・`render(strict=True)` は系列の JSON を読まず ffmpeg も起動しない（JSON の有無で指摘が変わらない。
-  `tests/test_audio_measure.py` が測定の関数を差し替えて見張る）。linear の測定パスと JSON は変えていない。
+  `tests/test_audio_measure.py` が測定の関数を差し替えて見張る）。正規化の測定パスと JSON は変えていない。
 - `audit_project(project, *, transparent=False, source=None)` が計画の点検の後・`_finish`（levels）の前に
   `_audit_audio_measured(project, source, findings)` を呼ぶ: ①`loudness._measure_source`（source の音声に
   `loudnorm=print_format=json`。毎回・鍵なし。無い → FileNotFoundError、音声が無い → ValueError）
@@ -797,7 +800,7 @@ project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_c
   `afade` は標本ごとに利得を計算するので、§4.9 の音声フレームの粒度の問題は無い。
 - `tail="auto"` の減衰の始まりは `audio.py` の `_measure_loop_decay`（8kHz モノラル s16 へデコードし、
   0.5 秒窓の二乗和を整数で比べる。numpy に依存しない）。**測定は dry_run でも行う**
-  （`normalize_audio(mode="linear")` のような表記 `<MEASURED_…>` にしない）。値は素材の内容だけで
+  （`normalize_audio()` のような表記 `<MEASURED_…>` にしない）。値は素材の内容だけで
   決まる決定的な関数なので、cold / warm で main が変わらず、検証（区間がつなぎの2倍以下なら
   ValueError）も dry_run で効く。結果 JSON（`__cache__/artifacts/loop_decay/<鍵>.json`。鍵は
   `_src_signature` と測り方の定数・`_LOOP_DECAY_VER`）は命中ガードつき（原子的に書き、壊れていれば
@@ -817,7 +820,7 @@ project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_c
   ほかに書かない）。区間は値で並べ替えるので、書き方・積む順・`@` に依らず同じ式（数は小数6桁）。
 - 音声チェーンの **adelay の後・形式統一の前**に `asetpts=N/SR/TB` → `aeval='val(ch)*(式)':c=same` を置く
   （式の t はタイムラインの秒）。mute の無い Object には何も足さない（`_build_mute_filters` は空）。
-  本レンダ・並列レンダと区間結合の音声レグ・linear の測定パスが同じ `_build_ffmpeg_cmd`（→ `audiograph.py`）を通る。
+  本レンダ・並列レンダと区間結合の音声レグ・正規化の測定パスが同じ `_build_ffmpeg_cmd`（→ `audiograph.py`）を通る。
 - **volume（eval=frame）にしない**: 256 サンプルに刻んでも 10ms のランプが2段の段差になりクリックが出る
   （§4.9）。aeval は標本ごとに評価するので、式は「ランプを含む効く範囲の端」で時間を割った
   `if(lt(t, 境目))` の二分木にし、各小区間には効く区間の項だけの `min` を置く（区間 200 個でも浅い）。
@@ -1480,7 +1483,7 @@ segments → parallel の一方向で、逆向きにしない）。
   区間は同じ設定で書き出されている必要がある（SPS が違うと mp4 の avcC が先頭のものになる）。
   dry_run は probe しない。
 - 音声は並列レンダと同じ音声レグ（`_build_ffmpeg_cmd` の音声専用経路。音声グラフは `audiograph.py`）で、
-  `normalize_audio(mode="linear")` の増幅も `_ensure_linear_gain` 経由の同じ値。測定パスは
+  `normalize_audio()` の増幅も `_ensure_linear_gain` 経由の同じ値。測定パスは
   cache 側に載る。チャプターは mux 時に付与。出力は `_unique_tmp_path` → `os.replace`。
 - **区間・チャンクの取り込みの3つの手当て**（`parallel.py` の `_write_concat_list` /
   `_build_concat_mux_cmd`。並列レンダのチャンクの結合と共通。外さないこと）:
@@ -1507,7 +1510,7 @@ segments → parallel の一方向で、逆向きにしない）。
   命中扱いにしない。再生成に全編の音声レンダが要るので命中ガードを置いてよい側。§5
   「キャッシュ書き込みは原子的に」）。鍵（`_audio_leg_key`）は音声レグのコマンドの `-i` の直後を
   `_src_signature` にし、出力を除いたもの（render_key と同じ作法）。増幅量は dry_run と同じ表記
-  `<MEASURED_GAIN>dB` のまま入れ、linear の `target` / `true_peak` / `limiter` を足す（増幅量は
+  `<MEASURED_GAIN>dB` のまま入れ、正規化の `target` / `true_peak` / `limiter` を足す（増幅量は
   これらと測定値で決まり、測定値は音声グラフと素材で決まる。limiter=False の true_peak は増幅の
   上限にだけ効き、コマンドには現れない）。表記のまま組むために、実レンダでも `Project._gain_placeholder_render`
   を立てた間だけ `audiograph._normalize_tail` が表記を許す（組んだコマンドは実行しない）。
@@ -1577,7 +1580,7 @@ increment → segments・parallel の一方向（逆向きにしない。wherema
   命中した区間・書き出した区間が使う切り出した生成物は `cache._touch_hit`（mtime を今に。`cache --gc` 対策）。
   命中した区間に映る Object のチェックポイントは実行も touch もしない（区間に焼き込まれている。gc で消えたら
   書き出し直すときに作る）。例外は2つ: `cache='make'` のレイヤーの Object（レイヤーの webm を最後に焼くので
-  区間の命中に依らず実行する）と、音声レグが外れたときの音声つきの Object（音声レグと linear の測定パスは
+  区間の命中に依らず実行する）と、音声レグが外れたときの音声つきの Object（音声レグと正規化の測定パスは
   映像入力の添字を保つためにチェックポイントを `-i` に入れるので、gc で消えたまま組むと入力を開けずに落ちた）。
   **鍵は実レンダでも dry_run の規則で取る**（`_plan` が `project._dry_run` を立てた間に `_segment_cmd` を組む）。
   `__cache__` の生成物の寸法は dry_run では不明扱い・実レンダでは在れば probe されるので、立てないと live の

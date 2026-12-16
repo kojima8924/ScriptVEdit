@@ -4,7 +4,7 @@
 - 形（dry_run）: 数値・アンカー名・Cue のどれで書いても、積む順・@ を変えても、解いた秒が
   同じなら aeval の式が文字列まで同じ。語りの文を変えると、語の Cue で書いた谷が語と同じ秒だけ
   動く。mute を使わない音声のチェーンには何も足さない。並列レンダの音声レグ・区間結合の音声レグ・
-  normalize_audio(mode="linear") の測定パスに同じ式が入る。cold / warm の dry_run が同じ。
+  normalize_audio() の測定パスに同じ式が入る。cold / warm の dry_run が同じ。
 - 計画の点検（p.audit()）: 無音（db=None）の区間の重なりを数えない。実尺より後ろが全部無音なら
   bgm-too-short を出さない。mute を持つ音声は BGM 役。
 - viz: p.inspect() の文字のレポートに解いた区間が出る（Cue のアドレスを出さない）。
@@ -205,7 +205,7 @@ def test_audio_legs_and_measure_carry_the_same_filter(tmp_path):
     body = (f"bgm = Object('{wav}')\nbgm._has_audio = True\nbgm.time(6)\n"
             "bgm <= mute(2, 3, db=-12, fade=0.5) & mute(5, fade=1)\n")
     p = _project(tmp_path, [("l.py", body)])
-    p.normalize_audio(mode="linear")
+    p.normalize_audio()
     res = p.render(str(tmp_path / "out.mp4"), dry_run=True)
     main_ae = _aeval(res["main"])
     assert len(main_ae) == 1
@@ -217,7 +217,7 @@ def test_audio_legs_and_measure_carry_the_same_filter(tmp_path):
     seg = tmp_path / "seg_0.mp4"
     seg.write_bytes(b"")
     p2 = _project(tmp_path, [("l2.py", body)])
-    p2.normalize_audio(mode="linear")
+    p2.normalize_audio()
     res2 = p2.render(str(tmp_path / "out2.mp4"), dry_run=True, video_segments=[str(seg)])
     legs = [c for k, c in res2["cache"].items() if k.endswith(".m4a")]
     assert len(legs) == 1 and _aeval(legs[0]) == main_ae

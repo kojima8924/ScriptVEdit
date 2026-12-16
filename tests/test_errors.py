@@ -1998,16 +1998,20 @@ def check_normalize_audio_range():
         return (True, msg) if "target" in msg else (False, msg)
 
 
-def check_normalize_audio_bad_mode():
-    """normalize_audio: mode が dynamic / linear 以外 → 候補つき ValueError"""
-    p = _mk_project()
-    try:
-        p.normalize_audio(-14, mode="liner")  # linear の綴り間違い
-        return False, "例外が発生しませんでした"
-    except ValueError as e:
-        msg = str(e)
-        ok = "mode" in msg and "'dynamic'" in msg and "もしかして: linear" in msg
-        return (ok, msg)
+def check_normalize_audio_removed_args():
+    """normalize_audio: 消した mode・lra（audio M4）を渡すと TypeError"""
+    msgs = []
+    for kw in ({"mode": "linear"}, {"lra": 11}):
+        p = _mk_project()
+        try:
+            p.normalize_audio(-14, **kw)
+            return False, f"{kw} で例外が発生しませんでした"
+        except TypeError as e:
+            msg = str(e)
+            if next(iter(kw)) not in msg:
+                return False, msg
+            msgs.append(msg)
+    return True, " / ".join(msgs)
 
 
 def check_text_drawtext_in_cmd():
@@ -2089,7 +2093,7 @@ def check_typewriter_counter_border_in_cmd():
 
 
 def check_loudnorm_in_cmd():
-    """normalize_audio: 生成コマンドに loudnorm が出ること"""
+    """normalize_audio: main は一定の増幅（表記）で、測定の loudnorm は cache 側に出ること"""
     layer_code = (
         "from scriptvedit import *\n"
         "bgm = Object(asset(\"audio/bgm_loop.mp3\"))\n"
@@ -2104,7 +2108,11 @@ def check_loudnorm_in_cmd():
         p.layer(tmp, priority=0)
         cmd = p.render("_tmp.mp4", dry_run=True)
         s = " ".join(cmd["main"])
-        return (True, "loudnorm 出力OK") if "loudnorm=I=-16" in s else (False, "loudnorm欠落")
+        if "volume=<MEASURED_GAIN>dB" not in s or "loudnorm" in s:
+            return False, "main の増幅の表記が無い（または loudnorm が残る）"
+        measured = [c for c in cmd["cache"].values()
+                    if "loudnorm=print_format=json" in " ".join(c)]
+        return (True, "増幅の表記と測定コマンド OK") if measured else (False, "測定コマンド欠落")
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -4813,7 +4821,7 @@ ALL_TESTS = [
     ("audio_viz 不正kind", check_audio_viz_bad_kind),
     ("audio_viz ソース不在", check_audio_viz_missing_source),
     ("normalize_audio 範囲外", check_normalize_audio_range),
-    ("normalize_audio 不正mode", check_normalize_audio_bad_mode),
+    ("normalize_audio 消した引数", check_normalize_audio_removed_args),
     ("text drawtext出力", check_text_drawtext_in_cmd),
     ("text 縁取り・影出力", check_text_border_shadow_in_cmd),
     ("text 既定で縁取り・影なし", check_text_default_no_border_shadow),

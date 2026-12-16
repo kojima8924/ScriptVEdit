@@ -53,7 +53,7 @@ Object の分だけ実行する（_ensure_checkpoints(only=)）。区間は一�
 os.replace（stillseq._commit_verified）。区間・切り出した列・最後のコマの .mov の命中は「0 バイトで
 なく、コマ数が合う」とき（違えば作り直す）で、命中したら cache._touch_hit で mtime を更新する
 （命中した区間に映る Object のチェックポイントは触らない）。ただし音声レグが外れたときは、
-音声つきの Object のチェックポイントも実行する（音声レグと linear の測定パスは、映像入力の添字を
+音声つきの Object のチェックポイントも実行する（音声レグと正規化の測定パスは、映像入力の添字を
 保つためにそれを -i に入れる）。
 
 場面の終わりまで出る物は、閉区間の窓の境目の1枚で次の区間にも入る（中身を直すと次の区間の鍵も
@@ -682,7 +682,7 @@ def _render_incremental(project, output_path, timeout):
             need.update(id(o) for o in project.objects[i0:i1])
     work_dir, list_path, audio_path, meta_path, mux = _mux_plan(project, output_path, lay)
     if audio_path is not None and not _audio_leg_ok(audio_path):
-        # 音声レグ（と linear の測定パス）は、映像入力の添字を保つために音声つきの Object の
+        # 音声レグ（と正規化の測定パス）は、映像入力の添字を保つために音声つきの Object の
         # source（焼いたチェックポイント）も -i に入れる。区間が全部命中していても、音声レグを
         # 作り直すときはそのチェックポイントが要る（gc で消えていれば作り直す）
         need.update(id(o) for o, _p in plans if o.has_audio)

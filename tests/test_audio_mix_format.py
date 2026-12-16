@@ -221,7 +221,7 @@ def test_aformat_is_last_after_aloop_volume_and_adelay(tmp_path):
 
 @needs_ffmpeg
 def test_duck_under_sidechain_taps_before_format(tmp_path):
-    """sidechaincompress の本線・ミックス・loudnorm の入力は揃えた後の音声で、
+    """sidechaincompress の本線・ミックス・正規化（一定の増幅）の入力は揃えた後の音声で、
     検出用枝だけは揃える前（モノラルのまま）から取る"""
     mono = _mono24k(tmp_path)
     stereo = _stereo44k(tmp_path)
@@ -248,7 +248,7 @@ def test_duck_under_sidechain_taps_before_format(tmp_path):
     assert "[a1]asplit[dlen1][dmain1]" in parts
     assert "[dmainp1][dside1]sidechaincompress=" in graph
     assert "[a0][duck1]amix=inputs=2:normalize=0[aout]" in parts
-    assert "[aout]loudnorm=" in graph
+    assert "[aout]volume=<MEASURED_GAIN>dB" in graph
     # 最終SRは normalize_audio の既定（48000）＝混ぜる前の統一形式と同じ
     assert "aresample=48000" in graph
     assert cmd[cmd.index("-ar") + 1] == "48000"
@@ -257,13 +257,13 @@ def test_duck_under_sidechain_taps_before_format(tmp_path):
 
 @needs_ffmpeg
 def test_normalize_audio_single_input_uses_bracketed_label(tmp_path):
-    """単一音声 + normalize_audio でも loudnorm の入力はラベル付きチェーン"""
+    """単一音声 + normalize_audio でも増幅の入力はラベル付きチェーン"""
     mono = _mono24k(tmp_path)
     p = _mk()
     p.normalize_audio(-16)
     p.layer(_layer(tmp_path, f"voice = Object({mono!r})\n"))
     graph = _graph(p.render(str(tmp_path / "o.mp4"), dry_run=True)["main"])
-    assert graph.startswith(f"[1:a]{AF}[a0];[a0]loudnorm=I=-16")
+    assert graph.startswith(f"[1:a]{AF}[a0];[a0]volume=<MEASURED_GAIN>dB")
 
 
 @needs_ffmpeg

@@ -3,7 +3,7 @@
 
 `Project._build_ffmpeg_cmd` の音声チェーンを、文字列を1バイトも変えずに移したもの
 （refactor M4）。本レンダ・並列レンダと区間結合の音声レグ（`_audio_only_render`）・
-normalize_audio(mode="linear") の測定パス（`_loudness_measure_render`）が同じ
+normalize_audio() の測定パス（`_loudness_measure_render`）が同じ
 `_build_ffmpeg_cmd` → ここを通るので、音声グラフはこの1か所で組む。
 
 段の分け方（音の M3 の系列の測定は、最後のミックスを置き換えるだけで済むように）:
@@ -329,8 +329,7 @@ def _stem_taps(audio_objects, audio_labels, work_dir, filter_parts):
 def _normalize_tail(project, fmt, measure, audio_out, filter_parts):
     """normalize_audio: 正規化 → sample rate確定 → peak limiter。出力ラベルを返す。
 
-    正規化は mode="dynamic" なら loudnorm、"linear" なら測定済みの
-    一定の増幅（volume=<増幅>dB）。リサンプルは補間により新しい
+    正規化は測定済みの一定の増幅（volume=<増幅>dB）。リサンプルは補間により新しい
     ピークを作り得るため、リミッターを必ず最終sample rateの後段に置く。
     測定パス（loudness.py）では正規化の代わりに測定フィルタを付ける
     （測るのは正規化前のミックス。増幅量はその測定値から決まる）。
@@ -341,11 +340,7 @@ def _normalize_tail(project, fmt, measure, audio_out, filter_parts):
         audio_out = "[ameas]"
     elif project._loudnorm_target is not None and audio_out is not None:
         ln_in = audio_out
-        opts = project._loudnorm_options or {
-            "true_peak": -1.5, "lra": 11,
-            "limiter": False, "sample_rate": None,
-            "mode": "dynamic",
-        }
+        opts = project._loudnorm_options
         if (fmt["kind"] == "webm"
                 and opts["sample_rate"] not in (None, 48000)):
             raise ValueError(
@@ -363,30 +358,24 @@ def _normalize_tail(project, fmt, measure, audio_out, filter_parts):
                 f"{opts['sample_rate']}。対応値: "
                 + ", ".join(str(v) for v in sorted(aac_sample_rates)))
         # AAC/Opusの量子化でtrue peakがわずかに再上昇するため、
-        # ユーザー指定は最終出力目標とし、loudnorm/limiterには
+        # ユーザー指定は最終出力目標とし、増幅の上限/limiterには
         # 0.5dBのcodec headroomを確保する（loudness._processing_peak）。
         processing_peak = _processing_peak(opts["true_peak"])
-        if opts.get("mode", "dynamic") == "linear":
-            # 一定の増幅だけで目標へ合わせる（動的な loudnorm は通さない）。
-            # 増幅量は _ensure_linear_gain が本レンダの前に測定して決める。
-            # dry_run は測定しないので表記（volume=<MEASURED_GAIN>dB）で置く
-            gain = project._linear_gain_db
-            if gain is None:
-                if not (project._dry_run or project._gain_placeholder_render):
-                    raise RuntimeError(
-                        "normalize_audio(mode='linear'): 増幅量を測定する前に"
-                        "本レンダのコマンドを組もうとしました（内部エラー。"
-                        "render() が _ensure_linear_gain を呼んでいません）")
-                gain_txt = _LINEAR_GAIN_PLACEHOLDER
-            else:
-                gain_txt = _format_gain_db(gain)
-            filter_parts.append(f"{ln_in}volume={gain_txt}[aout_gain]")
-            normalized = "[aout_gain]"
+        # 一定の増幅だけで目標へ合わせる（動的な loudnorm は通さない）。
+        # 増幅量は _ensure_linear_gain が本レンダの前に測定して決める。
+        # dry_run は測定しないので表記（volume=<MEASURED_GAIN>dB）で置く
+        gain = project._linear_gain_db
+        if gain is None:
+            if not (project._dry_run or project._gain_placeholder_render):
+                raise RuntimeError(
+                    "normalize_audio(): 増幅量を測定する前に"
+                    "本レンダのコマンドを組もうとしました（内部エラー。"
+                    "render() が _ensure_linear_gain を呼んでいません）")
+            gain_txt = _LINEAR_GAIN_PLACEHOLDER
         else:
-            filter_parts.append(
-                f"{ln_in}loudnorm=I={project._loudnorm_target}"
-                f":TP={processing_peak}:LRA={opts['lra']}[aout_ln]")
-            normalized = "[aout_ln]"
+            gain_txt = _format_gain_db(gain)
+        filter_parts.append(f"{ln_in}volume={gain_txt}[aout_gain]")
+        normalized = "[aout_gain]"
         if opts["sample_rate"] is not None:
             filter_parts.append(
                 f"{normalized}aresample={opts['sample_rate']}[aout_sr]")
