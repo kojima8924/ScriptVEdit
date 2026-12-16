@@ -114,9 +114,15 @@ obj = Object._bare(src, "text", has_video=True, has_audio=False)
 | M1 `Object._bare` | 小 | P0（base M2 が属性を足す前） |
 | M2 図の口と framekit の小物 | 小〜中 | P0（図を広げる段の前） |
 | M3 別名を消す | 小 | P0 |
-| M4 音声グラフ | 中 | P4（音 M1 の後、音 M3 の直前） |
+| M4 音声グラフ | 中 | P4（音 M1 の後、音 M3 の直前）。**実装済み**（下の「M4 で決めた細部」） |
 
 M1〜M3 は互いに独立（M0 の後）。
+
+### M4 で決めた細部（実装済み）
+- `audiograph.py`（project を第1引数に取る自由関数。import は project → audiograph の一方向、SCC の外）。`_build_ffmpeg_cmd` は `_audio_inputs`（音声を出す Object と、元素材から取る音声専用の入力）と `_build_audio_graph`（filter_complex の部品と -map する出力ラベル）を呼ぶだけ。部品は映像チェーンの部品の後ろへそのまま足す（並び順も文字列の一部）。
+- 中は段ごとの関数: `_duck_plans` → `_object_chains` → `_duck_graph` → `_mix_labels` → `_normalize_tail`。音の M3 の系列の測定は `_mix_labels` の代わりに組を分けて測る段を差し込めば済む形にした。
+- loop の補助（Project のメソッドだった `_build_aloop_filter`・`_loop_body_bounds`・`_loop_trim_duration`）も音声チェーンからだけ呼ばれるので移した（別名は残さない）。`_loop_trim_duration` の `max` は project.py と同じ `expr.max`。チャプター・draft・出力形式の引数（`_encode_args`・`_aac_audio_args`）は project.py に残した。
+- 確かめ方: 全スナップショットの spec（140）の dry_run の main・cache、並列のチャンク2つ・音声レグ・linear の測定パスのコマンドを移す前後で JSON に書き出し、バイト一致。project.py は 2686 行 → 2341 行。
 
 ## 9. やらないこと・後回し・ユーザに決めてもらうこと
 やらない: compose.py、`cache._artifact_action`、manifest の説明の二重書き消し、cmap の読み取りの統合、属性の代入の見張り、`__slots__`、図の自動の尺の統一、`_Renderer` の基底クラス、pytest-xdist。

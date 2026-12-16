@@ -5,7 +5,7 @@ dynamic（既定）は測定値を渡さない1パスの loudnorm で、3秒窓�
 目標へ寄せ続ける。声の無い区間では BGM が持ち上がり、声が入ると沈む
 （ポンピング）。linear は次の2段で、区間どうしの音量差を変えない:
 
-1. 測定パス: 本レンダと同じ音声グラフ（_build_ffmpeg_cmd の音声チェーン）を
+1. 測定パス: 本レンダと同じ音声グラフ（audiograph.py。_build_ffmpeg_cmd から呼ぶ）を
    音声だけ・全編・null 出力で1回流し、ミックス結果の統合ラウドネスと
    true peak を loudnorm の print_format=json で測る。
 2. 本レンダ: 一定の増幅 volume=(target - 測定値)dB → aresample → alimiter。

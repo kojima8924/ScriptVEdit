@@ -2818,14 +2818,15 @@ key = p.render_key("final.mp4")     # 16桁。出力が同じになるレンダ�
 
 ### ディレクトリ構成
 
-本体は `src/scriptvedit/` の66モジュール（合計約5.7万行）のパッケージ。
+本体は `src/scriptvedit/` の70モジュール（`effects/`・`filters/` の中を含め、`__init__.py`・`__main__.py` を除いた .py の数。合計約6.6万行）のパッケージ。
 
 ```
 ScriptVEdit/
-├── src/scriptvedit/     パッケージ本体（66モジュール）
+├── src/scriptvedit/     パッケージ本体（70モジュール）
 │   ├── project.py       Project / render / ffmpegコマンド構築
 │   ├── checkpoint.py    チェックポイント計画・ベイク（project から抽出した自由関数）
 │   ├── layercache.py    レイヤーキャッシュの鮮度判定・生成・再生
+│   ├── audiograph.py    音声グラフ（_build_ffmpeg_cmd の音声チェーン。project を受ける自由関数）
 │   ├── parallel.py preview.py  時間分割並列レンダ / thumbnail・storyboard
 │   ├── segments.py      書き出し済みの映像区間の結合（render(video_segments=)）
 │   ├── increment.py     段階的な書き出し（render(incremental=True)。場面で切った区間の鍵と書き出し）

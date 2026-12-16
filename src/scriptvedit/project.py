@@ -20,17 +20,16 @@ from scriptvedit.context import (
 )
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
-from scriptvedit.audio import _duck_targets, _measure_loop_decay, _probe_audio_length
-from scriptvedit.cache import _FFP_MEMO, _fold_time_effects, _is_cache_artifact_path, _is_pending_cache_path, _render_cmds_signature, _resolve_layer_cache_quality, _web_cache_path
+from scriptvedit.audiograph import _audio_inputs, _build_audio_graph
+from scriptvedit.cache import _FFP_MEMO, _is_pending_cache_path, _render_cmds_signature, _resolve_layer_cache_quality, _web_cache_path
 from scriptvedit.expr import Expr, _UValue, max, min
-from scriptvedit.ffmpeg import FFmpegError, _atomic_write_text, _decoder_input_args, _ffmpeg_available_encoders, _normalize_ffmpeg_cmd, _run_ffmpeg, _run_ffmpeg_to_cache, _unique_tmp_path
-from scriptvedit.filters.audio import _MIX_AUDIO_FORMAT, _SIDECHAIN_FORMAT, _SIDECHAIN_MIX_FORMAT, _build_audio_effect_filters, _build_audio_pre_filters, _build_mute_filters, _loop_crossfade_graph, _sidechain_hold_filter
+from scriptvedit.ffmpeg import FFmpegError, _atomic_write_text, _ffmpeg_available_encoders, _normalize_ffmpeg_cmd, _run_ffmpeg, _run_ffmpeg_to_cache, _unique_tmp_path
 from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_effect_filters, _fps_fraction, _build_input_args, _build_overlay_chain, _canvas_dims, _build_transform_filters, _get_base_dimensions, _optimize_filter_chain, _plan_placement, _unwrap_raw_stream_ref
 from scriptvedit.formula import _render_formula_png
 from scriptvedit.objects import Object, _web_frames_dir
 from scriptvedit.assets import resolve_layer_path
 from scriptvedit.plugins import _autoload_plugins
-from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORMALIZE_AUDIO_MODES, _PRESETS, _REMOVED_NAMES, _TERMINAL_TIMING_KEYS, _detect_media_type, _suggest_hint
+from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORMALIZE_AUDIO_MODES, _PRESETS, _REMOVED_NAMES, _TERMINAL_TIMING_KEYS, _suggest_hint
 from scriptvedit.timeline import (
     Cue, Pause, Scene, _AnchorMarker, _ScenePad, _abs_seconds, _anchor_definers, _anchor_hint,
     _check_until_zero_duration, _cue_sig, _item_anchor_bases, _offline_tag_owners,
@@ -43,7 +42,7 @@ from scriptvedit.params import (
 from scriptvedit.chapters import _chapters_metadata_path, _check_marker_anchors, _forget_layer_markers, _settle_layer_marker_cues, _write_chapters_metadata, export_chapters as _export_chapters_impl, export_metadata as _export_metadata_impl, marker as _marker_impl
 from scriptvedit.preview import storyboard as _storyboard_impl, thumbnail as _thumbnail_impl
 from scriptvedit.parallel import _parallel_chunk_bounds, _parallel_chunk_count, _render_parallel
-from scriptvedit.loudness import _LINEAR_GAIN_PLACEHOLDER, _LOUDNESS_MEASURE_FILTER, _collect_loudness_cmds, _ensure_linear_gain, _format_gain_db, _processing_peak
+from scriptvedit.loudness import _collect_loudness_cmds, _ensure_linear_gain
 from scriptvedit.wheremap import build as _timetable_build
 from scriptvedit.segments import _check_segments_objects, _check_segments_request, _collect_segments_cmds, _render_with_segments
 from scriptvedit.increment import _check_increment_request, _collect_increment_cmds, _render_incremental
@@ -1949,82 +1948,6 @@ class Project:
                            json.dumps(cache_meta, indent=2, ensure_ascii=False))
         print(f"  アンカー保存: {json_path}")
 
-    def _loop_trim_duration(self, obj, loop_effect):
-        """loop(until=...) の実効トリム尺を返す（until優先→duration→全体尺）"""
-        start = obj.start_time
-        until = loop_effect.params.get("until")
-        if until is not None:
-            return max(0.0, until - start)
-        if obj.duration is not None:
-            return obj.duration
-        total = self.duration or self._calc_total_duration()
-        return max(0.0, total - start)
-
-    def _build_aloop_filter(self, obj, loop_effect):
-        """aloop フィルタ文字列を構築（元素材長からループ用サンプル数を決定）。
-        aloopは無限ループ(loop=-1)し、後段のatrim/durationで尺を確定する。
-
-        probe 先は obj.source ではなく **obj.audio_source（元素材）**。
-        source はチェックポイントで `-an` の映像専用中間物へ差し替わりうるので、
-        そちらを見ると (a) 音声ストリームが無いので sample_rate が取れず、
-        (b) cold（未生成）と warm（実体化済み）で probe の成否が変わって
-        **dry_run の出力コマンドがキャッシュ状態に依存してしまう**
-        （CLAUDE.md §3「dry_run はキャッシュ状態に依存しない」の違反）。
-        音声は常に元素材から取るので、尺も SR も元素材を見るのが正しい。
-        """
-        audio_src = obj.audio_source
-        length = _probe_audio_length(audio_src)
-        # 実サンプルレートを取得（高SR素材でも1周期分を確実に確保するため）。
-        info = self._probe_media(audio_src)
-        sr = info.get("sample_rate") if info else None
-        if length and sr:
-            size = int(_math.ceil(length * sr)) + sr
-        elif length:
-            # SR不明時は大きめ（192kHz相当）で1周期分＋余裕を確保
-            size = int(_math.ceil(length * 192000)) + 192000
-        else:
-            size = 192000 * 60  # 取得不能時のフォールバック（約1分・192kHz相当）
-        return f"aloop=loop=-1:size={size}"
-
-    def _loop_body_bounds(self, obj, loop_effect):
-        """loop(crossfade=…) の各周で使う素材の区間 (head, body_end) を秒で返す。
-
-        tail="auto" は元素材の減衰の始まりを測る（audio._measure_loop_decay。dry_run でも
-        測る。値は素材の内容だけで決まり、測定済みかどうかでコマンドは変わらない）。
-        tail が秒なら「素材の長さ − tail」。素材は _build_aloop_filter と同じく
-        obj.audio_source（元素材）を見る。
-
-        __cache__ の生成物（audio_sequence / from_project 等）は cold の dry_run では
-        まだ無いので、測ると cold と warm でコマンドが食い違う。tail="auto" は拒否し、
-        秒の指定の長さは生成物の合成尺（Object._generated_length）から取る（probe しない）。
-        """
-        p = loop_effect.params
-        xf, tail, head = p["crossfade"], p["tail"], p["head"]
-        src = obj.audio_source
-        generated = _is_cache_artifact_path(src)
-        if tail == "auto":
-            if generated:
-                raise ValueError(
-                    "loop(crossfade=…, tail='auto'): 生成物（audio_sequence / "
-                    "from_project 等）の減衰は測れません（初回の dry_run ではまだ無いため）。"
-                    "tail=秒 で指定してください")
-            body_end = _measure_loop_decay(src)
-        else:
-            if generated:
-                length = getattr(obj, "_generated_length", None)
-            else:
-                length = _probe_audio_length(src)
-            if not length:
-                raise ValueError(
-                    f"loop(crossfade=…, tail={tail}): 素材の長さを取得できません: {src}")
-            body_end = float(length) - float(tail)
-        if body_end - head <= 2 * xf:
-            raise ValueError(
-                f"loop(crossfade={xf}): 各周で使う区間（head {head} 秒〜減衰の始まり"
-                f" {body_end:g} 秒）がクロスフェードの2倍より短い。crossfade を短くするか、"
-                f"head / tail を小さくしてください")
-        return head, body_end
-
     def _resolve_obj_duration(self, obj, fallback=5):
         """objのduration未設定/0のとき実長で補完（取得不能・0のときのみfallback）
 
@@ -2229,22 +2152,10 @@ class Project:
         n_inputs = 1 + len(sorted_objects)  # 背景キャンバス + オブジェクト入力
 
         # --- 音声入力 ---
-        # チェックポイントで source が中間物（-an の映像専用）へ差し替わった
-        # Object は、音声を元素材（audio_source）から取るため専用の入力を足す。
-        # こうしないと中間物に音声を焼き込む必要があり、その場合
-        # 「未生成(cold)＝音声なし／生成済み(warm)＝音声あり」とキャッシュの
-        # 有無で出力コマンドが変わる（_build_checkpoint_video_cmd の -an 参照）。
-        audio_objects = ([o for o in sorted_objects if o.has_audio]
-                         if fmt["has_audio"] else [])
-        audio_input_map = dict(input_map)  # obj id → 音声入力index（既定は映像と同じ）
-        for obj in audio_objects:
-            if obj.audio_source == obj.source:
-                continue
-            audio_input_map[id(obj)] = n_inputs
-            inputs.extend(_decoder_input_args(
-                obj.audio_source, _detect_media_type(obj.audio_source),
-                self.fps))
-            n_inputs += 1
+        # 元素材から音声を取る Object の音声専用の入力（audiograph._audio_inputs）
+        audio_objects, audio_input_map, audio_inputs, n_inputs = _audio_inputs(
+            self, sorted_objects, input_map, n_inputs, fmt)
+        inputs.extend(audio_inputs)
 
         # --- 映像チェーン ---
         current_base = "[0:v]"
@@ -2257,269 +2168,13 @@ class Project:
         filter_parts.extend(parts)
 
         # --- 音声チェーン ---
+        # 音声グラフは audiograph.py（本レンダ・音声レグ・測定パスで共通）。
         # サムネイル等の映像専用出力では音声枝を構築しない（audio_objects は
         # 入力構築の段で fmt["has_audio"] を見て決めてある）。構築だけして
         # -map しないと、loudnorm 等の終端が未接続になり ffmpeg が EINVAL で落ちる。
-        audio_out = None
-
-        if audio_objects:
-            audio_labels = []
-            # id(obj) → audio_labels内index（duck_underのother参照用）
-            idx_by_id = {id(obj): ai for ai, obj in enumerate(audio_objects)}
-            # duck_under の計画を先に立てる。検出用枝は相手の加工チェーンの
-            # 形式統一（_MIX_AUDIO_FORMAT）より**前**から asplit で取り出すので、
-            # チェーンを組む前に「どの相手から何本取るか」が決まっている必要がある。
-            # 揃えた後から取ると、モノラルのナレーションが各チャンネル -3dB の
-            # ステレオとして検出され、ダッキングが浅くなる（_SIDECHAIN_FORMAT 参照）。
-            duck_plans = []  # (ai, duck, 検出用枝ラベルのリスト)
-            side_taps = {}   # 相手の ai → そのチェーンから取り出す検出用枝ラベル
-            for ai, obj in enumerate(audio_objects):
-                duck = next(
-                    (e for e in obj.audio_effects if e.name == "duck_under"), None)
-                if duck is None:
-                    continue
-                others = _duck_targets(duck)
-                for other in others:
-                    if other is obj:
-                        raise ValueError("duck_under: other に自分自身は指定できません")
-                    if id(other) not in idx_by_id:
-                        raise ValueError(
-                            "duck_under: other が同じProjectの再生対象音声に含まれていません。"
-                            "other 側の音声が adelete 等で除外されていないか確認してください。")
-                if len(others) == 1:
-                    taps = [f"[dside_src{ai}]"]
-                else:
-                    taps = [f"[dside_src{ai}_{k}]" for k in range(len(others))]
-                for other, tap in zip(others, taps):
-                    side_taps.setdefault(idx_by_id[id(other)], []).append(tap)
-                duck_plans.append((ai, duck, taps))
-
-            for ai, obj in enumerate(audio_objects):
-                input_idx = audio_input_map[id(obj)]
-                dur = self._resolve_obj_duration(obj)
-                start = obj.start_time
-
-                a_filters = []
-                src_label = f"[{input_idx}:a]"
-                # loop（aloop）: atrim/adelayより前に置き、以降のトリムで尺を確定
-                loop_effect = next(
-                    (e for e in obj.audio_effects if e.name == "loop"), None)
-                if loop_effect is not None and loop_effect.params.get("crossfade"):
-                    # loop(crossfade=…): 周をクロスフェードでつなぐ部分グラフを前に置き、
-                    # その出力を以降のチェーンの入力にする（無限長。後段のトリムで尺を確定）
-                    head, body_end = self._loop_body_bounds(obj, loop_effect)
-                    parts, src_label = _loop_crossfade_graph(
-                        src_label, ai, head, body_end,
-                        loop_effect.params["crossfade"])
-                    filter_parts.extend(parts)
-                elif loop_effect is not None:
-                    a_filters.append(self._build_aloop_filter(obj, loop_effect))
-                # atrim/atempo前処理
-                a_pre = _build_audio_pre_filters(obj)
-                # 素材選択の atrim と表示尺のトリムは別。前処理後の上限が
-                # 表示尺以内と確定した場合だけ、従来どおり最終トリムを省く。
-                # 素材を probe せず無限長から畳み、cold/warm で判定を変えない。
-                has_explicit_atrim = any(
-                    e.name == "atrim" for e in obj.audio_effects)
-                audio_bound = _math.inf
-                for effect in obj.audio_effects:
-                    if effect.name == "atempo":
-                        # atempo は理論尺より数サンプル長く出ることがある。
-                        # 後続の atrim で再確定するまで上限不明として扱う。
-                        audio_bound = _math.inf
-                    else:
-                        audio_bound = _fold_time_effects(
-                            audio_bound, (effect,), audio=True)
-                if (obj.duration is not None
-                        and (not has_explicit_atrim or audio_bound > obj.duration)):
-                    # auto atrim は atempo（speed 追従含む）の後段に置く。
-                    # 先頭に前置すると atrim=(base/factor)→atempo=factor の順になり
-                    # 音声尺が base/factor² まで縮む不具合になるため末尾に回す。
-                    a_pre = a_pre + [f"atrim=duration={obj.duration}",
-                                     "asetpts=PTS-STARTPTS"]
-                # loop で until 指定かつ obj.duration 未設定なら until までトリム
-                if (loop_effect is not None and not has_explicit_atrim
-                        and obj.duration is None):
-                    lt = self._loop_trim_duration(obj, loop_effect)
-                    a_pre = [f"atrim=duration={lt}", "asetpts=PTS-STARTPTS"] + a_pre
-                a_filters.extend(a_pre)
-                # 音声エフェクト（avolume 等）
-                a_filters.extend(_build_audio_effect_filters(obj, dur))
-                # adelay（タイミングシフト）: all=1 で全チャンネルに適用（2ch前提を排除）
-                delay_ms = int(start * 1000)
-                if delay_ms > 0:
-                    a_filters.append(f"adelay={delay_ms}:all=1")
-                # mute（タイムラインの区間で下げる）: adelay の後なので式の t は
-                # タイムラインの秒（Object の開始が式に入らない）。mute が無ければ空
-                a_filters.extend(_build_mute_filters(self, obj))
-                # 形式の統一（48kHz・ステレオ・fltp）: 必ずチェーンの末尾に置く。
-                # amix / sidechaincompress の出力形式は先頭入力に従うため、
-                # 揃えずに混ぜるとモノラル 24kHz の TTS が先頭に来ただけで全体が
-                # モノラル化する（filters/audio.py の _MIX_AUDIO_FORMAT 参照）。
-                # 単一音声でも付ける（出力形式が素材次第で変わらないように）ので、
-                # 加工の無い生入力参照 [N:a] は作られず、常にラベル付きチェーンになる。
-                a_label = f"[a{ai}]"
-                taps = side_taps.get(ai)
-                if taps:
-                    # duck_under の相手: 形式統一の直前で検出用枝を分け、
-                    # ミックス用の枝だけを揃える（[N:a]…,asplit[apreK][検出用…];
-                    # [apreK]aformat…[aK]）。検出用枝は素材のチャンネル構成のまま。
-                    split = ("asplit" if len(taps) == 1
-                             else f"asplit={len(taps) + 1}")
-                    pre_label = f"[apre{ai}]"
-                    filter_parts.append(
-                        f"{src_label}{','.join(a_filters + [split])}"
-                        f"{pre_label}{''.join(taps)}")
-                    filter_parts.append(
-                        f"{pre_label}{_MIX_AUDIO_FORMAT}{a_label}")
-                else:
-                    a_filters.append(_MIX_AUDIO_FORMAT)
-                    filter_parts.append(
-                        f"{src_label}{','.join(a_filters)}{a_label}"
-                    )
-                audio_labels.append(a_label)
-
-            # duck_under（sidechaincompress）: other音声再生中に自音量を下げる。
-            # 検出用枝は上のチェーン構築で相手から取り出し済み（side_taps）。
-            for ai, duck, taps in duck_plans:
-                # sidechaincompress はサイドチェイン入力の EOF で
-                # メイン(BGM)も終端しうる。検出用枝のみ無音で
-                # 延長し、ナレーション終了後は原音量で継続させる。
-                p = duck.params
-                # hold（保持）: 検出用の枝を保持つきの包絡へ置き換える。包絡は
-                # 1本のモノラルで作るので、相手が1つでも 48kHz モノラルへまとめる。
-                # apad の**後**に置く（相手が止んだ後の無音の間も保持を数えるため）
-                hold = p.get("hold", 0)
-                hold_tail = ""
-                if hold:
-                    hold_tail = "," + _sidechain_hold_filter(
-                        p["threshold"], p["attack"], p["release"], hold)
-                if len(taps) == 1 and hold:
-                    filter_parts.append(
-                        f"{taps[0]}{_SIDECHAIN_MIX_FORMAT},apad{hold_tail}[dside{ai}]")
-                elif len(taps) == 1:
-                    # 相手が1つ: チャンネル構成は素材のまま、周波数だけ本線へ揃える
-                    filter_parts.append(
-                        f"{taps[0]}{_SIDECHAIN_FORMAT},apad[dside{ai}]")
-                else:
-                    # 複数の相手: 各検出用枝を 48kHz モノラルへダウンミックスしてから
-                    # amix(normalize=0) で1本へ合算し、同様に apad する
-                    # （normalize=0 なので各 other の音量はそのまま検出に効く。
-                    # 形式を揃えないと合算結果が先頭入力の形式に従い、並び順で
-                    # 検出レベルが変わる。_SIDECHAIN_MIX_FORMAT 参照）
-                    side_refs = []
-                    for k, tap in enumerate(taps):
-                        mono_ref = f"[dside_m{ai}_{k}]"
-                        filter_parts.append(
-                            f"{tap}{_SIDECHAIN_MIX_FORMAT}{mono_ref}")
-                        side_refs.append(mono_ref)
-                    filter_parts.append(
-                        f"{''.join(side_refs)}amix=inputs={len(side_refs)}"
-                        f":normalize=0,apad{hold_tail}[dside{ai}]")
-                # 本線の末尾を欠かさない（FFmpeg 8 の sidechaincompress は本線の EOF を
-                # 受けた時点で、検出用枝の届いていない分の本線を捨てて終わる。検出用枝が
-                # 遅れて届く（相手がまだ鳴っている・検出用枝の計算が重い）と、下げた音の
-                # 最後が実行ごとに不定に欠けた。実測で最大約 1.1 秒。docs/plan/area_audio.md の
-                # M0 の結果）。本線を apad で無限に延ばして EOF を渡さず、
-                # 長さは本線の写しを音量 0 にして amix(duration=first) の先頭に置いて
-                # 決める（amix は先頭入力の残りを出し切ってから終わる。0 を足すだけなので圧縮後の値は変わらない）
-                my_ref = audio_labels[ai]
-                filter_parts.append(
-                    f"{my_ref}asplit[dlen{ai}][dmain{ai}]")
-                filter_parts.append(
-                    f"[dmain{ai}]apad[dmainp{ai}]")
-                filter_parts.append(
-                    f"[dmainp{ai}][dside{ai}]sidechaincompress="
-                    f"threshold={p['threshold']}:ratio={p['ratio']}"
-                    f":attack={p['attack']}:release={p['release']}[dcomp{ai}]")
-                filter_parts.append(
-                    f"[dlen{ai}]volume=0[dzero{ai}]")
-                filter_parts.append(
-                    f"[dzero{ai}][dcomp{ai}]amix=inputs=2:duration=first"
-                    f":normalize=0[duck{ai}]")
-                audio_labels[ai] = f"[duck{ai}]"
-
-            if len(audio_labels) == 1:
-                # 各入力は必ず aformat 付きのラベル付きチェーンなので、
-                # 生入力参照（[N:a]）のブラケット外しは要らない
-                audio_out = audio_labels[0]
-            else:
-                amix_in = "".join(audio_labels)
-                audio_out = "[aout]"
-                filter_parts.append(
-                    f"{amix_in}amix=inputs={len(audio_labels)}:normalize=0{audio_out}"
-                )
-
-            # normalize_audio: 正規化 → sample rate確定 → peak limiter。
-            # 正規化は mode="dynamic" なら loudnorm、"linear" なら測定済みの
-            # 一定の増幅（volume=<増幅>dB）。リサンプルは補間により新しい
-            # ピークを作り得るため、リミッターを必ず最終sample rateの後段に置く。
-            # 測定パス（loudness.py）では正規化の代わりに測定フィルタを付ける
-            # （測るのは正規化前のミックス。増幅量はその測定値から決まる）。
-            if measure and audio_out is not None:
-                filter_parts.append(
-                    f"{audio_out}{_LOUDNESS_MEASURE_FILTER}[ameas]")
-                audio_out = "[ameas]"
-            elif self._loudnorm_target is not None and audio_out is not None:
-                ln_in = audio_out
-                opts = self._loudnorm_options or {
-                    "true_peak": -1.5, "lra": 11,
-                    "limiter": False, "sample_rate": None,
-                    "mode": "dynamic",
-                }
-                if (fmt["kind"] == "webm"
-                        and opts["sample_rate"] not in (None, 48000)):
-                    raise ValueError(
-                        "normalize_audio: WebMのlibopus音声は48kHz固定です。"
-                        "sample_rate=48000 または None を指定してください")
-                aac_sample_rates = {
-                    8000, 11025, 12000, 16000, 22050, 24000,
-                    32000, 44100, 48000, 64000, 88200, 96000,
-                }
-                if (fmt["kind"] == "h264"
-                        and opts["sample_rate"] is not None
-                        and opts["sample_rate"] not in aac_sample_rates):
-                    raise ValueError(
-                        "normalize_audio: AAC出力で未対応のsample_rateです: "
-                        f"{opts['sample_rate']}。対応値: "
-                        + ", ".join(str(v) for v in sorted(aac_sample_rates)))
-                # AAC/Opusの量子化でtrue peakがわずかに再上昇するため、
-                # ユーザー指定は最終出力目標とし、loudnorm/limiterには
-                # 0.5dBのcodec headroomを確保する（loudness._processing_peak）。
-                processing_peak = _processing_peak(opts["true_peak"])
-                if opts.get("mode", "dynamic") == "linear":
-                    # 一定の増幅だけで目標へ合わせる（動的な loudnorm は通さない）。
-                    # 増幅量は _ensure_linear_gain が本レンダの前に測定して決める。
-                    # dry_run は測定しないので表記（volume=<MEASURED_GAIN>dB）で置く
-                    gain = self._linear_gain_db
-                    if gain is None:
-                        if not (self._dry_run or self._gain_placeholder_render):
-                            raise RuntimeError(
-                                "normalize_audio(mode='linear'): 増幅量を測定する前に"
-                                "本レンダのコマンドを組もうとしました（内部エラー。"
-                                "render() が _ensure_linear_gain を呼んでいません）")
-                        gain_txt = _LINEAR_GAIN_PLACEHOLDER
-                    else:
-                        gain_txt = _format_gain_db(gain)
-                    filter_parts.append(f"{ln_in}volume={gain_txt}[aout_gain]")
-                    normalized = "[aout_gain]"
-                else:
-                    filter_parts.append(
-                        f"{ln_in}loudnorm=I={self._loudnorm_target}"
-                        f":TP={processing_peak}:LRA={opts['lra']}[aout_ln]")
-                    normalized = "[aout_ln]"
-                if opts["sample_rate"] is not None:
-                    filter_parts.append(
-                        f"{normalized}aresample={opts['sample_rate']}[aout_sr]")
-                    normalized = "[aout_sr]"
-                if opts["limiter"]:
-                    # alimiter.limit は dB ではなく線形振幅で受け取る。
-                    limit = 10 ** (processing_peak / 20.0)
-                    filter_parts.append(
-                        f"{normalized}alimiter=limit={limit:.9f}"
-                        ":attack=5:release=50:level=0:latency=1[aout_lim]")
-                    normalized = "[aout_lim]"
-                audio_out = normalized
+        audio_parts, audio_out = _build_audio_graph(
+            self, audio_objects, audio_input_map, fmt, measure)
+        filter_parts.extend(audio_parts)
 
         # 出力前の映像後処理（draft縮小・GIFパレット生成）
         video_map = current_base

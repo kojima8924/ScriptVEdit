@@ -48,7 +48,7 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   （または `narrate()`）。describe の constraints（`object_registered_at_creation`）にも載せてある。
 - **priority が同じ Object は登録順に重なる**（`sorted(key=priority)` が安定ソートなので、
   `p.layer()` を呼んだ順・レイヤー内は作った順で、後が上）。
-- パッケージ本体は `src/scriptvedit/`（68モジュール）。`pip install -e .` で
+- パッケージ本体は `src/scriptvedit/`（70モジュール。`effects/`・`filters/` の中を含め、`__init__.py`・`__main__.py` を除いた .py の数）。`pip install -e .` で
   どのディレクトリからでも `from scriptvedit import *`。
 
 ## 2. 最初に読むもの（最重要）
@@ -190,7 +190,7 @@ scriptvedit 内の import（パッケージ本体・相対 import・関数の中
   `objects.from_project` の型判定は `context.is_project()` 経由にしてあり、
   project.py がクラス定義直後に `register_project_class(Project)` で注入する。
   **sink であることは分割の武器でもある**: `parallel.py` / `preview.py` /
-  `checkpoint.py` / `layercache.py` は「`project` を第1引数に取る自由関数」として
+  `checkpoint.py` / `layercache.py` / `audiograph.py` は「`project` を第1引数に取る自由関数」として
   project.py から抽出されており、SCC を増やさずに済んでいる。
   project.py から何かを切り出すときはこの型に従うこと。
 - morph（PIL/numpy）等 **optional 依存の遅延 import は関数内のままでよい**
@@ -256,7 +256,7 @@ compute / from_project / xfade の経路だけが存在チェックを dry_run �
 `__cache__/artifacts/loudness/<鍵>.json` → コマンド、として「実行予定」で載る。
 **測定済み（warm）でも表記のまま**にしている（測定値を読んで埋めると、測定キャッシュの
 有無で main が変わりスナップショットが落ちる）。表記は実行されないので、実レンダで
-増幅量が未設定のまま main を組むと `_build_ffmpeg_cmd` が RuntimeError で止める
+増幅量が未設定のまま main を組むと `audiograph._normalize_tail` が RuntimeError で止める
 （表記を ffmpeg へ流さない）。cold / warm の一致は `tests/test_normalize_linear.py` が検証する。
 
 **例外はレイヤーキャッシュの `cache='auto'` / `'use'`**（`layercache.py` の
@@ -653,13 +653,25 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
 「映像は 2s から・音声は 0s から」の中間物に `atrim=start=2` が二重に掛かって A/V がずれる。
 
 代わりに `Object.audio_source`（差し替え前の元素材）を保持し、
-`_build_ffmpeg_cmd` が**音声専用入力を末尾に1本追加**する。
+`_build_ffmpeg_cmd` が**音声専用入力を末尾に1本追加**する（`audiograph._audio_inputs`）。
 入力本数が増えるので、FFMETADATA のストリーム index は
 `1 + len(sorted_objects)` ではなく**実際の入力総数**で数えること（チャプターが壊れる）。
 
+### 音声グラフは `audiograph.py` の1か所で組む
+
+`_build_ffmpeg_cmd` の音声チェーンは `audiograph.py`（project を第1引数に取る自由関数。import は
+project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_cmd` は `_audio_inputs`（音声専用入力）と
+`_build_audio_graph`（filter_complex の部品と -map する出力ラベル）を呼ぶだけ。本レンダ・並列レンダと区間結合の
+音声レグ（`_audio_only_render`）・linear の測定パス（`_loudness_measure_render`）がここを通る。中は段ごとの関数:
+`_duck_plans`（検出用枝の計画）→ `_object_chains`（Object ごとの loop → 前処理 → 音声 Effect → adelay → mute →
+`_MIX_AUDIO_FORMAT`。ラベル `[aK]`）→ `_duck_graph`（`[duckK]` へ置き換え）→ `_mix_labels`（amix）→
+`_normalize_tail`（測定フィルタか正規化 → aresample → alimiter）。loop の補助（`_build_aloop_filter`・
+`_loop_body_bounds`・`_loop_trim_duration`）も同じ所。**部品の文字列と並び順はコマンドの一部**なので、
+段を足すとき（系列の測定で最後のミックスを置き換えるなど）も既存の段の出力を変えないこと。
+
 ### 音声の素材選択と表示尺は別にトリムする
 
-`_build_ffmpeg_cmd` は素材選択の `atrim` があっても、音声前処理の末尾で `.time()` の
+`audiograph._object_chains` は素材選択の `atrim` があっても、音声前処理の末尾で `.time()` の
 表示尺へトリムする。前処理を `_fold_time_effects(..., audio=True)` で無限長から畳み、
 上限が表示尺以内と確定するときだけ追加を省く（同一出力なら同一コマンド）。
 `atempo` の実サンプル数は理論尺を超えることがあるため上限を未確定へ戻し、後続の
@@ -672,7 +684,7 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
 **先頭入力に従う**（実測: モノラル 24kHz の TTS が先頭だと全体が 24kHz・モノラルになり、
 ステレオの BGM が L/R 平均に潰れる）。入力の並びは priority 順＋生成順なので書き手は気づけない。
 
-- `_build_ffmpeg_cmd` は各音声入力の加工チェーンの**末尾**に `filters/audio.py` の
+- `audiograph._object_chains` は各音声入力の加工チェーンの**末尾**に `filters/audio.py` の
   `_MIX_AUDIO_FORMAT`（`aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo`）を
   必ず付ける。加工の無い入力も `[N:a]aformat…[aK]` のラベル付きチェーンにし、生入力参照
   （`[N:a]` を amix へ直接・`-map N:a`）は作らない。並列レンダの音声レグも同じ関数を通る。
@@ -714,7 +726,7 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
 目標へ寄せ続けるため、声の無い区間の BGM が膨らみ声が入ると沈む（ポンピング。
 実測で区間差 15.8dB → 1.4dB）。`mode="linear"` は次の2段:
 
-1. **測定パス**: `_build_ffmpeg_cmd` を `_loudness_measure_render=True` で呼び、
+1. **測定パス**: `_build_ffmpeg_cmd` を `_loudness_measure_render=True` で呼び（音声グラフは `audiograph.py`）、
    本レンダと同じ音声グラフの末尾に `loudnorm=print_format=json` を付けて
    音声だけ・全編・`-f null` で流す（並列レンダの音声レグと同じ再利用の仕方。
    **音声グラフを別に組み直さないこと**。duck_under 等の変更が測定側にだけ漏れる）。
@@ -730,7 +742,7 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
 - **部分レンダでも全編を測る**（測定コマンドは `_render_window` を見ず `-t 総尺`）。
   窓だけ測ると BGM だけの窓が +20dB 以上持ち上がる。
 - 音声を出さない出力（gif / webp / 連番PNG / サムネイル / 絵コンテ）と音声 Object の無い
-  プロジェクトは測らない（判定は `_needs_measurement`。`_build_ffmpeg_cmd` が正規化チェーンを
+  プロジェクトは測らない（判定は `_needs_measurement`。`audiograph._normalize_tail` が正規化チェーンを
   組む条件と同じにしてある）。
 - 測定結果の鍵は**測定コマンドそのもの**（入力は `_src_signature`）。映像だけの Object は
   測定コマンドに入れない。`target` / `true_peak` / `limiter` / `sample_rate` は測定コマンドに
@@ -745,7 +757,7 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
 
 引数なしの `loop()`（`crossfade=0`）は従来どおり `aloop` 1つで、グラフ・params（`{"until": …}`）とも
 変えていない（test58 / test116 のスナップショットが守る）。`crossfade > 0` のときだけ、音声チェーンの
-先頭に部分グラフを置いてその出力をチェーンの入力にする（`project.py` の `src_label`）:
+先頭に部分グラフを置いてその出力をチェーンの入力にする（`audiograph._object_chains` の `src_label`）:
 
 - 使う区間 S = 元素材 [head, 減衰の始まり)、長さ L、周期 P = L − X。出力は「A = S[0, P)」の後に
   「Q = fadein(A) + fadeout(S[P, L)) を P まで apad」を `aloop` で無限に続けたもの（`concat`）。
@@ -763,7 +775,7 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
   測り直す）。**測り方を変えたら `_LOOP_DECAY_VER` を上げる。**
 - **`__cache__` の生成物には `tail="auto"` を使わせない**（cold の dry_run ではまだ無く、測れないので
   cold / warm でコマンドが食い違う）。`tail=秒` の長さは生成物なら `Object._generated_length`、
-  素材なら probe（`_build_aloop_filter` と同じく `obj.audio_source` を見る）。
+  素材なら probe（`audiograph._build_aloop_filter` と同じく `obj.audio_source` を見る。区間は `audiograph._loop_body_bounds`）。
 - `p.audit()` の `bgm-loop`（info）は crossfade なしの loop だけに出す。
 - 回帰は `tests/test_loop_crossfade.py`（部分グラフの出力と期待値の標本単位の一致・実レンダの
   20ms ごとの音量・cold / warm・エラー）と test136 のスナップショット。
@@ -776,7 +788,7 @@ overlay の位置が1画素ずれ、4:2:0 出力で元の絵の色差が半画�
   ほかに書かない）。区間は値で並べ替えるので、書き方・積む順・`@` に依らず同じ式（数は小数6桁）。
 - 音声チェーンの **adelay の後・形式統一の前**に `asetpts=N/SR/TB` → `aeval='val(ch)*(式)':c=same` を置く
   （式の t はタイムラインの秒）。mute の無い Object には何も足さない（`_build_mute_filters` は空）。
-  本レンダ・並列レンダと区間結合の音声レグ・linear の測定パスが同じ `_build_ffmpeg_cmd` を通る。
+  本レンダ・並列レンダと区間結合の音声レグ・linear の測定パスが同じ `_build_ffmpeg_cmd`（→ `audiograph.py`）を通る。
 - **volume（eval=frame）にしない**: 256 サンプルに刻んでも 10ms のランプが2段の段差になりクリックが出る
   （§4.9）。aeval は標本ごとに評価するので、式は「ランプを含む効く範囲の端」で時間を割った
   `if(lt(t, 境目))` の二分木にし、各小区間には効く区間の項だけの `min` を置く（区間 200 個でも浅い）。
@@ -1438,7 +1450,7 @@ segments → parallel の一方向で、逆向きにしない）。
   総尺は音声側の尺）でなければ ValueError。`-c copy` で結合するので再エンコードせず、
   区間は同じ設定で書き出されている必要がある（SPS が違うと mp4 の avcC が先頭のものになる）。
   dry_run は probe しない。
-- 音声は並列レンダと同じ音声レグ（`_build_ffmpeg_cmd` の音声専用経路）で、
+- 音声は並列レンダと同じ音声レグ（`_build_ffmpeg_cmd` の音声専用経路。音声グラフは `audiograph.py`）で、
   `normalize_audio(mode="linear")` の増幅も `_ensure_linear_gain` 経由の同じ値。測定パスは
   cache 側に載る。チャプターは mux 時に付与。出力は `_unique_tmp_path` → `os.replace`。
 - **区間・チャンクの取り込みの3つの手当て**（`parallel.py` の `_write_concat_list` /
@@ -1469,7 +1481,7 @@ segments → parallel の一方向で、逆向きにしない）。
   `<MEASURED_GAIN>dB` のまま入れ、linear の `target` / `true_peak` / `limiter` を足す（増幅量は
   これらと測定値で決まり、測定値は音声グラフと素材で決まる。limiter=False の true_peak は増幅の
   上限にだけ効き、コマンドには現れない）。表記のまま組むために、実レンダでも `Project._gain_placeholder_render`
-  を立てた間だけ `_build_ffmpeg_cmd` が表記を許す（組んだコマンドは実行しない）。
+  を立てた間だけ `audiograph._normalize_tail` が表記を許す（組んだコマンドは実行しない）。
   **命中したら測定パスも走らせない**（増幅量が要らない）。外れたときだけ `_ensure_linear_gain` →
   実際の増幅量でコマンドを組んで書く。並列レンダの音声レグはキャッシュしない（チャンクと
   同時に走るので待ち時間にならない）。
