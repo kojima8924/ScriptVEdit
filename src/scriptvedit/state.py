@@ -117,7 +117,7 @@ _BAKE_PIXFMT_VER = "1"
 
 _BAKEABLE_EFFECTS = {"scale", "fade", "trim", "morph_to", "rotate_to", "wipe", "color_shift",
                      "chroma_key", "vignette", "pixelize", "glow", "lut", "glitch",
-                     "perspective_warp", "lens", "ken_burns", "drop_shadow", "outline",
+                     "perspective_warp", "lens", "drop_shadow", "outline",
                      "explode_to", "assemble_from", "fly_to",
                      "mask", "mask_wipe", "opacity", "rounded", "tint"}
 
@@ -174,6 +174,15 @@ _REVERSE_MAX_SEC = 30.0
 # （tests/test_errors.py の check_anchor_choices_produce_distinct_exprs が
 #  「公称値がすべて互いに異なる式を返すこと」で再発を検出する）。
 _PLACEMENT_ANCHORS = ("center", "topleft", "left", "right", "top", "bottom")
+
+# 消した公開名 → 書き換え先の案内（レイヤーの実行で NameError になったとき、Project._exec_layer_body が
+# 文に足す）。古い書き方を受ける口ではない（呼び出しは必ず止まる）。案内の要る名前だけを載せる
+_REMOVED_NAMES = {
+    "ken_burns": ("ken_burns は消しました（scene M3）。場面のカメラで書きます: "
+                  "with scene(名前, 尺) as sc: の中で obj を作り、sc.zoom((obj, (x0, y0, x1, y1)), dur=0) で"
+                  "始めの範囲 → sc.zoom((obj, 矩形2), at=0, dur=尺, easing=...) で動かす"
+                  "（矩形は (x, y, 幅, 高さ) ではなく左上と右下）"),
+}
 
 # audio_viz(kind=) の可視化方式。実装（audio.py の audio_viz）と
 # manifest の choices が同じ集合を見るように一本化する（layer_cache と同じ方式）。

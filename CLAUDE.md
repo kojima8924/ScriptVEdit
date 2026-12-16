@@ -70,7 +70,7 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(41) / `transforms`(8) / `audio_effects`(8) / `factories`(53) /
+- `effects`(40) / `transforms`(8) / `audio_effects`(8) / `factories`(53) /
   `objects`(20) / `object_methods`(12) / `project_methods`(15) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
@@ -286,7 +286,8 @@ anchors.json を置いてから `use` を踏む）。固定しないと実レン
   sin/cos/tan/mod/random を含む式は格子とエイリアスして点間ピークを取りこぼすため、
   `_expr_has_oscillatory` 判定で `n_grid=4999` ＝ 5000点の密格子に切り替える）。
   `pad=max_w:max_h:(ow-iw)/2:(oh-ih)/2:color=0x00000000:eval=frame` → **`copy`**。
-- 同じバリアが `_fx_ken_burns` にも必要。
+- `scale(eval=frame)` を使う Effect を足すときは同じバリアを付けること（以前は `_fx_ken_burns` にも
+  あった。ken_burns は scene M3 で消し、場面のカメラ（perspective。§4.14）で書く）。
 
 ### 4.2 overlay は全て `eof_action=pass`、start>0 の映像入力に `tpad`
 
@@ -1147,7 +1148,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 
 `annotate`（`fx_annotate.py`。スクリーンショットの引用の演出）の規則:
 
-- **矩形はどれも元の画像の px の `(x0, y0, x1, y1)`**（ken_burns の `(x, y, w, h)` と形が違う。
+- **矩形はどれも元の画像の px の `(x0, y0, x1, y1)`**（`(x, y, w, h)` ではない。
   取り違えは右下が左上より左上になるので ValueError で案内する）か、`annotate(rects=)` の名前
   （`Annotate._resolve_rect` が解く。知らない名前は近い名前つきの ValueError。`figure.rect` も名前を
   受け、`figure.rects` が名前 → 矩形）。線の太さ・あき・角は画面の px。
@@ -1203,7 +1204,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   hide の無い図は取り込みの手順も画素も前と同じ。鍵の `hide` はあるときだけ、並べ替えた数値。
 - Effect にせず framekit の上のファクトリにした: ffmpeg の drawbox は縁がにじまず角丸も時刻で
   伸びる線も描けず、crop は整数の画素でしか動かない（寄りがふらつく）。印を寄りに追従させるには
-  画像の座標で描く必要がある。既存の `ken_burns`（動画全体の整数の切り出し）・`spotlight`
+  画像の座標で描く必要がある。場面のカメラ（場面の画全体を寄せる。印は持たない）・`spotlight`
   （diagram の SVG の円）・`mask`（アルファの切り抜き）とは受け持ちが重ならない。
 - 画像は「切り出しの全部を覆う範囲」だけを取り込み、一番寄った倍率が 1 未満なら **2^-n（≥ その倍率）
   へ面積平均で縮める**（倍率がちょうど 2^-n なので位置がずれない。端は複製して 2^n の倍数へ広げる）。
@@ -1633,8 +1634,8 @@ segments → parallel の一方向で、逆向きにしない）。
 ### カメラ（scene の world・zoom・screen。`camera.py`・`timeline.py`・`filters/video.py`）
 
 - **書き方**: `scene(name, duration=None, *, size=None, info=None)` と `sc.zoom(target, at=None, *, land=None,
-  dur=1.0, easing="ease_in_out_cubic", margin=0)`・`sc.screen(obj)`（T12。`sc.look`・`sc.box`・`sc.pin` は無い。
-  `screen(on=)`・`camera-upscale`・tilt・`sc.follow` は後の段）。size も zoom も無い scene は今までと同じグラフ
+  dur=1.0, easing="ease_in_out_cubic", margin=0)`・`sc.screen(obj, on=None, anchor="center")`（T12。`sc.look`・
+  `sc.box`・`sc.pin` は無い。tilt（M6）・`sc.follow`（M5）は後の段）。size も zoom も無い scene は今までと同じグラフ
   （`_cam_roles` が空なら合成のループは1バイトも変わらない。スナップショットと並列レンダの控えが見張る）。
 - **メンバー**: with の中で作った映像の Object（`obj._scope` の一番内側のカメラつきの場面。`timeline._camera_scene_of`）。
   drawtext 系（media_type "text"）と `sc.screen(obj)`（`Object._on_screen`）は画面に固定。
@@ -1661,17 +1662,40 @@ segments → parallel の一方向で、逆向きにしない）。
 - **生成物の寸法 `Object._generated_dims`**（T6・T30。`_init_fields` に置く）は `stillseq._finalize_hold_object(dims=)`・
   `media._finalize_generated_object(dims=)`・`text_image` が置く。compute は None に戻す。
 - **構造の比較**: `_layer_structure_signature` の場面の終わりのマーカー（`_ScenePad.scene`）にカメラの指定
-  （`Scene._camera_sig`。的はレイヤーの中の添字）を入れる。
+  （`Scene._camera_sig`。的はレイヤーの中の添字）を入れる。カメラの無い場面でも `screen(on=)` があれば入れる
+  （`Scene._has_screen_on`。on・anchor も解くので比べる）。
 - **エラー**（ValueError）: 入れ子・blend_mode のメンバー・場面の外の物がメンバーの重なり順の間・動きの重なり・
   world の上限（各辺 8192・2000万画素）・world ≠ 画面で compute 済みの `screen()`・カメラつきの場面を含む
-  レイヤーの `cache=`（M4 まで）・箱の決まらない的。`tests/test_errors.py` の `check_scene_*` / `check_camera_*`。
+  レイヤーの `cache=`（M4 まで）・箱の決まらない的。`screen(on=)`（scene M3）: move・shake との併用・drawtext 系への on・
+  on の無い anchor（center 以外）・on のメンバーがその場面のメンバーでない・メンバーの点を world へ写せない
+  （寸法を式で変える Effect など）・寸法の決まらない物。`tests/test_errors.py` の `check_scene_*` / `check_camera_*`。
 - **動きの Cue（scene M2）**: `sc.zoom` の戻り値（`timeline._ZoomSpec`）の `.start` / `.end` は、渡された Cue・アンカー名か
   `cue("場面の ID.start") + 秒` から作る Cue（`_ZoomSpec._span_cues`。持ち主の種類は増やさない。T2）。
   名前・Cue で書いた動き（`_ZoomSpec._uses_cue`）は、`_resolve_camera_scenes` もコマ（k0・k1）を**同じ Cue を
   `_abs_seconds` で解いて**決める（`@ mv.end` の物と着地のコマが食い違わない）。数値だけの動きは M1 と同じ式のまま
   （数値だけの Project の出力を変えない。`@ mv.end` と着地は 1ulp が半コマの境に当たるときだけ1コマ食い違いうる）。名前・Cue で書いた動きは mv の Cue を使わなくても新しい式なので、同じ稀な場合だけ M1 とコマが違いうる。循環は `_detect_start_after_cycles` が普通の Cue と同じに捕まえる。
+- **カットの直後の動き（scene M3）**: `dur=0` のカットと同じコマから動き出す動きは重なりにしない（ken_burns の置き換え
+  `sc.zoom((obj, 矩形1), dur=0)` → `sc.zoom((obj, 矩形2), at=0, dur=…)`）。カットどうし・動きの後のカットを
+  同じコマに置くのは今までどおり ValueError。
+- **`screen(on=, anchor=)`（scene M3）**: `Scene.screen` が `Object._screen_on = (on, anchor)` を置き（`_init_fields`）、
+  `_resolve_camera_scenes` の `_place_screen_on` が点を world へ（`(メンバー, 点)` は `_member_box` の箱と倍率）、
+  obj の最初のコマ（`_tpad_first_frame`）の `Camera.point_to_screen` で画面へ写し、`filters/video._anchored_xy`
+  （寸法は `_placed_base_dims` と Effect の pad_size / current_dims。probe は素材だけで、焼く前に決める）で anchor が
+  点に最も近く来る整数の左上を `Object._screen_xy` に置く。カメラの無い場面も world＝画面の恒等のカメラで解く。
+  `_plan_placement` がそれを定数の位置にし、**yuv420 の overlay は位置を偶数へ丸めるので、奇数の軸は
+  `_Placement.pre_filters()`（`format=rgba,pad=iw+1:…`）で透明な 1px を左・上へ足して1小さい偶数へ重ねる**
+  （on の無い Object は空なので出力は変わらない）。move・shake とは併用不可（解くときにも検査）。tilt（M6）は
+  `point_to_screen` を射影にするだけで同じ口を使う。
+- **`camera-upscale`（scene M3。`audit._audit_camera`）**: メンバーが見えている間のコマの倍率の最大
+  （`Camera.max_zoom_between`。区間の端と動きの端だけを見る）× メンバー自身の定数の scale（焼いた op は
+  `_pre_checkpoint_ops`）が 1.5 を超え、倍率 > 1 のとき warning（メンバーごとに1件）。カメラの計算は点検の側に書かない
+  （M6 では `Camera.zoom_at` を手前の隅の倍率にする）。
+- **ken_burns は消した（scene M3）**。消した名前をレイヤーで呼ぶと、`Project._exec_layer_body` が `state._REMOVED_NAMES`
+  の案内（sc.zoom の書き方）を足した NameError にする（古い名前を受ける口ではない）。
 - 回帰は `tests/test_camera.py`（数値・コマンドの形・鍵・cold / warm・実レンダの画素①〜⑧・VOICEVOX の語への着地の見本）・
-  `tests/test_cue.py` の `test_camera_move_cue_*`（語を動かす・同じ時刻の書き方・repr）と test141 のスナップショット。
+  `tests/test_camera_screen.py`（screen(on=) の画素 ±0.5px・anchor・cold / warm・camera-upscale の前後・カットの直後の動き・
+  ken_burns の案内）・`tests/test_cue.py` の `test_camera_move_cue_*`（語を動かす・同じ時刻の書き方・repr）と test141・
+  test145（screen(on=)）・test47（カメラでのパン&ズーム）のスナップショット。
 
 ### 検査系（viz.py / p.inspect()）は本体の規則を再実装しない
 
@@ -1855,7 +1879,7 @@ drawtext / subtitles のパス・文字列エスケープ（filtergraph イン�
 ## 6. 機能を追加するときの判断フロー
 
 1. **まず `python -m scriptvedit describe` で既存機能を確認する。**
-   41 の Effect と 101 の Expr が既にある。車輪の再発明を避ける。
+   40 の Effect と 101 の Expr が既にある。車輪の再発明を避ける。
 2. **その動画プロジェクト固有の一発ネタ → `plugins/*.py` に `@effect_plugin`。**
    コアを汚さない。`plugins/` は自動読込され、`from scriptvedit import *` で使える。
    雛形は `describe` の `usage.plugin_template` にある。参考実装:
@@ -1941,7 +1965,7 @@ drawtext / subtitles のパス・文字列エスケープ（filtergraph イン�
     （slots・flow・`globe.turn` は時刻が先頭なので、slots に足すメソッドも `at` が先頭。
     annotate は2番目）。
   - 矩形の組は `(x0, y0, x1, y1)`。名前つきの `x / y / w / h`（`crop()`・`pad()`）はそのまま
-    （`ken_burns` の `(x, y, w, h)` だけが例外）。
+    （例外だった `ken_burns` の `(x, y, w, h)` は scene M3 で消した）。
   - 図の出来事の時刻は `at`（annotate・glint・globe・flow_graph / flow_tree・slots・timeline・
     chart）、回す区間は `globe.spin(at, until, …)`、終端 Effect（morph_to・explode_to・
     assemble_from・fly_to）の時間指定は `at`・`dur`、`freeze_frame(at, dur)`。図の spec の中の

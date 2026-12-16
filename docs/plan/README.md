@@ -243,7 +243,7 @@ chart に `figure.head(t)` → (x, y) を足す（smallfigs M3。timeline の `f
 | `until`・`pause.until` の `offset` | `until(cue(名前) + 秒)` | P1 |
 | marker の未定義の名前の ValueError | RuntimeError（アンカーの解決と同じ） | P1 |
 | annotate の `dim(r, amount=x)` | `focus(r, dim=x)` | P2 |
-| `ken_burns` | 削除（場面のカメラで書く） | P3（scene M3） |
+| `ken_burns` | 削除（場面のカメラで書く: `sc.zoom((obj, 矩形1), dur=0)` → `sc.zoom((obj, 矩形2), at=0, dur=…)`。矩形は `(x0, y0, x1, y1)`。カットの直後に同じコマから動ける。実施済み） | P3（scene M3） |
 | blend のキャンバスの尺 | 窓の終わりまで（スナップショットを直す） | P4 |
 | `normalize_audio` の `mode="dynamic"`・`lra` | 削除（測定 → 一定の増幅だけ） | P4 |
 | 新しい warning（読み上げない字が速い・画面の外・字が近い） | strict で止まる。`configure(audit={"levels": …})` で下げられる | P2 |

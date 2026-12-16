@@ -28,7 +28,7 @@ from scriptvedit import (
     subtitle, subtitle_box, bubble, diagram, circle, label,
     crop, pad, blur, eq, flip, wipe, color_shift, shake, scale,
     chroma_key, vignette, pixelize, glow, lut, glitch,
-    perspective_warp, lens, ken_burns, drop_shadow, outline,
+    perspective_warp, lens, drop_shadow, outline,
     slideshow, transition,
     Transform, TransformChain, Effect, EffectChain,
     anchor, pause,
@@ -1574,30 +1574,6 @@ def check_lens_k1_range():
         return False, f"メッセージが不適切: {msg}"
 
 
-def check_ken_burns_aspect_mismatch():
-    """ken_burns アスペクト比不一致 → ValueError"""
-    try:
-        ken_burns((0, 0, 800, 450), (0, 0, 400, 400))
-        return False, "例外が発生しませんでした"
-    except ValueError as e:
-        msg = str(e)
-        if "アスペクト比" in msg:
-            return True, msg.split('\n')[0]
-        return False, f"メッセージが不適切: {msg}"
-
-
-def check_ken_burns_bad_rect():
-    """ken_burns 4要素でない矩形 → ValueError"""
-    try:
-        ken_burns((0, 0, 800), (0, 0, 400, 225))
-        return False, "例外が発生しませんでした"
-    except ValueError as e:
-        msg = str(e)
-        if "from_rect" in msg and "4要素" in msg:
-            return True, msg
-        return False, f"メッセージが不適切: {msg}"
-
-
 def check_drop_shadow_bad_color():
     """drop_shadow 未対応の色名 → ValueError"""
     try:
@@ -2658,36 +2634,6 @@ def check_typewriter_halfopen_enable():
         if "gte(t" in s and "lt(t" in s and "gte(t\\,0.2000)*lt(t" in s:
             return True, "半開区間enable(gte*lt)を確認"
         return False, f"半開区間になっていない: {s[:200]}"
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
-def check_ken_burns_overshoot_clamp():
-    """ken_burns: overshoot easing でも scale式が[0,1]クランプされ幅破綻しない"""
-    layer = (
-        "from scriptvedit import *\n"
-        "img = Object(asset(\"images/shape_badge.png\"))\n"
-        "img.time(3) <= ken_burns((0,0,800,450),(100,60,400,225), easing=ease_out_back)\n"
-    )
-    tmp = _tmp_file("_tmp_kb_overshoot.py")
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(layer)
-        p = _mk_project()
-        p.layer(tmp, priority=0)
-        cmd = p.render("_tmp_kb.mp4", dry_run=True)
-        # checkpoint の scale フィルタに clip( が入り、係数がクランプされること
-        cache = cmd.get("cache", {})
-        for path, c in cache.items():
-            cs = " ".join(c) if isinstance(c, list) else str(c)
-            if "scale=w=" in cs and "crop=" in cs:
-                # scale部分(crop直前)に clip( が含まれる＝スケール係数クランプ
-                scale_part = cs[cs.index("scale=w="):cs.index("crop=")]
-                if "clip(" in scale_part:
-                    return True, "scale係数の[0,1]クランプを確認"
-                return False, f"scaleにclipなし: {scale_part[:160]}"
-        return False, "ken_burns checkpointが見つからない"
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -4835,8 +4781,6 @@ ALL_TESTS = [
     ("glitch interval範囲", check_glitch_interval_range),
     ("perspective_warp 非数値", check_perspective_warp_non_numeric),
     ("lens k1範囲", check_lens_k1_range),
-    ("ken_burns アスペクト不一致", check_ken_burns_aspect_mismatch),
-    ("ken_burns 矩形不正", check_ken_burns_bad_rect),
     ("drop_shadow 不正色", check_drop_shadow_bad_color),
     ("outline width範囲", check_outline_width_range),
     ("slideshow 画像1枚", check_slideshow_one_image),
@@ -4910,7 +4854,6 @@ ALL_TESTS = [
     ("keyframes点数上限", check_keyframes_too_many_points),
     ("counter目標到達(最後のコマ)", check_counter_reaches_target),
     ("typewriter半開区間", check_typewriter_halfopen_enable),
-    ("ken_burns overshootクランプ", check_ken_burns_overshoot_clamp),
     # --- 合成・時間操作（mask/blend_mode/speed/video_sequence 等） ---
     ("blend_mode 不正名 suggest", check_blend_mode_bad_name),
     ("blend_mode add/plus は消した", check_blend_mode_add_plus_removed),
@@ -7734,6 +7677,73 @@ def check_camera_screen_errors():
     ])
 
 
+def check_camera_screen_on_errors():
+    """sc.screen(obj, on=…, anchor=…): on の形・anchor の語彙・on の無い anchor・drawtext 系・move / shake
+    → TypeError / ValueError（構築時。scene M3）"""
+    _mk_project()
+    with sv.scene("s", 3, size=(1280, 720)) as sc:
+        band = Object(asset("images/shape_badge.png"))
+        pin = Object(asset("images/shape_dots.png"))
+        moved = Object(asset("images/shape_dots.png")) <= move(x=0.2, y=0.2)
+        shaken = Object(asset("images/shape_dots.png")) <= shake()
+        cap = text("札", size=40)
+    return _expect_each_raises([
+        ("on が数1つ", lambda: sc.screen(pin, on=3), TypeError, "on"),
+        ("on が3つの数", lambda: sc.screen(pin, on=(1, 2, 3)), TypeError, "(x, y)"),
+        ("on の点が NaN", lambda: sc.screen(pin, on=(float("nan"), 2)), ValueError, "NaN"),
+        ("メンバーの点が数1つ", lambda: sc.screen(pin, on=(band, 5)), TypeError, "(x, y)"),
+        ("知らない anchor", lambda: sc.screen(pin, on=(1, 2), anchor="centre"), ValueError, "anchor"),
+        ("on の無い anchor", lambda: sc.screen(pin, anchor="topleft"), ValueError, "on と一緒"),
+        ("drawtext 系", lambda: sc.screen(cap, on=(1, 2)), ValueError, "text_image"),
+        ("move つき", lambda: sc.screen(moved, on=(1, 2)), ValueError, "move"),
+        ("shake つき", lambda: sc.screen(shaken, on=(1, 2)), ValueError, "shake"),
+    ])
+
+
+def check_camera_screen_on_render_errors():
+    """screen(on=) を解くとき: on のメンバーが場面のメンバーでない・メンバーの点を写せない・後から move →
+    ValueError（dry_run でも。scene M3）"""
+    for body, words in (
+            ("    a = Object({img}).show(4)\n"
+             "    b = Object({img}).show(4)\n"
+             "    sc.screen(b)\n"
+             "    p = Object({img}).show(4)\n"
+             "    sc.screen(p, on=(b, (10, 10)))\n", ("メンバーではありません",)),
+            ("    a = Object({img}).show(4) <= outline(4, 'white')\n"
+             "    p = Object({img}).show(4)\n"
+             "    sc.screen(p, on=(a, (10, 10)))\n", ("写せません", "outline")),
+            ("    p = Object({img}).show(4)\n"
+             "    sc.screen(p, on=(100, 100))\n"
+             "    p <= move(x=0.5, y=0.5)\n", ("move",))):
+        ok, msg = _expect_camera_render_raise(
+            "_tmp_cam_screen_on.py",
+            "with scene('s', 4, size=(1280, 720)) as sc:\n" + body.format(img=_CAM_IMG),
+            ValueError, words)
+        if not ok:
+            return False, msg
+    return True, msg
+
+
+def check_ken_burns_removed():
+    """ken_burns は消した（scene M3）: import は ImportError、レイヤーの中の呼び出しは sc.zoom を案内する
+    NameError（古い書き方を受ける口は作らない）"""
+    try:
+        from scriptvedit import ken_burns  # noqa: F401
+        return False, "from scriptvedit import ken_burns が通りました"
+    except ImportError:
+        pass
+    if "ken_burns" in sv.__all__:
+        return False, "__all__ に ken_burns が残っています"
+    from scriptvedit.state import _BAKEABLE_EFFECTS
+    from scriptvedit.filters.video import _FX_BUILDERS
+    if "ken_burns" in _BAKEABLE_EFFECTS or "ken_burns" in _FX_BUILDERS:
+        return False, "_BAKEABLE_EFFECTS か _FX_BUILDERS に ken_burns が残っています"
+    return _expect_camera_render_raise(
+        "_tmp_ken_burns.py",
+        f"img = Object({_CAM_IMG}).time(3) <= ken_burns((0, 0, 80, 45), (20, 15, 40, 22))\n",
+        NameError, ("ken_burns", "sc.zoom", "dur=0"))
+
+
 def check_camera_move_cue_cycle():
     """動きの Cue の循環: mv.end に置いた物の頭を、その動きの at に使う → RuntimeError（循環）"""
     return _expect_camera_render_raise(
@@ -7788,6 +7798,9 @@ ALL_TESTS += [
     ("camera 動きの Cue の循環", check_camera_move_cue_cycle),
     ("camera 動きの Cue の循環（名前を通る）", check_camera_move_cue_cycle_via_anchor),
     ("camera 動きの Cue は秒ではない", check_camera_move_cue_is_not_a_number),
+    ("camera screen(on=) の引数", check_camera_screen_on_errors),
+    ("camera screen(on=) を解くときのエラー", check_camera_screen_on_render_errors),
+    ("ken_burns は消した（sc.zoom を案内）", check_ken_burns_removed),
 ]
 
 

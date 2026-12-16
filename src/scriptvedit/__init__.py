@@ -46,7 +46,7 @@ __all__ = [
     "explode_to", "assemble_from", "fly_to", "group", "tile",
     "wipe", "color_shift", "shake",
     "chroma_key", "vignette", "pixelize", "glow", "lut", "glitch",
-    "perspective_warp", "lens", "ken_burns", "drop_shadow", "outline", "tint",
+    "perspective_warp", "lens", "drop_shadow", "outline", "tint",
     "slideshow", "transition", "video_sequence",
     # 絵の列を1本の動画（入力1本）にする
     "stills", "frames", "puppet_clip",
@@ -229,7 +229,7 @@ from scriptvedit.effects.terminal import (  # noqa: F401
     assemble_from, explode_to, fly_to, morph_to
 )
 from scriptvedit.effects.visual import (  # noqa: F401
-    chroma_key, drop_shadow, glitch, glow, ken_burns, lens, lut, outline, perspective_warp,
+    chroma_key, drop_shadow, glitch, glow, lens, lut, outline, perspective_warp,
     pixelize, tint, vignette
 )
 from scriptvedit.effects.composite import (  # noqa: F401

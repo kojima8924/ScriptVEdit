@@ -517,6 +517,11 @@ class Object:
         # カメラつきの場面で画面に固定するか（sc.screen(obj) が True にする。drawtext 系は
         # 書かなくても固定）。鍵には入らないが、重ねる先（_canvas_dims）が画面になる
         self._on_screen = False
+        # sc.screen(obj, on=…, anchor=…) の点と基準点（(on, anchor)。付けていなければ None）と、
+        # 解いた左上の画面の位置（整数 (x, y)。timeline._resolve_camera_scenes が置き、
+        # filters/video._plan_placement が読む）。鍵には入らない（位置はフィルタにだけ現れる）
+        self._screen_on = None
+        self._screen_xy = None
         # compute() で焼いたときの重ねる先の寸法（_canvas_dims。焼いていなければ None）
         self._compute_canvas = None
         # レイヤーキャッシュから再生した Object の印（再生したレイヤーのファイル名。

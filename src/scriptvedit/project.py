@@ -30,7 +30,7 @@ from scriptvedit.formula import _render_formula_png
 from scriptvedit.objects import Object, _web_frames_dir
 from scriptvedit.assets import resolve_layer_path
 from scriptvedit.plugins import _autoload_plugins
-from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORMALIZE_AUDIO_MODES, _PRESETS, _TERMINAL_TIMING_KEYS, _detect_media_type, _suggest_hint
+from scriptvedit.state import _CONFIGURE_KEYS, _ENCODER_MAP, _GEN_COUNTER, _NORMALIZE_AUDIO_MODES, _PRESETS, _REMOVED_NAMES, _TERMINAL_TIMING_KEYS, _detect_media_type, _suggest_hint
 from scriptvedit.timeline import (
     Cue, Pause, Scene, _AnchorMarker, _ScenePad, _abs_seconds, _anchor_definers, _anchor_hint,
     _check_until_zero_duration, _cue_sig, _item_anchor_bases, _offline_tag_owners,
@@ -810,7 +810,14 @@ class Project:
             with open(filename, encoding="utf-8") as f:
                 code = f.read()
             namespace = {}
-            exec(compile(code, filename, "exec"), namespace)
+            try:
+                exec(compile(code, filename, "exec"), namespace)
+            except NameError as e:
+                # 消した公開名は書き換え先を案内する（古い名前を受ける口は作らない）
+                hint = _REMOVED_NAMES.get(getattr(e, "name", None))
+                if hint is None:
+                    raise
+                raise NameError(f"{e}。{hint}", name=e.name) from e
         finally:
             _swap_scope(saved_scope)
             _pop_exec()
@@ -920,10 +927,12 @@ class Project:
                     _cue_sig(getattr(item, "_until", None)),
                     # 名札の ID（アンカー「ID.start」「ID.end」を兼ねる）
                     getattr(item, "_tag", None),
-                    # カメラつきの場面の指定（size・zoom・screen。場面の終わりのマーカーが持つ）
+                    # カメラつきの場面か screen(on=) のある場面の指定（size・zoom・screen。
+                    # 場面の終わりのマーカーが持つ）
                     (item.scene._camera_sig(self.objects[start_idx:end_idx])
                      if isinstance(item, _ScenePad) and item.scene is not None
-                     and item.scene._has_camera() else None),
+                     and (item.scene._has_camera() or item.scene._has_screen_on())
+                     else None),
                 ))
             sig[spec["filename"]] = items
         return sig

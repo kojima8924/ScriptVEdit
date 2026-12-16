@@ -528,6 +528,9 @@ def _build_video_overlay_parts(obj, input_idx, current_base, dur, visible_window
         obj, start, dur, base_dims=base_dims, label_prefix=f"fx{input_idx}")
     obj_filters.extend(eff_filters)
     obj_filters = _optimize_filter_chain(obj_filters)
+    plan = _plan_placement(obj, None, start, dur, pad_size=pad_size)
+    # screen(on=) の奇数の位置の 1px（ほかの Object は空なので今までと同じ文字列）
+    obj_filters.extend(plan.pre_filters())
 
     parts = []
     obj_label = f"[obj{input_idx}]"
@@ -536,7 +539,7 @@ def _build_video_overlay_parts(obj, input_idx, current_base, dur, visible_window
     else:
         obj_label = f"[{input_idx}:v]"
 
-    x_expr, y_expr = _plan_placement(obj, None, start, dur, pad_size=pad_size).exprs()
+    x_expr, y_expr = plan.exprs()
     if overlay_format == "gbrp":
         # world（gbrp）の overlay は位置を偶数へ丸めない。画面（yuv420）の overlay と同じ
         # 位置に置くため、同じ丸め（(int)x & ~1）を式に書く（場面へ入れても 1px ずれない）
@@ -1316,22 +1319,6 @@ def _fx_lens(e, eff_idx, ctx):
     ctx.filters.append(f"lenscorrection=k1={k1}:k2={k2}")
 
 
-def _fx_ken_burns(e, eff_idx, ctx):
-    """Ken Burns（動的scale + 固定サイズcrop で矩形間をパン&ズーム）"""
-    u_expr = _u_expr(ctx.start, ctx.dur)
-    s_str = e.params["s"].to_ffmpeg(u_expr)
-    x_str = e.params["x"].to_ffmpeg(u_expr)
-    y_str = e.params["y"].to_ffmpeg(u_expr)
-    ow = e.params["w"]
-    oh = e.params["h"]
-    ctx.filters.append(
-        f"scale=w='trunc(iw*({s_str})/2)*2':h='trunc(ih*({s_str})/2)*2':eval=frame")
-    ctx.filters.append(f"crop={ow}:{oh}:x='{x_str}':y='{y_str}'")
-    ctx.current_dims = (ow, oh)
-    # SEGVバリア: scale(eval=frame)後のバッファ分離（既存scale実装と同じ回避策）
-    ctx.filters.append("copy")
-
-
 def _fx_drop_shadow(e, eff_idx, ctx):
     """ドロップシャドウ（split→色付け+ぼかし→本体を影の上にoverlay。
     キャンバスは影が収まるよう拡張）"""
@@ -1576,7 +1563,6 @@ _FX_BUILDERS = {
     "glitch": _fx_glitch,
     "perspective_warp": _fx_perspective_warp,
     "lens": _fx_lens,
-    "ken_burns": _fx_ken_burns,
     "drop_shadow": _fx_drop_shadow,
     "outline": _fx_outline,
     "tint": _fx_tint,
@@ -1702,11 +1688,15 @@ class _Placement:
     「(int)x & ~1」で丸める。gbrp の world でも _even_xy で同じ丸めを書く）。
     constant: 位置が時刻で変わらない（move が無いか定数で、shake が無く、終端フレーム Effect の
     余白の補正が無い）。
+    fixed: sc.screen(obj, on=…) で解いた左上（整数。obj._screen_xy）。yuv420 の overlay は位置を
+    偶数へ丸めるので、奇数の軸は絵の左・上へ透明な 1px を足し（pre_filters）、1 小さい偶数の位置へ
+    重ねる（絵の画素はちょうど fixed に来る）。
     """
     __slots__ = ("obj", "canvas", "start", "dur", "pad_size", "dims",
-                 "_x", "_y", "_move", "_shake", "_terminal", "constant")
+                 "_x", "_y", "_move", "_shake", "_terminal", "constant", "fixed")
 
-    def __init__(self, obj, canvas, start, dur, pad_size, dims, x, y, move, shake, terminal):
+    def __init__(self, obj, canvas, start, dur, pad_size, dims, x, y, move, shake, terminal,
+                 fixed=None):
         self.obj = obj
         self.canvas = canvas
         self.start = start
@@ -1718,6 +1708,7 @@ class _Placement:
         self._move = move
         self._shake = shake
         self._terminal = terminal
+        self.fixed = fixed
         self.constant = (not terminal and shake is None
                          and (move is None or (isinstance(move.params.get("x", Const(0.5)), Const)
                                                and isinstance(move.params.get("y", Const(0.5)), Const))))
@@ -1725,6 +1716,15 @@ class _Placement:
     def exprs(self):
         """overlay の (x 式, y 式)"""
         return self._x, self._y
+
+    def pre_filters(self):
+        """overlay の直前に絵へ足すフィルタ（screen(on=) の奇数の位置だけ。ほかは空）"""
+        if self.fixed is None:
+            return []
+        px, py = self.fixed[0] & 1, self.fixed[1] & 1
+        if not (px or py):
+            return []
+        return ["format=rgba", f"pad=iw+{px}:ih+{py}:{px}:{py}:color=black@0"]
 
     def _u(self, t):
         if not self.dur:
@@ -1734,6 +1734,8 @@ class _Placement:
 
     def xy_at(self, t):
         """時刻 t（タイムラインの秒）の左上 (x, y)（整数。求まらなければ None）"""
+        if self.fixed is not None:
+            return self.fixed
         if self.canvas is None or self.dims is None or self._terminal:
             return None
         W, H = self.canvas
@@ -1865,8 +1867,40 @@ def _plan_placement(obj, canvas, start=None, dur=None, pad_size=None, dims=None)
         x_result = f"trunc({x_result}+{x_shake})"
         y_result = f"trunc({y_result}+{y_shake})"
 
+    fixed = getattr(obj, "_screen_xy", None)
+    if fixed is not None:
+        # sc.screen(obj, on=…) の物（move・shake は解くときに拒否済み）。奇数の軸は pre_filters の
+        # 1px の分だけ左・上へ置く（yuv420 の overlay の偶数への丸めで動かない位置）
+        fixed = (int(fixed[0]), int(fixed[1]))
+        x_result = str(fixed[0] - (fixed[0] & 1))
+        y_result = str(fixed[1] - (fixed[1] & 1))
     return _Placement(obj, canvas, start, dur, pad_size, dims, x_result, y_result,
-                      move_effect, shake_effect, terminal)
+                      move_effect, shake_effect, terminal, fixed)
+
+
+def _anchored_xy(obj, canvas, point, anchor):
+    """obj の anchor（move と同じ語彙）が canvas の点 point に最も近く来る左上（整数 (x, y)）。
+
+    寸法は overlay へ入る絵（pad で固定したなら pad の寸法。_placed_base_dims と Effect の
+    pad_size / current_dims。probe は素材だけ）。決まらなければ (None, 理由)。
+    基準点の左上からの距離は辺の 0 / 半分 / 全部（_ANCHOR_OFFSETS）で、左上は
+    floor(点 − 距離 + 0.5)（anchor の点は point から各軸 0.5px 以内）。
+    """
+    base, reason = _placed_base_dims(obj)
+    if base is None:
+        return None, reason
+    for e in obj.effects:
+        if e.name in _TERMINAL_FRAME_EFFECTS:
+            return None, f"終端フレーム Effect（{e.name}）があります"
+    proj = current_project()
+    dur = proj._resolve_obj_duration(obj) if proj is not None else (obj.duration or 5)
+    ctx = _effect_ctx(obj, obj.start_time, dur, base_dims=base, canvas=canvas)
+    w, h = ctx.pad_size or ctx.current_dims
+    frac = {None: 0.0, "half": 0.5, "full": 1.0}
+    off_x, off_y = _ANCHOR_OFFSETS[anchor]
+    x = _math.floor(point[0] - frac[off_x] * w + 0.5)
+    y = _math.floor(point[1] - frac[off_y] * h + 0.5)
+    return (int(x), int(y)), None
 
 
 def _placed_base_dims(obj):
@@ -1900,7 +1934,7 @@ def _member_box(obj, canvas):
     canvas の倍率 (sx, sy)。決まらなければ (None, None, 理由)。
 
     メンバーの画素は Transform 後・scale Effect 前の絵の画素。箱は scale の後の絵（pad の中央）。
-    scale 以外で寸法を変える Effect（outline・drop_shadow の縁、rotate_to・ken_burns・
+    scale 以外で寸法を変える Effect（outline・drop_shadow の縁、rotate_to・
     blur_background_fill のキャンバスなど）があれば、絵が箱のどこにあるかが決まらないので、
     箱だけを返し倍率は None、3つ目に理由を返す（矩形つきの的は _zoom_rect がその理由で止める）。
     その箱は scale の有無によらず Effect をすべて掛けた後のキャンバス（縁・余白を含む）にそろえる

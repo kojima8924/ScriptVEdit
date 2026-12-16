@@ -38,7 +38,7 @@ with scene("年表", 20, size=(5760, 1080)) as sc:  # 横長の world を流す
   - 動く間の yaw・pitch は進行度に線形。world の外は透明。固定の物は傾かない。`screen(on=)` は傾いた面の点を射影変換で写す。奥の側は縮んで細かい字がちらつく（文書に「実用は30°まで」）。
 - 数秒を超える流しはカメラで書く（annotate の zoom は中間ファイルが大きい）。
 - エラー: blend_mode のメンバー、カメラつき scene の入れ子、world の上限、world ≠ 画面で compute 済みの物の `screen()`、（M4 まで）カメラつきの場面を含むレイヤーの `cache=`。
-- audit: 足すのは `camera-upscale`（warning: world 1px が画面 1.5px を超える。傾きがあれば手前の隅）だけ。
+- audit: 足すのは `camera-upscale`（warning: メンバーの画素が画面で 1.5 倍を超えて引き伸ばされる。カメラの倍率（world 1px が画面の何 px か）× メンバー自身の定数の scale が 1.5 を超え、かつカメラが寄っている（倍率 > 1）とき。world の px で描いた図なら「world 1px が画面 1.5px を超える」と同じ。傾きがあれば手前の隅。M3 で細かくした定義は §14）だけ。
 - 時刻表（T23）: `scenes[]` に world・`zoom: [最小, 最大]`（倍率）・`moves: [[f0, f1], …]`（Project のコマ。カットは f0 = f1）。画面に固定の物は objects の行の `screen` が true。
 
 ## 4. 中の作り
@@ -89,7 +89,7 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 ## 8. 段階
 - M1（大。P2。refactor M1・base M1〜M3 の後） world・zoom（`timeline._abs_seconds` を通す）・字幕の自動固定・`screen(obj)`・T7・T8・canvas の鍵・`_generated_dims`（`_init_fields` に足す。T30）・並列 / 部分レンダ。到達点: 年表とスクリーンショットの組を止め → 寄り → 引き、字幕は動かない動画。
 - M2（小。P2） 戻り値の `.start` / `.end`（Cue）と、語への着地の見本。
-- M3（中。P3） `screen(on=)`・`camera-upscale`・ken_burns を消す。
+- M3（中。P3） `screen(on=)`・`camera-upscale`・ken_burns を消す。**実装済み**（細部は §14）。
 - M6 tilt（中。P3、M3 の後） `tilt=`・射影の `point_to_screen`・pad と crop。
 - M4（中。P4） レイヤーキャッシュ（場面の枝ごと焼き、再生では掛け直さない。メタに moves を控える）、時刻表へ出す口、段階的な書き出しとのつなぎ。
 - M5（中。P5） `sc.follow(member, fn, at=None, *, until=None)`: 中心が fn（メンバーの頭からの秒 → メンバーの px の (x, y)。chart の `figure.head(t)`・timeline の `figure.cursor(t)`）を追う（T29）。折れ線の式の部品（effects/paths.py）を葉へ出すのもこの段。
@@ -127,3 +127,15 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 - 同じ持ち主・同じ端どうしの `mv.end − mv.start` は動きの長さ（秒）。at と land を別の持ち主の Cue で書いた動きも使える（それぞれを解く）。ただしその `mv.end − mv.start` は ValueError（持ち主が違う Cue どうしの差。Cue の決まりのまま）。
 - 循環（`lab @ mv.end` の mv が `at=lab.start`、`anchor('k', at=mv.end)` の mv が `cue('k')` から）は、`_start_dependency` が普通の Cue と同じにたどって RuntimeError（`check_camera_move_cue_cycle*`）。
 - テスト: 偽のエンジンで語を動かすもの・同じ時刻の書き方・repr は `tests/test_cue.py` の `test_camera_move_cue_*`。実エンジンの見本（語の 0.7 秒前に寄り終える）は `tests/test_camera.py` の `test_zoom_lands_before_word_with_voicevox`（`__cache__/tts` の控えがあればエンジン停止でも通り、どちらも無ければ「VOICEVOX が無い環境」で skip）。api_surface.txt は変わらない（`Scene.zoom` のシグネチャは同じで、戻り値のクラスは表面に載せない）。
+
+## 14. M3 で決めた細部（実装の記録）
+- `screen(obj, on=None, anchor="center")` は `Object._screen_on = (on, anchor)`（`_init_fields`）に控え、`_resolve_camera_scenes` の `_place_screen_on` が解いて `Object._screen_xy`（画面の整数の左上）に置く。点は world の点か `(メンバー, その px の点)`（`_member_box` の箱と倍率で world へ。倍率の決まらないメンバー（scale 以外で寸法を変える Effect）は ValueError）。写すのは obj の最初のコマ（`_tpad_first_frame`。enable と同じ丸め）の `Camera.point_to_screen`。
+- 「位置（整数）」は anchor の点が写した点に最も近く来る整数の左上（`floor(点 − 距離 + 0.5)`。anchor の点は各軸 0.5px 以内）。寸法は `filters/video._anchored_xy` が `_placed_base_dims` と Effect の pad_size / current_dims から求める（probe は素材だけ、焼く前。cold / warm で同じ）。
+- 画面の overlay（yuv420）は位置を偶数へ丸める。奇数の軸は `_Placement.pre_filters()` が `format=rgba,pad=iw+1:…` で透明な 1px を左・上へ足し、1 小さい偶数の位置へ重ねる（絵の画素はちょうど左上に来る）。on の無い Object は空なので、on を使わない Project のコマンドは変わらない。
+- move に加えて shake も併用不可にした（どちらも位置を動かす。screen() と解くときの両方で検査）。drawtext 系は寸法が決まらないので on を使えない（text_image を案内）。on の無い anchor は ValueError。on の無い screen() を後から呼ぶと点を外す（最後の呼び出しが勝つ）。
+- カメラの無い場面（size も zoom も無い）でも on を解く（world＝画面の恒等の `Camera`。world の枝は作らない）。場面がカメラつきの場面の中にあれば、その場面のカメラで写す。構造の比較（`_layer_structure_signature`）には、カメラの無い場面でも on があれば `Scene._camera_sig`（on・anchor を含む）を入れる。
+- 札は obj の最初のコマで点に合わせた位置に止まり、カメラの動きに付いて行かない（§3「追従しない」）。動く点に付いて動く札は M5（follow）以後で扱う。
+- `camera-upscale` は「メンバーが見えている間のコマの倍率の最大（`Camera.max_zoom_between`。区間の端と動きの端だけを見る。はみ出すイージングの行き過ぎは数えない）× メンバー自身の定数の scale（焼いた op は `_pre_checkpoint_ops`）」が 1.5 を超え、かつカメラの倍率 > 1 のときメンバーごとに1件（warning。1.5 ちょうどは出ない）。world の px で描いた図（scale なし）なら「world 1px が画面 1.5px を超える」と同じ（§3 もこの定義に合わせた）。写真のように素材の画素より寄る置き換え（test47 は 3.2 倍）でも出るので、文は「寄りを浅くするか levels で info にする」も案内する。表示名は scale を焼いたメンバーでも焼く前の素材名（`_camera_obj_label`）。M6 は `Camera.zoom_at` を手前の隅の倍率にする。
+- ken_burns の置き換え `sc.zoom((obj, 矩形), dur=0)` → `sc.zoom((obj, 矩形2), at=0, dur=…)` が書けるように、カットの直後に同じコマから動き出す動きは重なりにしない（カットどうし・動きの後のカットを同じコマに置くのは ValueError のまま）。test47 はこの書き方へ置き換えた（ken_burns と違い見る範囲を画面いっぱいに映す）。
+- 消した名前をレイヤーで呼ぶと `Project._exec_layer_body` が `state._REMOVED_NAMES` の案内を足した NameError にする（ken_burns だけ。古い名前を受ける口ではない）。
+- テスト: `tests/test_camera_screen.py`（画素 ±0.5px: world＝画面・2倍の world の止め・動く寄りの途中のコマ。同じ点に描いたメンバーの印と ±0.15px。奇数の位置の画素・anchor・cold / warm・camera-upscale の 1.4 / 1.5 / 1.6 倍と scale・見えていない間の寄り・カットの直後の動き・ken_burns の案内）、エラーは `check_camera_screen_on_*`・`check_ken_burns_removed`、スナップショット test145（screen(on=)）と test47（置き換え）。

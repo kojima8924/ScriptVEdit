@@ -19,7 +19,7 @@ frames() と同じ qtrle・alpha つきの .mov）。
     b.zoom("quote", land=4.0, dur=2.5)              # 4.0 秒に寄り終える（1.5 秒から寄る）
 
 矩形はどれも **元の画像の画素座標** (x0, y0, x1, y1)（左上と右下。画像を開いて読んだ値を
-そのまま書ける）か、annotate(rects=) の辞書の名前。ken_burns の (x, y, w, h) とは形が違う
+そのまま書ける）か、annotate(rects=) の辞書の名前。(x, y, 幅, 高さ) ではない
 （x1 ≤ x0 などは ValueError で案内する）。知らない名前は近い名前つきの ValueError。
 線の太さ・囲みのあき・角の丸みは **画面の px**（寄っても太さは変わらない）。
 
@@ -61,8 +61,8 @@ frames() と同じ qtrle・alpha つきの .mov）。
 - 何も変わらないコマ（印が出そろって止まっている区間）は前のコマを使い回す
   （qtrle も同じ画素を飛ばすので、長く出しても軽い）。
 
-既存の部品との違い: ken_burns は動画全体の切り出しを整数の画素で動かす Effect で、
-印を画像の座標へついていかせられない。spotlight は diagram（SVG）の円の暗幕、mask は
+既存の部品との違い: 場面のカメラ（scene の zoom）は場面の画全体を寄せ・流し、印は持たない。
+spotlight は diagram（SVG）の円の暗幕、mask は
 画像のアルファで切り抜く Effect。annotate は「1枚の画像の上に、元の画素座標で印を時刻つきで
 足す」ことだけを受け持つ（札は label・隠すのは hide。矢印は持たない）。
 
@@ -134,7 +134,7 @@ def _rect(fn, name, value, img_size):
     if x1 <= x0 or y1 <= y0:
         raise ValueError(
             f"{fn}: {name} の右下 (x1, y1) は左上 (x0, y0) より右下にしてください: {value!r}"
-            f"（形は (x0, y0, x1, y1)。ken_burns の (x, y, w, h) とは違う）")
+            f"（形は (x0, y0, x1, y1)。(x, y, w, h) ではありません）")
     w, h = img_size
     if x0 < -_RECT_TOL or y0 < -_RECT_TOL or x1 > w + _RECT_TOL or y1 > h + _RECT_TOL:
         raise ValueError(

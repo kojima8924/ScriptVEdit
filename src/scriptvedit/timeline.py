@@ -12,7 +12,8 @@ from scriptvedit.context import current_project, current_scope, pop_scope, push_
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.state import _TIME_SHIFT_AUDIO_EFFECTS, _TIME_SHIFT_EFFECTS, _suggest_hint
-from scriptvedit.validate import _require_span, _require_time, _span_diff
+from scriptvedit.validate import (_require_number, _require_span, _require_time, _span_diff,
+                                  _validate_placement_anchor)
 from scriptvedit.camera import (Camera, _MAX_MOVES as _CAM_MAX_MOVES, _require_rect as _require_cam_rect,
                                 _require_world, _resolve_easing as _resolve_cam_easing)
 
@@ -753,6 +754,37 @@ def _require_zoom_target(fn, target):
         f"(メンバー, 矩形) のどれかです: {target!r}")
 
 
+def _require_screen_point(fn, name, pt):
+    """点 (x, y)（有限の数）を float の tuple で返す"""
+    if not isinstance(pt, (tuple, list)) or len(pt) != 2 or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) for v in pt):
+        raise TypeError(f"{fn}: {name} は (x, y) の2つの数で指定してください: {pt!r}")
+    for v in pt:
+        _require_number(fn, name, v)
+    return (float(pt[0]), float(pt[1]))
+
+
+def _require_screen_on(fn, on):
+    """screen(on=) の検証: world の点 (x, y) か (メンバー, その px の点 (x, y))。正規化した値を返す"""
+    from scriptvedit.objects import Object as _Object
+    if isinstance(on, (tuple, list)) and len(on) == 2 and isinstance(on[0], _Object):
+        return (on[0], _require_screen_point(fn, "on の点", on[1]))
+    if isinstance(on, (tuple, list)) and len(on) == 2 and not any(
+            isinstance(v, (tuple, list, _Object)) for v in on):
+        return _require_screen_point(fn, "on", on)
+    raise TypeError(
+        f"{fn}: on は world の点 (x, y) か (メンバー, その px の点 (x, y)) で指定してください: {on!r}")
+
+
+def _require_no_position_effect(fn, obj):
+    """screen(on=) の物に位置を動かす Effect（move・shake）が無いこと（あれば ValueError）"""
+    names = [e.name for e in obj.effects if e.name in ("move", "shake")]
+    if names:
+        raise ValueError(
+            f"{fn}: on で点に付ける物に {'・'.join(dict.fromkeys(names))} は使えません"
+            f"（位置は on と anchor で決まります。{obj.source}）")
+
+
 class Scene:
     """シーンのコンテキストマネージャ（p.scene() が返す）。
 
@@ -839,16 +871,32 @@ class Scene:
         self._zooms.append(spec)
         return spec
 
-    def screen(self, obj):
+    def screen(self, obj, on=None, anchor="center"):
         """with の中で作った Object を画面に固定する（カメラで動かさず、場面の画の上に重ねる）。
 
         字幕・text などの drawtext 系は書かなくても固定される。world ≠ 画面の場面で、
         compute() 済みの Object は固定できない（compute が world の寸法で焼いているため。ValueError）。
+        on: world の点 (x, y) か (メンバー, そのメンバーの px の点 (x, y))。書くと、obj の出る時刻
+          （最初のコマ）にその点が画面に映る位置へ obj の anchor（move と同じ語彙。既定 'center'）を
+          合わせる（左上を整数の画素へ丸める。動きには付いて行かない）。move・shake と併用不可、
+          drawtext 系（text・字幕など）には使えない（text_image() で作る）。
         """
         from scriptvedit.objects import Object as _Object
         fn = f"scene '{self.name}'.screen"
         if not isinstance(obj, _Object):
             raise TypeError(f"{fn}: 固定する物は Object で指定してください: {obj!r}")
+        _validate_placement_anchor(fn, anchor)
+        if on is None:
+            if anchor != "center":
+                raise ValueError(
+                    f"{fn}: anchor は on と一緒に指定してください（on が無ければ obj 自身の配置のまま）")
+        else:
+            on = _require_screen_on(fn, on)
+            if obj.media_type == "text":
+                raise ValueError(
+                    f"{fn}: drawtext 系（text・字幕・counter など）には on を使えません"
+                    f"（絵の寸法が決まらない）。text_image() で作った字を付けてください")
+            _require_no_position_effect(fn, obj)
         if not any(e is self for e in (getattr(obj, "_scope", ()) or ())):
             raise ValueError(
                 f"{fn}: この場面の with の中で作った Object ではありません（{obj.source}）。"
@@ -861,9 +909,15 @@ class Scene:
                 f"（{proj.width}x{proj.height}）と違う場面では固定できません（compute が world の"
                 f"寸法で焼いています）。screen() を compute() より前に呼んでください")
         obj._on_screen = True
+        # on は最後に呼んだ screen() のものを使う（on を書かない呼び出しは付けた点を外す）
+        obj._screen_on = None if on is None else (on, anchor)
         if not any(o is obj for o in self._screen):
             self._screen.append(obj)
         return obj
+
+    def _has_screen_on(self):
+        """screen(on=) で点に付けた物があるか（カメラの無い場面でも位置を解く）"""
+        return any(getattr(o, "_screen_on", None) is not None for o in self._screen)
 
     def _camera_sig(self, items):
         """構造の比較（_layer_structure_signature）に入れるカメラの指定（items はそのレイヤーの列）"""
@@ -884,7 +938,15 @@ class Scene:
             zooms.append((tsig, _cue_sig(z.at), _cue_sig(z.land), z.dur,
                           z.easing if isinstance(z.easing, (str, type(None))) else "fn",
                           z.margin))
-        return (self.size, tuple(zooms), tuple(ref(o) for o in self._screen))
+        def screen_sig(o):
+            spec = getattr(o, "_screen_on", None)
+            if spec is None:
+                return ref(o)
+            on, anchor = spec
+            if len(on) == 2 and not isinstance(on[0], (int, float)):
+                on = (ref(on[0]), on[1])
+            return (ref(o), on, anchor)
+        return (self.size, tuple(zooms), tuple(screen_sig(o) for o in self._screen))
 
     @property
     def start(self):
@@ -1418,8 +1480,11 @@ def _resolve_camera_scenes(project):
     from scriptvedit.filters.video import _member_box, _tpad_first_frame
     roles = {}
     project._cam_roles = roles
-    scenes = [s for s in (getattr(project, "_scenes", None) or []) if s._has_camera()]
-    if not scenes:
+    all_scenes = getattr(project, "_scenes", None) or []
+    scenes = [s for s in all_scenes if s._has_camera()]
+    # カメラの無い場面でも screen(on=) の点は解く（world＝画面の恒等のカメラで写す）
+    pinned = [s for s in all_scenes if not s._has_camera() and s._has_screen_on()]
+    if not scenes and not pinned:
         return
     fps = project.fps
     screen = (int(project.width), int(project.height))
@@ -1486,7 +1551,10 @@ def _resolve_camera_scenes(project):
             planned.append((k0, k1, rect, z))
         planned.sort(key=lambda m: m[0])
         for a, b in zip(planned, planned[1:]):
-            if b[0] < a[1] or b[0] == a[0]:
+            # カットの直後に同じコマから動き出す（ken_burns の置き換え: dur=0 で始めの範囲 →
+            # at=… で動く）のは重なりではない。カットどうし・動きの後のカットは同じコマに置けない
+            cut_then_move = a[0] == a[1] and b[1] > b[0]
+            if b[0] < a[1] or (b[0] == a[0] and not cut_then_move):
                 raise ValueError(
                     f"{fn}.zoom: 動きが重なっています（{a[3]!r} と {b[3]!r}。場面の頭からのコマ "
                     f"[{a[0]}, {a[1]}] と [{b[0]}, {b[1]}]）。前の動きの終わり以降に置いてください")
@@ -1501,6 +1569,61 @@ def _resolve_camera_scenes(project):
             roles[id(o)] = (sc, "member")
         for o in fixed:
             roles[id(o)] = (sc, "fixed")
+        _place_screen_on(project, sc, cam, head, members)
+    for sc in pinned:
+        start = _abs_seconds(project, f"{sc.id}.start", what=f"scene '{sc.name}' の頭")
+        members = [o for o in vids if any(e is sc for e in (o._scope or ()))
+                   and not _is_screen_fixed(o)]
+        _place_screen_on(project, sc, Camera(screen, screen, fps),
+                         _tpad_first_frame(start, fps), members)
+
+
+def _place_screen_on(project, sc, cam, head, members):
+    """sc.screen(obj, on=…, anchor=…) の物の左上（画面の整数の位置）を obj._screen_xy に置く。
+
+    点（world の点か、メンバーの px の点を _member_box の箱と倍率で world へ写した点）が、obj の
+    最初のコマ（_tpad_first_frame。enable と同じ丸め）に映る画面の点を Camera.point_to_screen で
+    求め、obj の anchor がそこに最も近く来る整数の左上にする（filters/video._anchored_xy）。
+    カメラの無い場面は world＝画面の恒等のカメラ。場面がカメラつきの場面の中にあれば、
+    その場面のカメラで写す（固定の物はそのカメラの画面に重なるため）。
+    """
+    from scriptvedit.objects import Object as _Object
+    from scriptvedit.filters.video import _anchored_xy, _member_box, _tpad_first_frame
+    fps = project.fps
+    screen = (int(project.width), int(project.height))
+    fn = f"scene '{sc.name}'.screen"
+    for o in sc._screen:
+        spec = getattr(o, "_screen_on", None)
+        if spec is None:
+            continue
+        on, anchor = spec
+        ocam, ohead, omembers = cam, head, members
+        outer = _camera_scene_of(o)
+        if outer is not None and outer is not sc and outer._cam is not None:
+            ocam, ohead, omembers = outer._cam, outer._head_frame, outer._members
+        _require_no_position_effect(fn, o)
+        if isinstance(on[0], _Object):
+            m, (px, py) = on
+            if not any(m is x for x in omembers):
+                raise ValueError(
+                    f"{fn}: on のメンバー（{m.source}）はこの場面のメンバーではありません"
+                    f"（with の中で作った映像の Object で、字幕などの drawtext 系や screen() した物を除く）")
+            box, scale, reason = _member_box(m, ocam.world)
+            if box is None or scale is None:
+                raise ValueError(
+                    f"{fn}: on のメンバー（{m.source}）の点を world へ写せません（{reason}）。"
+                    f"world の点で書いてください")
+            wx, wy = box[0] + px * scale[0], box[1] + py * scale[1]
+        else:
+            wx, wy = on
+        k = _tpad_first_frame(o.start_time, fps) - ohead
+        sx, sy = ocam.point_to_screen(wx, wy, k)
+        xy, reason = _anchored_xy(o, screen, (sx, sy), anchor)
+        if xy is None:
+            raise ValueError(
+                f"{fn}: on で点に付ける物（{o.source}）の寸法が決まりません（{reason}）。"
+                f"寸法が宣言で決まる物（素材・text_image・stills / frames / 図）で書いてください")
+        o._screen_xy = xy
 
 
 def _zoom_rect(fn, target, world, members, member_box):

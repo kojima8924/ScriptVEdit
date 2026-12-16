@@ -27,7 +27,7 @@ _MANIFEST_CATEGORY_MEMBERS = {
     "視覚効果": [
         "fade", "wipe", "color_shift", "shake", "chroma_key", "vignette",
         "pixelize", "glow", "lut", "glitch", "perspective_warp", "lens",
-        "ken_burns", "drop_shadow", "outline", "tint",
+        "drop_shadow", "outline", "tint",
     ],
     "変形効果": ["scale", "move", "rotate_to", "move_along", "path_bezier",
                  "throw", "inertia", "look_at"],
@@ -1240,6 +1240,12 @@ _MANIFEST_NOTES = {
         "sc.zoom の戻り値（動き mv）の mv.start / mv.end は動きの始まり・着地の Cue（obj @ mv.end・"
         "until(mv.end)・anchor(名前, at=mv.end)）。数値の at・land は「場面の頭 + 秒」、Cue・アンカー名は"
         "そのまま。カメラのコマも同じ Cue から決める（語へ着地: land=say.at('語') - 0.7）",
+        "dur=0 のカットの直後に同じコマから動き出せる（矩形から矩形へのパン&ズーム: "
+        "sc.zoom((obj, 矩形1), dur=0) → sc.zoom((obj, 矩形2), at=0, dur=尺)。消した ken_burns の置き換え）",
+        "sc.screen(obj, on=None, anchor='center'): on（world の点 (x, y) か (メンバー, その px の点)）を書くと、"
+        "obj の出る時刻（最初のコマ）にその点が映る画面の位置へ obj の anchor（move と同じ語彙）を合わせる"
+        "（左上は整数の画素。動きには付いて行かない）。move・shake と併用不可、drawtext 系には使えない"
+        "（text_image で作る）。カメラの無い場面でも使える（world＝画面）",
         "カメラつきの場面の入れ子・blend_mode のメンバー・with の外の物がメンバーの重なり順の間に入る・"
         "カメラつきの場面を含むレイヤーの cache= は ValueError",
     ],
@@ -1504,8 +1510,8 @@ _MANIFEST_NOTES = {
         "戻り値は組み立て役。box / underline / focus / zoom / label を積んで build() で透過動画 Object にする"
         "（obj.figure.area(t)・obj.figure.rect(r, t)・obj.figure.rects が付く）",
         "矩形はどれも元の画像の px の (x0, y0, x1, y1)（左上と右下）か、annotate(rects={名前: 矩形}) の"
-        "名前（知らない名前は近い名前つきの ValueError。鍵には解いた数値が入る）。ken_burns の "
-        "(x, y, w, h) とは形が違う（右下が左上より左上にあると ValueError）。線の太さ・あきは画面の px",
+        "名前（知らない名前は近い名前つきの ValueError。鍵には解いた数値が入る）。(x, y, 幅, 高さ) "
+        "ではない（右下が左上より左上にあると ValueError）。線の太さ・あきは画面の px",
         "dur=0 はカット: at 以降の最初のコマから終わった状態（box・underline・focus・zoom・label 共通）",
         "underline は矩形（か名前）の並びも受け、1行ずつの下線へ展開する（行 i は dur × 幅 i ÷ 幅の合計の"
         "秒で、前の行の終わりに始まる。1行ずつ積んだのと同じ鍵）",
@@ -1793,7 +1799,7 @@ _MANIFEST_NOTES = {
         "bgm-loop（info）・bgm-too-short（warning）・no-normalize-audio（info）・"
         "web-content-uninspected（info）・morph-sdf-crossfade（warning）・cue-approx（info）・"
         "text-too-brief（info）・unread-too-fast（warning / info）・text-outside-safe（warning / info）・"
-        "text-crowded（warning / info）・layer-cache-uninspected（info）",
+        "text-crowded（warning / info）・layer-cache-uninspected（info）・camera-upscale（warning）",
         "text-too-small は obj.part(size=) の字にも効く（Object の resize / scale の縦の倍率を掛けた"
         "画面上の大きさ。装飾の規則は当てない。字の申告を持つ text_image・図では、申告の一番小さい字以上の"
         "part は出さない＝同じ字を二重に知らせない）",
@@ -1816,6 +1822,9 @@ _MANIFEST_NOTES = {
         "読み上げる字（spoken=True）の組と、同じ part(block=…) の組は比べない",
         "layer-cache-uninspected: レイヤーキャッシュから再生したレイヤーは中身を点検しない"
         "（レイヤーごとに1件）",
+        "camera-upscale: カメラつきの場面のメンバーが見えている間の寄りの倍率（world 1px が画面の何 px か）× "
+        "メンバー自身の定数の scale が 1.5 を超え、カメラが寄っている（倍率 > 1）とき（メンバーごとに1件。"
+        "1.5 ちょうどは出ない）。scene(size=) で world を大きくし、図を world の px で描く",
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
         "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"
@@ -2349,8 +2358,7 @@ _MANIFEST_CONSTRAINTS = [
         "severity": "info",
         "applies_to": [],
         "text": "矩形の組は (x0, y0, x1, y1)（左上と右下の座標。annotate の rect・crop= など）。"
-                "名前つきの x / y / w / h（crop()・pad() の Transform の引数）はそのまま。"
-                "（ken_burns の from_rect / to_rect だけは (x, y, w, h)）",
+                "名前つきの x / y / w / h（crop()・pad() の Transform の引数）はそのまま",
     },
 ]
 

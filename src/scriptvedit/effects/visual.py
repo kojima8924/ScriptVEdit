@@ -5,7 +5,7 @@ import math as _math
 import builtins as _builtins
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
-from scriptvedit.expr import Const, Expr, Var, _resolve_param, clip, lerp
+from scriptvedit.expr import Const, Expr, _resolve_param
 from scriptvedit.objects import Effect
 from scriptvedit.validate import _parse_color_rgb, _require_number, _validate_ffmpeg_color
 
@@ -118,47 +118,6 @@ def lens(k1=0, k2=0):
     _require_number("lens", "k1", k1, -1.0, 1.0)
     _require_number("lens", "k2", k2, -1.0, 1.0)
     return Effect("lens", k1=k1, k2=k2)
-
-
-def ken_burns(from_rect, to_rect, easing=None):
-    """Ken Burns Effect: 2つの矩形 (x, y, w, h) 間を補間してパン&ズーム。
-
-    zoompanは使わず、動的scale + 固定サイズcropで実現する。
-    from_rect/to_rect: 元素材ピクセル座標の (x, y, w, h) タプル（同一アスペクト比）
-    easing: イージング関数（ease_in_out_quad等）。省略時は線形。
-    出力サイズは両矩形の最大寸法（偶数丸め）に正規化される。
-    """
-    rects = {}
-    for nm, rect in (("from_rect", from_rect), ("to_rect", to_rect)):
-        if not isinstance(rect, (tuple, list)) or len(rect) != 4:
-            raise ValueError(
-                f"ken_burns: {nm} は (x, y, w, h) の4要素タプルで指定してください: {rect!r}")
-        for i, v in enumerate(rect):
-            _require_number("ken_burns", f"{nm}[{i}]", v)
-        if rect[2] <= 0 or rect[3] <= 0:
-            raise ValueError(f"ken_burns: {nm} の w, h は正の値が必要です: {rect!r}")
-        rects[nm] = tuple(rect)
-    fx, fy, fw, fh = rects["from_rect"]
-    tx, ty, tw, th = rects["to_rect"]
-    # アスペクト比の一致検証（1%許容）
-    if _builtins.abs(fw / fh - tw / th) > 0.01 * (fw / fh):
-        raise ValueError(
-            f"ken_burns: from_rect と to_rect のアスペクト比が一致していません"
-            f"（from: {fw}x{fh} = {fw / fh:.4f}, to: {tw}x{th} = {tw / th:.4f}）。"
-            f"同じアスペクト比の矩形を指定してください。")
-    out_w = int(_math.ceil(_builtins.max(fw, tw) / 2) * 2)
-    out_h = int(_math.ceil(_builtins.max(fh, th) / 2) * 2)
-    e_expr = _resolve_param(easing) if easing is not None else Var("u")
-    # overshoot 系イージング(ease_out_back/elastic 等)は e>1 になり得る。
-    # e>1 だと w_expr>元幅 → scale後幅<crop幅 となり FFmpeg が
-    # "Invalid too big size for width" でレンダを中断する。
-    # スケール算出用の補間係数のみ [0,1] にクランプする（x/y パンには overshoot を残す）。
-    e_clamped = clip(e_expr, 0, 1)
-    w_expr = lerp(fw, tw, e_clamped)
-    s_expr = Const(out_w) / w_expr          # 全体スケール係数
-    x_expr = lerp(fx, tx, e_expr) * s_expr  # スケール後座標でのcrop位置
-    y_expr = lerp(fy, ty, e_expr) * s_expr
-    return Effect("ken_burns", s=s_expr, x=x_expr, y=y_expr, w=out_w, h=out_h)
 
 
 def drop_shadow(dx=5, dy=5, blur=8, color="black", opacity=0.5):

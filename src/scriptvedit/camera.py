@@ -218,6 +218,24 @@ class Camera:
         """倍率の最大"""
         return max(self.screen[0] / s[2] for s in self._states())
 
+    def zoom_at(self, k):
+        """コマ k の倍率（world 1px が画面の何 px か。傾きの入る段では手前の隅の倍率にする）"""
+        return self.screen[0] / self.view_at(k)[2]
+
+    def max_zoom_between(self, ka, kb=None):
+        """コマ ka〜kb（両端を含む。kb=None は終わりなし）の倍率の最大。
+
+        動く間の幅は進行度の単調な関数（等比・流しは一定）で、イージングの値が [0, 1] を出ない限り
+        倍率は動きの両端の間にある。区間の端と、区間に入る動きの端（とその前後の止め）だけを見る。
+        はみ出すイージング（ease_out_back など）の行き過ぎは数えない。
+        """
+        ks = {ka} if kb is None else {ka, kb}
+        for m in self._moves:
+            for k in (m.k0, m.k1):
+                if k >= ka and (kb is None or k <= kb):
+                    ks.add(k)
+        return max(self.zoom_at(k) for k in ks)
+
     # --- フィルタ -------------------------------------------------------------
 
     def _inside(self, state):

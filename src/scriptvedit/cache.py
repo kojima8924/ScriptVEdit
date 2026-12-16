@@ -218,7 +218,7 @@ def _op_prefix_fingerprint(ops_list):
             canvas_changed = True
         elif op.name == "rotate_to":
             canvas_changed |= op.params.get("expand", True)
-        elif op.name in ("outline", "ken_burns", "blur_background_fill"):
+        elif op.name in ("outline", "blur_background_fill"):
             canvas_changed = True
         elif op.name == "drop_shadow":
             canvas_changed |= any(op.params.get(k, 0) != 0

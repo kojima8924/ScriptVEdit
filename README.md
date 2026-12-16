@@ -171,13 +171,15 @@ p.audit()                             # 品質チェック（文字が小さい�
 max(12px × 高さ/1080, 0.5 × 小さい方の size) より狭い（重なりも）と `text-crowded`（不足が 1px 以内なら info。
 両方が読み上げる字の組と、同じ `part(block=…)` の組は比べない）。ほかの Object の矩形は不明として見ない。
 レイヤーキャッシュから再生したレイヤーは中身を点検できないので `layer-cache-uninspected`（info。
-レイヤーごとに1件）。code ごとの重さと規則の数は
+レイヤーごとに1件）。カメラつきの場面で、メンバーが見えている間の寄りの倍率（world 1px が画面の何 px か）×
+メンバー自身の定数の `scale` が 1.5 を超えると `camera-upscale`（warning。カメラが寄っている（倍率 > 1）ときだけ。
+メンバーごとに1件。`scene(size=)` で world を大きくし、図を world の px で描く）。code ごとの重さと規則の数は
 `p.configure(audit={"levels": {"text-too-brief": "off"}, "min_show": 1.5, "unread_cps": 8,
 "unread_min_chars": 20, "text_gap": 12})` で変える
 （levels は全 code に効き、strict と render の要約にも効く。`audit=None` で既定へ戻す）。
 
 ```
-python -m scriptvedit describe --format md   # 全機能のカタログ（41 Effect / 101 Expr）
+python -m scriptvedit describe --format md   # 全機能のカタログ（40 Effect / 101 Expr）
 python -m scriptvedit watch main.py          # ファイル変更を監視して自動再レンダ
 ```
 
@@ -405,7 +407,7 @@ checkpointで焼き込まれるか、レンダリング時にoverlay座標で解
 | Transform | resize, rotate, crop, pad, blur, eq, flip（と `obj.grid()` が足す grid） | bakeable | 全Transform は bakeable |
 | Effect | scale, fade, rotate_to (look_at), wipe, color_shift | bakeable | look_at は内部では rotate_to（`rotate_to(follow=)` と同じ回転） |
 | Effect | trim | bakeable | 時間影響あり（ベイク尺に反映される唯一の例外） |
-| Effect | chroma_key, vignette, pixelize, glow, lut, glitch, perspective_warp, lens, ken_burns, drop_shadow, outline | bakeable | 「映像エフェクト」節 |
+| Effect | chroma_key, vignette, pixelize, glow, lut, glitch, perspective_warp, lens, drop_shadow, outline | bakeable | 「映像エフェクト」節 |
 | Effect | mask, mask_wipe, opacity, rounded, tint | bakeable | 「合成・コンポジション」節（tint は色の塗り替え） |
 | Effect | morph_to, explode_to, assemble_from, fly_to | bakeable | 終端フレーム生成。bakeable ops の末尾に1つだけ置ける |
 | Effect | move（move_along / path_bezier / throw / inertia も内部は move） | live | overlay座標で解釈 |
@@ -1161,14 +1163,14 @@ img.time(4) <= lut("film.cube")                # 3D LUT（.cube/.3dl等）
 img.time(4) <= glitch(strength=1.0, interval=None)  # RGBずれ+ノイズ（interval秒で間欠）
 img.time(4) <= perspective_warp(0,0, 640,20, 40,360, 600,340)  # 4隅(左上/右上/左下/右下)の移動先px
 img.time(4) <= lens(k1=-0.2, k2=0.0)           # レンズ歪み補正（-1〜1）
-img.time(4) <= ken_burns((0,0,640,360), (200,120,320,180), easing=ease_in_out_quad)  # パン&ズーム
 img.time(4) <= drop_shadow(dx=5, dy=5, blur=8, color="black", opacity=0.5)  # ドロップシャドウ
 img.time(4) <= outline(width=2, color="white") # 縁取り（width 1〜16の整数）
 ```
 
 - `vignette` は `angle`（rad, 0〜π/2）か `strength`（0〜1）の一方のみ指定。アルファ非対応のため全画面素材向け
 - `pixelize` の `size`、`outline` の `width` は式アニメ非対応（定数のみ）
-- `ken_burns` は from/to 矩形 `(x, y, w, h)`（同一アスペクト比）を指定。出力は両矩形の最大寸法に正規化される
+- 矩形から矩形へのパン&ズーム（旧 `ken_burns`）は場面のカメラで書く（「カメラ」節。`sc.zoom((obj, 矩形1), dur=0)` →
+  `sc.zoom((obj, 矩形2), at=0, dur=尺)`）
 - `lut` はファイルの存在を構築時に検証し、内容をキャッシュ署名に含める
 
 ### トランジション・スライドショー
@@ -1390,7 +1392,7 @@ a.time(1.5) <= morph_to(b)
 - **装飾**: `border`（縁取り）/ `shadow` + `shadow_blur`（影・ぼかし）/ `background` + `background_radius`（下地）。文字や装飾がキャンバスからはみ出すときは警告するので `padding` を増やす
 - 色は `text()` と同じ ffmpeg 形式（色名 / `色名@alpha` / `#RRGGBB[AA]`）
 - 生成物は content-addressed キャッシュ（`__cache__/artifacts/textimage/*.png`）。鍵は文字列・書式・**フォントファイルの内容指紋**・Pillow の版で、フォントのパスには依らない。PNG は構築時（レイヤー実行時）に描く
-- `p.audit()` は `text_image` の文字を `text()` と同じ基準（`text-too-small` / `text-no-decoration` / `text-overflow` / `font-missing-glyph`）で検査する。大きさと幅は **`resize` / `scale` の倍率を掛けた画面上の実寸**（区間ごとに大きさが違うときは最小の区間。`scale` がアニメーションのときは最大の時点）。`ken_burns` / `crop` と `compute()` で素材化した後の倍率は見ない。`rotate`（0 / 180 度以外）・`rotate_to` で回した文字は幅を求められないので `text-overflow` を出さない。自前の PNG・動画・HTML の中の文字は見ない
+- `p.audit()` は `text_image` の文字を `text()` と同じ基準（`text-too-small` / `text-no-decoration` / `text-overflow` / `font-missing-glyph`）で検査する。大きさと幅は **`resize` / `scale` の倍率を掛けた画面上の実寸**（区間ごとに大きさが違うときは最小の区間。`scale` がアニメーションのときは最大の時点）。`crop` と `compute()` で素材化した後の倍率は見ない。`rotate`（0 / 180 度以外）・`rotate_to` で回した文字は幅を求められないので `text-overflow` を出さない。自前の PNG・動画・HTML の中の文字は見ない
 
 ### 文字列の組み替え（text_transition / odometer）
 
@@ -1724,7 +1726,7 @@ b.focus("title", at=0, dur=0, dim=0, blur=10, shape="band", feather=120)
 b.focus("l2", at=1.0, dur=1.5, dim=0, blur=10, shape="band", feather=120)
 ```
 
-- **矩形はどれも元の画像の画素座標 `(x0, y0, x1, y1)`**（左上と右下。画像を開いて読んだ値をそのまま書ける）か、`annotate(rects={名前: 矩形})` の名前（`crop=`・`obj.figure.rect` にも渡せる。知らない名前は近い名前つきの ValueError。`obj.figure.rects` が名前 → 矩形）。`ken_burns` の `(x, y, w, h)` とは形が違う（取り違えは ValueError で案内する）。線の太さ・あき（`width` / `pad` / `gap` / `radius`）は画面の px で、寄っても太さは変わらない
+- **矩形はどれも元の画像の画素座標 `(x0, y0, x1, y1)`**（左上と右下。画像を開いて読んだ値をそのまま書ける）か、`annotate(rects={名前: 矩形})` の名前（`crop=`・`obj.figure.rect` にも渡せる。知らない名前は近い名前つきの ValueError。`obj.figure.rects` が名前 → 矩形）。`(x, y, w, h)` ではない（取り違えは ValueError で案内する）。線の太さ・あき（`width` / `pad` / `gap` / `radius`）は画面の px で、寄っても太さは変わらない
 - 印（`at` は Object の先頭からの秒）: `box(rect, at, color="accent", width=5, pad=8, radius=6, dur=0.25, until=None)`（`dur` 秒で現れる角丸の枠）・`underline(rect, at, width=5, gap=6, dur=0.4, until=None)`（左から右へ引く。終わりで減速）。`until` の秒から 0.25 秒で消える。色の既定は図の赤（`accent` = `#e0241b`。`colors=` で差し替え）。`underline([r1, r2], at, dur=)` は矩形の並びを1行ずつの下線にする（行 i は `dur` × 幅 i ÷ 幅の合計の秒で、前の行の終わりに始まる）
 - `dur=0` はカット: `at` 以降の最初のコマから終わった状態（box・underline・focus・zoom・label に共通。静止画として積むときにも使う）
 - 照らし: `focus(rect, at=0, *, dim=0.6, blur=0, shape="rect", feather=0, pad=8, dur=0.3)` は画像の見えている範囲のうち、穴（`rect` を `pad` px 広げた形）の外を黒で `dim` の濃さに暗くする（印は暗くならない）。`shape` は `"rect"`（矩形）・`"ellipse"`（矩形に内接する楕円）・`"band"`（左右を見えている範囲の外まで延ばした帯。行だけ残して暗く）。`feather` > 0 は穴の縁から外へ `feather` px でなめらかに（smoothstep）暗くなる（0 は鋭い縁）。`blur` > 0 は暗くする前に穴の外をぼかす（ガウスの σ px。縁の重みに合わせて σ×1/3・2/3・1 の3段を混ぜる。穴の中は変えず、紙の端は余白へにじまず、画像の枠はぼけない）。`dim=0` で `blur` > 0 は暗くせずにぼかすだけ（ピント送り。両方 0 は ValueError）。`feather`・`blur`・`pad` は画面の px。続けて `focus(別の矩形, at=)` を積むと穴の矩形・形・縁・暗さ・ぼかしがその focus へ移り、`focus(None, at=)` で戻る。focus は区間を重ねずに順に積む（重なりは ValueError）
@@ -2091,6 +2093,8 @@ with scene("資料", 12, size=(3840, 2160)) as sc:          # world は画面（
     cap = text("字幕は動かない", x=0.5, y=0.92, size=48).time(12)   # drawtext 系は画面に固定
     logo = Object(asset("images/logo.png")).show(12) <= move(x=0.05, y=0.05, anchor="topleft")
     sc.screen(logo)                                       # 画面に固定（カメラで動かさない）
+    pin = text_image("ここ", size=40).show(3) @ 5
+    sc.screen(pin, on=(shot, (640, 300)), anchor="bottom")  # 5秒にその点が映る所へ下辺の中点を合わせる
     sc.zoom((shot, (200, 300, 1100, 520)), at=1.5, dur=3)  # 止め → 3秒で寄る → 止め
     sc.zoom(None, land=10, dur=1.2)                        # 10秒に world 全体へ引き終える
 with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world を流す
@@ -2117,10 +2121,30 @@ with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world �
     ```
   - 補間: 幅は等比、中心は幅の変化に比例（幅が同じ流しは線形）。最初の画は world 全体。
     場面の尺を過ぎて映るメンバーには最後の画を保つ。world の外は透明（下の背景が見える）
+  - 矩形から矩形へのパン&ズーム（旧 `ken_burns`）: `dur=0` のカットの直後に同じコマから動き出せる。
+    ```python
+    with scene("写真", 4) as sc:
+        img = Object(asset("images/photo.jpg")).show(4)
+        sc.zoom((img, (0, 0, 800, 450)), dur=0)                            # 始めの範囲
+        sc.zoom((img, (200, 150, 600, 375)), at=0, dur=4, easing="ease_in_out_quad")  # 4秒で寄る
+    ```
+    矩形は画像の px の `(x0, y0, x1, y1)`（ken_burns の `(x, y, w, h)` ではない）。ken_burns は出力を
+    矩形の寸法の絵にしたが、カメラは見る範囲を画面いっぱいに映す
+    見る範囲が画面より小さい（素材の画素より寄る）と、`p.audit()` の `camera-upscale`（warning）が出る
+    （画面が 1280×720 なら上の例の終わりは 3.2 倍）。`render(strict=True)` で止めたくなければ、寄りを浅くするか
+    `p.configure(audit={"levels": {"camera-upscale": "info"}})` にする
+- `sc.screen(obj, on=None, anchor="center")`: 画面に固定する。`on`（world の点 `(x, y)` か
+  `(メンバー, その画素の点)`）を書くと、obj の出る時刻（最初のコマ）にその点が画面に映る位置へ obj の `anchor`
+  （`move` と同じ語彙: center / topleft / left / right / top / bottom）を合わせる。左上は整数の画素に丸め
+  （anchor の点は各軸 0.5px 以内）、カメラの動きには付いて行かない。`move`・`shake` と併用不可、drawtext 系
+  （text・字幕など）には使えない（`text_image` で作る）。カメラの無い場面でも使える（world＝画面）。
+  メンバーの点を使うときは、そのメンバーが的にできる物（上の条件）で、scale 以外で寸法を変える Effect が無いこと
 - 重なり: 場面の画は一番上のメンバーの重なり順に1枚で入る。drawtext 系と `sc.screen(obj)` した物はその上に作った順。
   場面の外の物がメンバーの重なり順の間に入ると ValueError
 - 使えないもの（ValueError）: カメラつきの場面の入れ子・`blend_mode` のメンバー・world ≠ 画面で `compute()` 済みの
-  物の `screen()`・カメラつきの場面を含むレイヤーの `cache=`
+  物の `screen()`・カメラつきの場面を含むレイヤーの `cache=`。`screen(on=)` では、`move`・`shake` との併用・
+  drawtext 系への `on`・`on` の無い `anchor`（center 以外）・`on` のメンバーがその場面のメンバーでない・
+  メンバーの点を world へ写せない（寸法を式で変える Effect など）・寸法の決まらない物
 - 位置: world の中でも画面と同じく overlay の位置を偶数へ丸める（場面へ入れても 1px ずれない）。world ＝ 画面で全体を
   映す止めの絵は、場面なしと各チャンネル 2 階調以内
 - 鍵: カメラは本レンダのフィルタにだけ現れる。world ≠ 画面のメンバーは、重ねる先が world になる

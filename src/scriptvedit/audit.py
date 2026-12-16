@@ -75,11 +75,13 @@ import struct
 import unicodedata
 
 from scriptvedit.audio import _duck_targets
-from scriptvedit.cache import _respects_fast_hint
+from scriptvedit.cache import _is_cache_artifact_path, _respects_fast_hint
 from scriptvedit.filters.audio import (
     _audio_window, _has_time_shift, _is_bed, _silent_spans, _sounding_intervals)
 from scriptvedit.nametags import _shown_duration, object_ids as _object_ids
 from scriptvedit.nametags import cues as _nametag_cues
+from scriptvedit.expr import Const
+from scriptvedit.filters.video import _tpad_first_frame
 from scriptvedit.timeline import _camera_scene_of, _is_screen_fixed
 from scriptvedit.validate import _parse_color_rgb
 
@@ -1452,6 +1454,9 @@ def _identity_rect(project, obj):
         return False
     if _camera_scene_of(obj) is not None and not _is_screen_fixed(obj):
         return False
+    if getattr(obj, "_screen_on", None) is not None:
+        # sc.screen(obj, on=…) の物は点に合わせて置かれる（中央ではない）
+        return False
     ops = getattr(obj, "_pre_checkpoint_ops", None)
     transforms, effects = ops if ops else (obj.transforms, obj.effects)
     return (all(getattr(t, "name", None) in _IDENTITY_TRANSFORMS for t in transforms)
@@ -1571,6 +1576,74 @@ def _audit_cache_replay(objects, findings):
             obj=obj, data={"layer": name}))
 
 
+# camera-upscale: メンバーの画素が画面の何倍まで引き伸ばされてよいか（これを超えると warning）
+_CAMERA_UPSCALE_MAX = 1.5
+
+
+def _member_scale(obj):
+    """メンバーの絵の画素 → world の px の倍率（定数の scale Effect の積。焼いた op は焼く前の控え。
+    式の scale は 1 として数えない）"""
+    ops = getattr(obj, "_pre_checkpoint_ops", None)
+    effects = ops[1] if ops else obj.effects
+    s = 1.0
+    for e in effects:
+        if getattr(e, "name", None) != "scale":
+            continue
+        v = e.params.get("value")
+        if isinstance(v, Const):
+            s *= float(v.value)
+    return s
+
+
+def _camera_obj_label(obj):
+    """camera-upscale の文の物の名前。scale を焼いたメンバーは source が __cache__ の生成物へ
+    差し替わっているので、焼く前の素材（_audio_source）の名前で示す"""
+    label = _obj_label(obj)
+    if (getattr(obj, "_tag", None) is None and getattr(obj, "_text_spec", None) is None
+            and getattr(obj, "_text_image", None) is None
+            and getattr(obj, "_audio_source", None)
+            and _is_cache_artifact_path(str(getattr(obj, "source", "")))):
+        return os.path.basename(str(obj._audio_source))
+    return label
+
+
+def _audit_camera(project, findings):
+    """camera-upscale: カメラつきの場面で、メンバーが見えている間の寄りの倍率（world 1px が画面の
+    何 px か）× メンバー自身の倍率（定数の scale）が 1.5 を超え、カメラが寄っている（倍率 > 1）
+    （メンバーごとに1件。warning）。倍率は解いたカメラ（scene._cam。Camera.max_zoom_between）から
+    読む（カメラの計算を点検の側に書かない）"""
+    fps = project.fps
+    for sc in getattr(project, "_scenes", None) or []:
+        cam = getattr(sc, "_cam", None)
+        if cam is None:
+            continue
+        head = sc._head_frame
+        for obj in getattr(sc, "_members", None) or []:
+            window = _obj_window(project, obj)
+            start = getattr(obj, "start_time", None)
+            if start is None:
+                continue
+            ka = _tpad_first_frame(start, fps) - head
+            kb = None if window is None else _tpad_first_frame(window[1], fps) - head
+            zoom = cam.max_zoom_between(ka, kb)
+            if zoom <= 1.0:
+                continue
+            scale = _member_scale(obj)
+            ratio = zoom * scale
+            if ratio <= _CAMERA_UPSCALE_MAX + 1e-9:
+                continue
+            findings.append(_finding(
+                "warning", "camera-upscale",
+                f"{_camera_obj_label(obj)}: 場面 '{sc.id}' の寄りで画素が {ratio:.2f} 倍に引き伸ばされます"
+                f"（カメラ {zoom:.2f} 倍"
+                + (f" × scale {scale:g}" if scale != 1.0 else "")
+                + f"。{_CAMERA_UPSCALE_MAX:g} 倍まで）。図なら scene(size=) で world を大きくし、world の px で"
+                f"描いてください。写真のように素材の画素より寄るのが意図なら、寄りを浅くするか"
+                f" configure(audit={{\"levels\": {{\"camera-upscale\": \"info\"}}}}) にしてください",
+                obj=obj, data={"scene": sc.id, "ratio": round(ratio, 4),
+                               "zoom": round(zoom, 4), "scale": scale}))
+
+
 def _floor_cs(seconds):
     """表示用に秒を 0.01 秒へ切り捨てる（0.999 秒を「1.00 秒しか」と出さない。浮動小数の端は 1e-6 で吸う）"""
     return math.floor(seconds * 100 + 1e-6) / 100
@@ -1600,6 +1673,7 @@ _CODES = {
     "text-outside-safe": "warning",
     "text-crowded": "warning",
     "layer-cache-uninspected": "info",
+    "camera-upscale": "warning",
 }
 
 # 規則の数の既定（configure(audit=) のキー。levels のほかに、その規則を入れた段が足す）
@@ -1733,6 +1807,7 @@ def audit_project(project, *, transparent=False):
     _audit_unread(project, merged, has_spoken, findings, rules)
     _audit_rects(project, items, findings, rules)
     _audit_cache_replay(objects, findings)
+    _audit_camera(project, findings)
     return _finish(project, findings, rules)
 
 
