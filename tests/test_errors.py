@@ -7952,6 +7952,44 @@ def _check_geomap_argument_errors(gm, shp):
     ])
 
 
+def check_geomap_zoom_errors():
+    """geomap.zoom: view の形・幅 8000km 超・at と land の両方が無い時の既定・dur の食い違い・
+    land − dur が負・区間の重なり・イージングの名前・Cue の名前 → ValueError（型違いは TypeError）。
+    globe.figure.frame: plate の地図・幅km と aspect が 0 以下 → ValueError"""
+    pytest.importorskip("numpy", reason="numpy が無い環境")
+    pytest.importorskip("cv2", reason="opencv-python（numpy と一緒に入る図の依存）が無い環境")
+    pytest.importorskip("PIL", reason="Pillow が無い環境")
+    p = _mk_project()
+    p._dry_run = True
+    gm = sv.geomap
+
+    def m():
+        return gm(((35.0, 135.0), 1000), size=(320, 180), basemap=False)
+    E = (34.0, 134.0, 36.0, 136.0)
+    return _expect_each_raises([
+        ("zoom の view の形", lambda: m().zoom((35, 135)), ValueError, "view"),
+        ("zoom の幅が広すぎる", lambda: m().zoom(((35.0, 135.0), 9000)), ValueError, "8000"),
+        ("zoom の dur が食い違う", lambda: m().zoom(E, at=1, land=3, dur=1.5), ValueError, "dur"),
+        ("zoom の land − dur が負", lambda: m().zoom(E, land=0.5, dur=1.0), ValueError, "land"),
+        ("zoom の at 負", lambda: m().zoom(E, at=-1), ValueError, "at"),
+        ("zoom の dur 負", lambda: m().zoom(E, at=1, dur=-1), ValueError, "dur"),
+        ("zoom に Cue の名前", lambda: m().zoom(E, at="x.start"), ValueError, "at"),
+        ("zoom の重なり", lambda: m().zoom(E, at=1, dur=2).zoom(((35.0, 135.0), 500), at=2),
+         ValueError, "重なって"),
+        ("同じ秒のカット", lambda: m().zoom(E, at=1, dur=0).zoom(((35.0, 135.0), 500), at=1, dur=0),
+         ValueError, "重なって"),
+        ("zoom の easing", lambda: m().zoom(E, at=1, easing="nosuch"), ValueError, "easing"),
+        ("zoom の easing の型", lambda: m().zoom(E, at=1, easing=3), TypeError, "easing"),
+        ("figure.view_at の t 負", lambda: m().zoom(E, at=1).build().figure.view_at(-1),
+         ValueError, "t"),
+        ("globe.frame の plate", lambda: sv.globe(size=(400, 200), projection="plate")
+         .build().figure.frame(3000), ValueError, "plate"),
+        ("globe.frame の幅", lambda: sv.globe(size=200).build().figure.frame(0), ValueError, "幅km"),
+        ("globe.frame の aspect", lambda: sv.globe(size=200).build().figure.frame(3000, aspect=0),
+         ValueError, "aspect"),
+    ])
+
+
 def check_place_callouts_errors():
     """framekit.place_callouts: 点と札の数の食い違い・点・札・避けるもの・bounds・gap の形 → ValueError"""
     from scriptvedit import framekit as fk
@@ -7968,6 +8006,7 @@ def check_place_callouts_errors():
 
 ALL_TESTS += [
     ("geomap 引数エラー", check_geomap_argument_errors),
+    ("geomap.zoom・globe.figure.frame 引数エラー", check_geomap_zoom_errors),
     ("place_callouts 引数エラー", check_place_callouts_errors),
 ]
 

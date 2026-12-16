@@ -231,6 +231,7 @@ def _smooth(e0, e1, x):
 # --- ベクトル・四元数（標準ライブラリだけ。build / xy / dry_run で使う）---
 
 _D2R = math.pi / 180.0
+_EARTH_KM = 6371.0              # figure.frame の幅 km を px にする地球の半径（geomap と同じ）
 
 
 def _unit(lat, lon):
@@ -960,6 +961,10 @@ class Globe:
           figure.subsolar      … night を積んだときの太陽の真下の点 (緯度, 経度)。無ければ None
           figure.view          … 最初の向き (緯度, 経度)（plate の view="auto" が選んだ中心の経度）
           figure.center / figure.radius … キャンバス上の地球の中心と半径（plate は None）
+          figure.frame(幅km, aspect=16/9) … 地球の中心を真ん中にした、幅 radius × 幅km ÷ 6371 px・
+                                 縦横比 aspect の矩形 (x0, y0, x1, y1)（キャンバスの px）。カメラで
+                                 この枠へ寄せた画は、同じ向きの geomap(view=(figure.view, 幅km)) の
+                                 最初のコマ（幅 4000km 以上は正射）と同じ画素に点が来る。plate は ValueError
           figure.size          … キャンバスの (幅, 高さ)
           figure.margin        … 地球（地図）の箱の外に足した余白 (横, 縦) px
         キャンバスは絵の外接矩形: 地球（地図）の箱に、縁の外へ出る弧・大気の光・札が
@@ -993,7 +998,8 @@ class Globe:
             xy=_XY(spec), subsolar=spec["subsolar"], view=tuple(spec["view"]),
             size=(spec["CW"], spec["CH"]),
             center=_center(spec) if spec["projection"] == "ortho" else None,
-            radius=spec["R"], projection=spec["projection"], margin=(spec["ox"], spec["oy"]))
+            radius=spec["R"], projection=spec["projection"], margin=(spec["ox"], spec["oy"]),
+            frame=_Frame(spec))
         land_kind, land_data, _sig = self._land
         return fk.build(
             fn, kind="globe", ver=_GLOBE_VER, params=self._params(), draw=draw,
@@ -1132,6 +1138,30 @@ class _XY:
         if z <= 0:
             return None
         return (x, y)
+
+
+class _Frame:
+    """build() の戻り値の figure.frame(幅km, aspect=16/9)。地図（geomap）へ受け渡す枠の矩形"""
+
+    def __init__(self, spec):
+        self._spec = spec
+
+    def __call__(self, width_km, aspect=16 / 9):
+        fn = "globe.figure.frame"
+        spec = self._spec
+        if spec["projection"] != "ortho":
+            raise ValueError(f"{fn}: frame は projection='ortho' の地球だけです（plate の地図には"
+                             f"使えません）")
+        km = _num(fn, "幅km", width_km, 0, None)
+        if km <= 0:
+            raise ValueError(f"{fn}: 幅km は 0 より大きくしてください: {width_km!r}")
+        aspect = _num(fn, "aspect", aspect, 0, None)
+        if aspect <= 0:
+            raise ValueError(f"{fn}: aspect（幅 ÷ 高さ）は 0 より大きくしてください: {aspect!r}")
+        cx, cy = _center(spec)
+        w = spec["R"] * km / _EARTH_KM
+        h = w / aspect
+        return (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0)
 
 
 # --- 余白（キャンバスを絵の外接矩形まで広げる）---

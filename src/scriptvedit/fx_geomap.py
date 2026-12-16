@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """地図（平面）: geomap()
 
-範囲を切った地域の地図に、地域の塗り（region）・経路（route）・札（label）・凡例（legend）を
-図の頭からの秒で出し入れし、build() で1本の動画にする（framekit.build。frames() と同じ
-qtrle・alpha つきの .mov。time() で尺より長く出すと最後のコマが残る）。
+範囲を切った地域の地図に、地域の塗り（region）・経路（route）・札（label）・凡例（legend）・
+視点の寄り（zoom）を図の頭からの秒で出し入れし、build() で1本の動画にする（framekit.build。
+frames() と同じ qtrle・alpha つきの .mov。time() で尺より長く出すと最後のコマが残る）。
 
     m = geomap(view=(30, 128, 46, 146))                     # (南, 西, 北, 東) か ((緯度, 経度), 幅km)
     m.shapes(asset("geo/admin1.geojson"), key="iso_3166_2")  # 県の形（fetch naturalearth で取る）
@@ -11,22 +11,30 @@ qtrle・alpha つきの .mov。time() で尺より長く出すと最後のコマ
     m.route([(34.7, 135.5), (35.7, 139.7)], at=2.0, dur=2.0, head=14, legend="道のり")
     m.label((35.7, 139.7), "江戸", at=4.0)
     m.legend("br", at=1.0)
+    m.zoom((34.8, 138.5, 36.6, 140.9), land=6.0, dur=1.5)    # 関東へ寄る
     obj = m.build()
-    obj.figure.xy((35.7, 139.7))                            # キャンバスの px
+    obj.figure.xy((35.7, 139.7), t=0)                       # キャンバスの px
 
 座標はすべて (緯度, 経度) の度（北緯・東経が正）。GeoJSON の中だけは GeoJSON の約束どおり
 (経度, 緯度)。
 
 投影
 ----
-中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）: x = W/2 + k·(λ − λ0)、
-y = H/2 − k·(M(φ) − M(φ0))、M(φ) = ln tan(π/4 + φ/2)、k = R·cos φ0。R は「地球の半径の px」
-（中心で 1 ラジアンの弧が R px）で、幅 km = 画面の幅 px ÷ R × 6371。
+中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）と、中心の正射（ortho）を、画面の幅で
+混ぜる: w = smoothstep(ln(幅/1500) / ln(4000/1500))（幅 1500km 以下は w = 0 のメルカトルだけ、
+4000km 以上は w = 1 の正射だけ。幅は 8000km まで）。点は (1 − w)·メルカトル + w·正射。
+- メルカトル: x = W/2 + k·(λ − λ0)、y = H/2 − k·(M(φ) − M(φ0))、M(φ) = ln tan(π/4 + φ/2)、
+  k = R·cos φ0。
+- 正射: x = W/2 + R·cos φ·sin(λ − λ0)、y = H/2 − R·(cos φ0·sin φ − sin φ0·cos φ·cos(λ − λ0))。
+  globe（ortho）と同じ式なので、幅 4000km 以上の地図は同じ R の globe と同じ画素に点が来る
+  （globe.figure.frame(幅km) の枠へカメラで寄せた画と、geomap(view=(中心, 幅km)) の最初のコマが合う）。
+どちらも中心で 1 ラジアンの弧が R px（R は「地球の半径の px」）で、幅 km = 画面の幅 px ÷ R × 6371。
+w > 0 のときは、中心から 90° より遠い（裏側の）点を地平線の上の同じ方位の点へ寄せてから写す
+（多角形は地平線で切った形になる）。
 - view=(南, 西, 北, 東): 中心の経度は西と東の真ん中（西 > 東 は日付変更線をまたぐ）、中心の緯度は
-  M(南) と M(北) の真ん中。範囲が画面に収まる最大の縮尺にする（縦横の余りは真ん中に寄せる）。
+  M(南) と M(北) の真ん中。範囲の縁が画面に収まる最大の縮尺にする（w = 0 なら縦横の余りは
+  真ん中に寄る。w > 0 は縁の 32 等分の点が収まる縮尺を二分法で求める）。
 - view=((緯度, 経度), 幅km): その点が真ん中、画面の幅が 幅km。
-幅は 8000km まで（超えると ValueError）。幅の広い所で正射と混ぜるのは後の段（map M2）で、
-投影の関数（_Proj）は混ぜの重み w を足せる形にしてある（いまは w = 0 のメルカトルだけ）。
 
 下地（basemap）
 ---------------
@@ -36,22 +44,26 @@ GeoJSON のパスはその多角形を陸として塗る（国境は無し）、
 海岸線と国境は line の細い線（国境の「係争中・未確定・管理ライン」の種類は破線）。
 
 絵の重なり（下から）: 下地（海・陸・海岸線・国境）→ 地域の塗り → shapes の境界 → 経路 → 点 → 札 → 凡例。
-線の太さ・字の大きさは画面の px で一定（キャンバスの寸法では変えない）。
+線の太さ・字の大きさは画面の px で一定（キャンバスの寸法や zoom では変えない）。
 
 形の扱い（中の作り）
 --------------------
-- 読み込みは fk.memo（同梱のデータは内容の SHA-256、GeoJSON も同じ）。投影・単純化は描画役が
-  最初のコマで1回だけ行う（dry_run では draw を呼ばないので、重い処理は走らない）。
-- 単純化は Douglas–Peucker。許容は「縮尺の段（√2 倍ごと）で 0.5px」: R を √2 の累乗へ切り上げた
-  R' で 0.5px、いまの縮尺では 0.5·R/R' ≦ 0.5px（zoom で縮尺が動いても同じ段は同じ形になる）。
+- 読み込みは fk.memo（同梱のデータは内容の SHA-256、GeoJSON も同じ）。経度・緯度の 1° より長い辺は
+  経度・緯度の一次補間で切っておく（混ぜた投影で長い辺が曲がる）。投影・切り取り・単純化は
+  描画役が視点ごとに1回だけ行う（dry_run では draw を呼ばないので、重い処理は走らない）。
+- 視点ごとの手順（全部の環をまとめて numpy で）: 投影 → 画面に掛からない環を除く → 多角形は画面の
+  外 16px の箱へ寄せる（箱の外の部分を箱の縁へ写す。箱の中の被覆率は変わらない）・線は画面
+  （＋8px）に掛かる線分のひと続きに切る → Douglas–Peucker。
+- 単純化の許容は「縮尺の段（√2 倍ごと）で 0.5px」: R を √2 の累乗へ切り上げた R' で 0.5px、
+  いまの縮尺では 0.5·R/R' ≦ 0.5px。
 - 塗り（陸・地域）は画素の正方形が多角形に入る面積（箱フィルタの被覆率）を、辺を画素の格子で
-  切った小片の符号つき面積の累積で正確に求める（_fill_cov。framekit の polygon は頂点の多い
-  形で重いので使わない。外側と穴は向きを揃えて巻き数の和で決める）。
-- 線（海岸線・国境・境界）は framekit.polyline。画面の外の線分は先に除く（_runs）。
-  重なった線が二重に濃くならないよう、不透明の色で1枚の層に描いてから色の α を掛ける。
-- 動かない下地・境界の層は1回だけ描き、地域の塗りの状態が変わったときだけ塗りを重ね直す
-  （fk.layer_cache）。何も変わらないコマは前のコマを返す。順に描いたコマと単独で描いたコマは
-  画素まで同じ（層は状態だけで決まる）。
+  切った小片の符号つき面積の累積で正確に求める（_fill_cov。外側と穴は向きを揃えて巻き数の和で決める）。
+- 線（海岸線・国境・境界）は _stroke_into: 全部の線分を 4px 以下の小片に切り、小片の近くの画素の
+  被覆率（帯の両縁の箱フィルタの面積。framekit の線と同じ考え方）をまとめて求め、最大で1枚の
+  被覆率の層に集めてから、色の α を掛けて1回だけ重ねる（重なった線が二重に濃くならない）。
+- 下地・境界の層は視点ごとに1回、地域の塗りは塗りの状態が変わった地域の箱だけ描き直す
+  （箱の中は全部の地域を下地から重ね直すので、全面を描き直したのと同じ画素）。何も変わらない
+  コマは前のコマを返す。順に描いたコマと単独で描いたコマは画素まで同じ（層は状態だけで決まる）。
 
 時刻（図の頭からの秒。T1・T2・T19: アンカー名・Cue は受けない。語へは Cue − Cue）
 --------------------------------------------------------------------------------
@@ -61,20 +73,29 @@ GeoJSON のパスはその多角形を陸として塗る（国境は無し）、
   （ease_in_out_cubic）。fade は丸ごと dur 秒で現れる。head=矢じりの大きさ px。
 - label(coord, text, at, until=None): 0.25 秒で現れ、until から 0.25 秒で消える。
 - legend(corner, at): 板が 0.3 秒で現れ、各行は legend= を付けた要素が出る秒（と at の遅い方）から
-  0.3 秒で現れる。行は legend= を付けた要素の呼んだ順（同じ種類・字・色は1行）。
+  0.3 秒で現れる。行は現れる秒の順（同じ秒は呼んだ順。同じ種類・字・色は1行）。板の高さは
+  出ている行に合わせて伸びる（上の隅は上の縁が動かず下へ、下の隅は下の縁が隅に付いたまま上へ）。
+- zoom(view, at=None, land=, dur=1.0, easing=): 視点を view へ動かす（at と land は片方でよい。
+  validate._require_span）。縮尺は等比（R の対数で補間）、中心は 1/R の変化に比例して動く
+  （メルカトルの (M(φ), λ) で補間。縮尺だけが変わる寄りでは、寄る先の点が画面で止まる）。
+  land のコマ以降は寄った先の視点そのもの（同じ絵）。dur=0 は at のコマから切り替わるカット。
+  線・字の大きさは画面で一定。動く間、札は点について動きながら min(0.25, dur) 秒で消え、
+  着いてから 0.25 秒で現れる（置き場所は止まっている視点ごとに決める）。
 
-札の置き場所は build のとき、framekit.place_callouts で決める（点・引き出し線・板つきの字
-fk.plate。経路と凡例を避け、先に呼んだ札が優先。キャンバスの内側 8px に収める）。
+札の置き場所は build のとき、止まっている視点ごとに framekit.place_callouts で決める（点・引き出し線・
+板つきの字 fk.plate。経路と凡例を避け、先に呼んだ札が優先。キャンバスの内側 8px に収める）。
+点がキャンバスの外（w > 0 では裏側も）にある視点では、その札を出さない。
 
-重さ（実測は docs と tests/test_fx_geomap.py の計時。1920×1080・同梱の陸と国境・県境つき）:
-最初のコマで下地と境界の層を作る（1〜2 秒）。その後の動くコマは、実物の県境（47 地域）で
-中央値 約 130ms、塗りが毎コマ変わる間は最大 160ms 前後（塗りの層を毎回全部描き直す。全面の
-uint8 への変換が約 35ms）。何も変わらないコマは前のコマを返す。
+重さ（1920×1080・同梱の陸と国境・実物の県境つき。実測は tests/test_fx_geomap.py の計時）:
+zoom で視点が動くコマは、投影から層を作り直して1コマ 100〜150ms 前後（コアの多い機械。線と塗りを
+thread で並べるので、コアの少ない機械では 200ms 前後）。止まった視点の最初のコマも
+同じ。塗りだけが変わるコマは変わった地域の箱だけを描き直す。何も変わらないコマは前のコマを返す。
 
 鍵（framekit.build）: 寸法・投影（中心と R）・下地（同梱のデータ・GeoJSON の内容指紋は files=）・
 shapes（内容の SHA-256 の先頭 16 桁・key・borders）・出来事（呼んだ順。色は解いた RGBA）・
-使う図の色・札の大きさ・字の絵の署名（fonts=）・描画の版 _GEOMAP_VER。配置・単純化・投影の
-混ぜ方は鍵に入らないので、変えたら版を上げる。
+zoom（時刻の順。中心と R・at・dur・イージングの式。あるときだけ）・使う図の色・札の大きさ・
+字の絵の署名（fonts=）・描画の版 _GEOMAP_VER。配置・単純化・投影の混ぜ方は鍵に入らないので、
+変えたら版を上げる。
 
 numpy・opencv-python・Pillow（framekit と同じ。extra は figures）は optional 依存で、
 関数の中で遅延 import する。
@@ -92,14 +113,16 @@ import scriptvedit.framekit as fk
 from scriptvedit.context import current_project
 from scriptvedit.state import _suggest_hint
 from scriptvedit.stillseq import _fps_fraction, _resolve_fps, _resolve_size
-from scriptvedit.validate import _require_choice, _require_number
+from scriptvedit.validate import _require_choice, _require_number, _require_span
 from scriptvedit.warn import _warn
 
 
 # --- 定数 ---
 
 # 描画の版。描き方（投影・単純化・塗り・線・札の置き方・凡例）を変えたら上げる（鍵に入る）
-_GEOMAP_VER = "2"
+# 3: 幅の広い所の正射の混ぜ・zoom・線の描き方（_stroke_into）・画面の外の切り取り・凡例の板の高さ・
+#    同じ塗りの地域の合併と、塗りの和を over で重ねる重ね方・不透明の地図の 8bit への変換
+_GEOMAP_VER = "3"
 
 # 同梱の陸と国境（basemap=True）: Natural Earth 1:50m（パブリックドメイン。出典と利用条件は
 # data/NOTICE.md と .svgeo のヘッダ。作り直しは scripts/make_geo_data.py）
@@ -110,12 +133,17 @@ _SVGEO_MAGIC = b"SVGEO1\n"
 _EARTH_KM = 6371.0
 _WIDTH_MAX_KM = 8000.0
 _WIDTH_MIN_KM = 1.0
+_BLEND_KM = (1500.0, 4000.0)  # 正射を混ぜ始める幅・正射だけになる幅
 _LAT_MAX = 85.0
 _SIZE_MAX = 8192
 _CORNERS = ("tl", "tr", "bl", "br")
 _DRAWS = ("trace", "fade")
 _SIMPLIFY_PX = 0.5
+_DENSIFY_DEG = 1.0          # 経度・緯度でこれより長い辺は切っておく（混ぜた投影で曲がる）
 _CLIP_MARGIN = 8.0          # 線を画面の外で切るときの余白 px
+_CLAMP_MARGIN = 16.0        # 多角形を寄せる箱の、画面の外の余白 px（線の余白より外）
+_STROKE_PIECE = 4.0         # 線を描くときの小片の長さ px
+_FIT_STEPS = 32             # view=(南, 西, 北, 東) の縁を収めるときの、1辺の分け方
 _LABEL_FADE = 0.25
 _LEGEND_FADE = 0.3
 _LABEL_BOUNDS = 8           # 札を収めるキャンバスの内側の余白 px
@@ -160,6 +188,65 @@ def _merc(lat):
     return math.log(math.tan(math.pi / 4 + phi / 2))
 
 
+def _inv_merc(m):
+    return math.degrees(math.atan(math.sinh(m)))
+
+
+def _wrap(lon):
+    return (lon + 180.0) % 360.0 - 180.0
+
+
+def _blend_w(km):
+    """正射を混ぜる重み w（幅 km の smoothstep。1500km 以下は 0、4000km 以上は 1）"""
+    lo, hi = _BLEND_KM
+    x = math.log(km / lo) / math.log(hi / lo)
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    return x * x * (3.0 - 2.0 * x)
+
+
+def _check_width(fn, km, what):
+    if km > _WIDTH_MAX_KM:
+        raise ValueError(f"{fn}: {what}（画面の幅が {km:.0f}km。{_WIDTH_MAX_KM:g}km まで。"
+                         f"もっと広い所は globe で描いてください）")
+
+
+def _fit_R(center, s, w, n, e, W, H, R0):
+    """範囲 (南, 西, 北, 東)（e > w に広げた経度）の縁が画面に収まる最大の R（混ぜた投影。二分法）"""
+    pts = []
+    for k in range(_FIT_STEPS + 1):
+        lon = w + (e - w) * k / _FIT_STEPS
+        lat = s + (n - s) * k / _FIT_STEPS
+        pts.extend([(s, lon), (n, lon), (lat, w), (lat, e)])
+    tol = 1e-9
+
+    def ok(R):
+        pr = _Proj(center, R, W, H)
+        for lat, lon in pts:
+            q = pr.xy_vis(lat, lon)
+            if q is None or not (-tol <= q[0] <= W + tol and -tol <= q[1] <= H + tol):
+                return False
+        return True
+    lo, hi = R0, R0
+    while not ok(lo):
+        lo *= 0.5
+        if lo < 1e-6:
+            raise ValueError("geomap: view の範囲を画面に収められません（範囲を狭めてください）")
+    while ok(hi):
+        hi *= 2.0
+    for _k in range(80):
+        mid = math.sqrt(lo * hi)
+        if mid <= lo or mid >= hi:
+            break
+        if ok(mid):
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
 def _resolve_view(fn, view, W, H):
     """view を ((中心の緯度, 経度), R) にする（R は地球の半径の px）"""
     if (isinstance(view, (tuple, list)) and len(view) == 2
@@ -185,25 +272,28 @@ def _resolve_view(fn, view, W, H):
         raise ValueError(f"{fn}: view の西と東が同じです（西 > 東 は日付変更線をまたぐ範囲）")
     if e < w:
         e += 360.0
-    lon0 = ((w + e) / 2.0 + 180.0) % 360.0 - 180.0
+    lon0 = _wrap((w + e) / 2.0)
     m_s, m_n = _merc(s), _merc(n)
     m0 = (m_s + m_n) / 2.0
-    lat0 = math.degrees(math.atan(math.sinh(m0)))
+    lat0 = _inv_merc(m0)
     k = min(W / math.radians(e - w), H / (m_n - m_s))
     R = k / math.cos(math.radians(lat0))
     km = W / R * _EARTH_KM
-    if km > _WIDTH_MAX_KM:
-        raise ValueError(f"{fn}: view の範囲が広すぎます（画面の幅が {km:.0f}km。"
-                         f"{_WIDTH_MAX_KM:g}km まで。もっと広い所は globe で描いてください）")
+    _check_width(fn, km, "view の範囲が広すぎます")
+    if _blend_w(km) > 0.0:
+        # 正射を混ぜる幅では、メルカトルで決めた縮尺だと縁が画面の外へ出る（か余る）
+        R = _fit_R((lat0, lon0), s, w, n, e, W, H, R)
+        _check_width(fn, W / R * _EARTH_KM, "view の範囲が広すぎます")
     return (lat0, lon0), R
 
 
 # --- 投影 ---
 
 class _Proj:
-    """中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）。
+    """中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）と中心の正射を、幅で混ぜた投影。
 
-    M2 で幅の広い所の正射を混ぜるときは、ここに重み w を足す（いまは w = 0 だけ）。
+    w = _blend_w(幅km)。w = 0 はメルカトルだけで、経度 360° ずらした写しも描く（lon_period）。
+    w > 0 は中心から 90° より遠い点を地平線の上の同じ方位の点へ寄せてから写す（_retract）。
     """
 
     def __init__(self, center, R, W, H):
@@ -212,42 +302,198 @@ class _Proj:
         self.W, self.H = W, H
         self.k = R * math.cos(math.radians(self.lat0))
         self.m0 = _merc(self.lat0)
+        self.km = W / R * _EARTH_KM
+        self.w = _blend_w(self.km)
+        p0, l0 = math.radians(self.lat0), math.radians(self.lon0)
+        self.s0, self.c0 = math.sin(p0), math.cos(p0)
+        self.sl0, self.cl0 = math.sin(l0), math.cos(l0)
+
+    def _one(self, lat, dl):
+        mx = self.k * math.radians(dl)
+        my = self.k * (_merc(lat) - self.m0)
+        if self.w == 0.0:
+            return (self.W / 2.0 + mx, self.H / 2.0 - my)
+        phi, lam = math.radians(lat), math.radians(dl)
+        cp = math.cos(phi)
+        ox = self.R * cp * math.sin(lam)
+        oy = self.R * (self.c0 * math.sin(phi) - self.s0 * cp * math.cos(lam))
+        w = self.w
+        return (self.W / 2.0 + (1.0 - w) * mx + w * ox, self.H / 2.0 - ((1.0 - w) * my + w * oy))
+
+    def far(self, lat, lon):
+        """w > 0 で中心から 90° より遠い（裏側の）点か"""
+        if self.w == 0.0:
+            return False
+        phi, dl = math.radians(lat), math.radians(lon - self.lon0)
+        return self.s0 * math.sin(phi) + self.c0 * math.cos(phi) * math.cos(dl) < 0.0
 
     def xy(self, lat, lon):
-        """1点 (緯度, 経度) → (x, y)（経度は中心から ±180° に折り返す）"""
-        dl = (lon - self.lon0 + 180.0) % 360.0 - 180.0
-        return (self.W / 2.0 + self.k * math.radians(dl),
-                self.H / 2.0 - self.k * (_merc(lat) - self.m0))
+        """1点 (緯度, 経度) → (x, y)（経度は中心から ±180° に折り返す。裏側の点は地平線へ寄せる）"""
+        if self.far(lat, lon):
+            lat, lon = self._retract_one(lat, lon)
+        return self._one(lat, _wrap(lon - self.lon0))
 
-    def arr(self, np, lonlat, unwrap=True):
-        """(n, 2) の (経度, 緯度) → (n, 2) の (x, y)。unwrap=True は最初の点だけ中心から ±180° に
-        折り返し、その後は前の点から続ける（環・線が日付変更線で千切れない）"""
+    def xy_vis(self, lat, lon):
+        """xy と同じ。ただし裏側の点は None"""
+        if self.far(lat, lon):
+            return None
+        return self._one(lat, _wrap(lon - self.lon0))
+
+    def _center_unit(self):
+        return (self.c0 * self.cl0, self.c0 * self.sl0, self.s0)
+
+    def _retract_one(self, lat, lon):
+        phi, lam = math.radians(lat), math.radians(lon)
+        p = (math.cos(phi) * math.cos(lam), math.cos(phi) * math.sin(lam), math.sin(phi))
+        c = self._center_unit()
+        d = p[0] * c[0] + p[1] * c[1] + p[2] * c[2]
+        q = (p[0] - d * c[0], p[1] - d * c[1], p[2] - d * c[2])
+        n = math.sqrt(q[0] ** 2 + q[1] ** 2 + q[2] ** 2)
+        if n < 1e-12:
+            q, n = (-self.s0 * self.cl0, -self.s0 * self.sl0, self.c0), 1.0
+        return (math.degrees(math.asin(max(-1.0, min(1.0, q[2] / n)))),
+                math.degrees(math.atan2(q[1], q[0])))
+
+    def _retract(self, np, lat, lon):
+        """裏側の点（中心から 90° より遠い）を、地平線の上の同じ方位の点へ寄せる"""
+        phi, lam = np.radians(lat), np.radians(lon)
+        cp = np.cos(phi)
+        x, y, z = cp * np.cos(lam), cp * np.sin(lam), np.sin(phi)
+        c = self._center_unit()
+        d = x * c[0] + y * c[1] + z * c[2]
+        m = d < 0.0
+        if not m.any():
+            return lat, lon
+        dm = d[m]
+        qx, qy, qz = x[m] - dm * c[0], y[m] - dm * c[1], z[m] - dm * c[2]
+        n = np.sqrt(qx * qx + qy * qy + qz * qz)
+        tiny = n < 1e-12
+        if tiny.any():
+            qx = np.where(tiny, -self.s0 * self.cl0, qx)
+            qy = np.where(tiny, -self.s0 * self.sl0, qy)
+            qz = np.where(tiny, self.c0, qz)
+            n = np.where(tiny, 1.0, n)
+        lat = lat.copy()
+        lon = lon.copy()
+        lat[m] = np.degrees(np.arcsin(np.clip(qz / n, -1.0, 1.0)))
+        lon[m] = np.degrees(np.arctan2(qy, qx))
+        return lat, lon
+
+    def arr(self, np, lonlat, unwrap=True, starts=None):
+        """(n, 2) の (経度, 緯度) → (n, 2) の (x, y)。
+
+        unwrap=True は折れ線（starts を渡せば、その位置から始まる折れ線の並び）ごとに、最初の点
+        だけ中心から ±180° に折り返し、その後は前の点から続ける（環・線が日付変更線で千切れない）。
+        """
         lon = lonlat[:, 0]
-        lat = np.clip(lonlat[:, 1], -_LAT_MAX, _LAT_MAX)
+        lat = lonlat[:, 1]
+        if self.w > 0.0 and len(lon):
+            lat, lon = self._retract(np, lat, lon)
         dl = lon - self.lon0
         if unwrap and len(dl):
-            d = np.diff(dl)
-            d = (d + 180.0) % 360.0 - 180.0
-            first = (dl[0] + 180.0) % 360.0 - 180.0
-            dl = np.concatenate([[first], first + np.cumsum(d)])
+            if starts is None:
+                starts = np.zeros(1, np.int64)
+            d = np.empty_like(dl)
+            d[0] = 0.0
+            d[1:] = (np.diff(dl) + 180.0) % 360.0 - 180.0
+            d[starts] = (dl[starts] + 180.0) % 360.0 - 180.0
+            cs = np.cumsum(d)
+            if len(starts) > 1:
+                lens = np.diff(np.append(starts, len(dl)))
+                cs = cs - np.repeat(cs[starts] - d[starts], lens)
+            dl = cs
         else:
             dl = (dl + 180.0) % 360.0 - 180.0
-        x = self.W / 2.0 + self.k * np.radians(dl)
+        latc = np.clip(lat, -_LAT_MAX, _LAT_MAX)
+        lam = np.radians(dl)
+        mx = self.k * lam
+        my = self.k * (np.log(np.tan(np.pi / 4 + np.radians(latc) / 2)) - self.m0)
+        if self.w == 0.0:
+            return np.stack([self.W / 2.0 + mx, self.H / 2.0 - my], axis=1)
         phi = np.radians(lat)
-        y = self.H / 2.0 - self.k * (np.log(np.tan(np.pi / 4 + phi / 2)) - self.m0)
-        return np.stack([x, y], axis=1)
+        cp = np.cos(phi)
+        ox = self.R * cp * np.sin(lam)
+        oy = self.R * (self.c0 * np.sin(phi) - self.s0 * cp * np.cos(lam))
+        w = self.w
+        return np.stack([self.W / 2.0 + (1.0 - w) * mx + w * ox,
+                         self.H / 2.0 - ((1.0 - w) * my + w * oy)], axis=1)
 
     @property
     def lon_period(self):
-        """経度 360° の画面の幅 px"""
-        return self.k * 2.0 * math.pi
+        """経度 360° の画面の幅 px（写しを描くのは w = 0 のときだけ。w > 0 は None）"""
+        return self.k * 2.0 * math.pi if self.w == 0.0 else None
+
+
+# --- 視点の動き（zoom）---
+
+def _interp_view(c0, R0, c1, R1, u):
+    """視点 (c0, R0) → (c1, R1) の進み具合 u の視点。R は等比、中心は 1/R の変化に比例して
+    メルカトルの (M(φ), λ) で動く（R が同じ流しは u に比例）"""
+    lr0, lr1 = math.log(R0), math.log(R1)
+    R = math.exp(lr0 + (lr1 - lr0) * u)
+    if abs(lr1 - lr0) < 1e-12:
+        v = u
+    else:
+        v = (1.0 / R - 1.0 / R0) / (1.0 / R1 - 1.0 / R0)
+    m0, m1 = _merc(c0[0]), _merc(c1[0])
+    lat = _inv_merc(m0 + (m1 - m0) * v)
+    lon = _wrap(c0[1] + _wrap(c1[1] - c0[1]) * v)
+    return (lat, lon), R
+
+
+def _view_at(view0, zooms, t):
+    """t 秒の視点 (中心, R)（zooms は時刻の順で重ならない）"""
+    c, R = view0
+    for z in zooms:
+        a, d = z["t"], z["dur"]
+        tgt = (tuple(z["center"]), z["R"])
+        if d <= 0.0:
+            if t >= a:
+                c, R = tgt
+                continue
+            break
+        if t <= a:
+            break
+        if t >= a + d - _DONE_EPS:
+            c, R = tgt
+            continue
+        return _interp_view(c, R, tgt[0], tgt[1], z["_f"](fk.clamp01((t - a) / d)))
+    return (tuple(c), R)
+
+
+def _rest_index(zooms, t):
+    """t 秒の「止まっている視点」の番号（0 = 最初の視点、k = k 番目の zoom の着いた先）。
+    動いている間は動き出す前の視点の番号"""
+    r = 0
+    for z in zooms:
+        a, d = z["t"], z["dur"]
+        if (d <= 0.0 and t >= a) or (d > 0.0 and t >= a + d - _DONE_EPS):
+            r += 1
+        else:
+            break
+    return r
+
+
+def _zoom_label_alpha(zooms, t):
+    """札の不透明度に掛ける値: 動く間は min(0.25, dur) 秒で消え、着いてから 0.25 秒で現れる"""
+    f = 1.0
+    for z in zooms:
+        a, d = z["t"], z["dur"]
+        if d <= 0.0:
+            continue
+        end = a + d
+        if a < t < end - _DONE_EPS:
+            f *= 1.0 - fk.clamp01((t - a) / min(_LABEL_FADE, d))
+        elif end - _DONE_EPS <= t < end + _LABEL_FADE:
+            f *= fk.clamp01((t - end) / _LABEL_FADE)
+    return round(f, 9)
 
 
 # --- データの読み込み ---
 
 def _read_svgeo(path):
     """.svgeo（scripts/make_geo_data.py の形式）→ {"land": [環（(n,2) の経度・緯度）…],
-    "borders": [(線, 種類の名前)…]}。fk.memo で1回だけ読む"""
+    "borders": [(線, 種類の名前)…], "sha": 内容の SHA-256}。fk.memo で1回だけ読む"""
     with open(path, "rb") as f:
         blob = f.read()
     sha = hashlib.sha256(blob).hexdigest()
@@ -261,7 +507,7 @@ def _read_svgeo(path):
         body = zlib.decompress(blob[nl + 1:])
         q = float(header["quantum"])
         off = 0
-        out = {}
+        out = {"sha": sha}
         for ly in header["layers"]:
             n_rec, n_ring, n_pt = ly["records"], ly["rings"], ly["points"]
             rc = np.frombuffer(body, "<u4", n_rec, off).astype(np.int64)
@@ -351,117 +597,289 @@ def _file_path(fn, name, path):
     return os.path.abspath(p)
 
 
-# --- 幾何 ---
-
-def _simplify(np, P, tol):
-    """Douglas–Peucker（許容 tol px）。最初と最後の点は残す"""
-    n = len(P)
-    if n <= 2 or tol <= 0:
+def _densify(np, P, step):
+    """(経度, 緯度) の折れ線の、経度・緯度で step 度より長い辺を一次補間で切る（経度の差は ±180° に
+    折り返す。混ぜた投影では長い辺がまっすぐでなくなる）"""
+    if len(P) < 2:
         return P
+    d = np.diff(P, axis=0)
+    d[:, 0] = (d[:, 0] + 180.0) % 360.0 - 180.0
+    n = np.maximum(1, np.ceil(np.abs(d).max(axis=1) / step)).astype(np.int64)
+    if not (n > 1).any():
+        return P
+    idx = np.repeat(np.arange(len(d)), n)
+    frac = (np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)) / np.repeat(n, n)
+    return np.vstack([P[idx] + d[idx] * frac[:, None], P[-1:]])
+
+
+def _flat(np, polys):
+    """折れ線の並び → {"P": (N, 2) の連結（長い辺は切る）, "starts", "lens"}（点が2つ未満のものは除く）"""
+    rs = [_densify(np, p, _DENSIFY_DEG) for p in polys]
+    keep = [k for k, r in enumerate(rs) if len(r) >= 2]
+    rs = [rs[k] for k in keep]
+    lens = np.array([len(r) for r in rs], np.int64)
+    P = np.concatenate(rs) if rs else np.zeros((0, 2), np.float64)
+    starts = np.cumsum(lens) - lens
+    # 折れ線ごとの外接する球の帽子（中心の単位ベクトルと角の半径）。視点から遠いものを先に除く
+    phi, lam = np.radians(P[:, 1]), np.radians(P[:, 0])
+    U = np.stack([np.cos(phi) * np.cos(lam), np.cos(phi) * np.sin(lam), np.sin(phi)], axis=1)
+    if len(starts):
+        C = np.add.reduceat(U, starts, axis=0)
+        n = np.linalg.norm(C, axis=1)
+        ok = n > 1e-9
+        C = np.where(ok[:, None], C / np.where(ok, n, 1.0)[:, None], np.array([0.0, 0.0, 1.0]))
+        dots = np.einsum("ij,ij->i", U, np.repeat(C, lens, axis=0))
+        rad = np.arccos(np.clip(np.minimum.reduceat(dots, starts), -1.0, 1.0))
+        rad = np.where(ok, rad, np.pi)
+    else:
+        C, rad = np.zeros((0, 3)), np.zeros(0)
+    return {"P": P, "starts": starts, "lens": lens, "ids": np.array(keep, np.int64),
+            "cap_c": C, "cap_r": rad}
+
+
+def _near_caps(np, proj, flat, W, H):
+    """視点から見えうる折れ線の番号（球の帽子で控えめに除く。投影の前に数を減らすだけで、
+    除いたものは画面のどこにも掛からない）"""
+    n = len(flat["starts"])
+    lat0 = proj.lat0
+    # 画面の中心から d px の点は、中心からの角 c が d / (R·cos φ0·2/π) 以下（メルカトル・正射とも。
+    # ±85° で切るメルカトルの縁の分と、線の太さの分の余裕を 10° 足す）
+    d = math.hypot(W / 2.0 + _CLAMP_MARGIN, H / 2.0 + _CLAMP_MARGIN)
+    cmax = d / (proj.R * max(1e-6, math.cos(math.radians(lat0))) * 2.0 / math.pi) + math.radians(10.0)
+    if cmax >= math.pi or not n:
+        return None
+    c = np.array(proj._center_unit())
+    ang = np.arccos(np.clip(flat["cap_c"] @ c, -1.0, 1.0))
+    return np.flatnonzero(ang - flat["cap_r"] <= cmax)
+
+
+# --- 幾何（画面の px。多くの折れ線を starts / lens で1本の配列に並べて扱う）---
+
+def _tol(R):
+    """単純化の許容 px（縮尺の段で 0.5px）"""
+    level = math.ceil(math.log(R) / math.log(math.sqrt(2.0)) - 1e-9)
+    return _SIMPLIFY_PX * R / (math.sqrt(2.0) ** level)
+
+
+def _gather(np, P, starts, lens, sel, dxs=None):
+    """sel 番目の折れ線だけを並べ直す（dxs だけ横にずらす）→ (P, starts, lens)"""
+    L = lens[sel]
+    ns = np.cumsum(L) - L
+    idx = np.repeat(starts[sel] - ns, L) + np.arange(int(L.sum()))
+    Q = P[idx]
+    if dxs is not None and np.any(dxs != 0):
+        Q = Q.copy()
+        Q[:, 0] += np.repeat(dxs, L)
+    return Q, ns, L
+
+
+def _hits(np, XY, starts, lens, W, H, margin, period):
+    """画面（＋余白）に掛かる折れ線の番号と横のずれ（w = 0 は経度 360° ずらした写しも）"""
+    if not len(starts):
+        return np.zeros(0, np.int64), np.zeros(0)
+    x0 = np.minimum.reduceat(XY[:, 0], starts)
+    x1 = np.maximum.reduceat(XY[:, 0], starts)
+    y0 = np.minimum.reduceat(XY[:, 1], starts)
+    y1 = np.maximum.reduceat(XY[:, 1], starts)
+    vy = (y1 >= -margin) & (y0 <= H + margin)
+    sels, dxs = [], []
+    for s in ((0,) if period is None else (0, -1, 1)):
+        dx = s * period if s else 0.0
+        ids = np.flatnonzero(vy & (x1 + dx >= -margin) & (x0 + dx <= W + margin))
+        sels.append(ids)
+        dxs.append(np.full(len(ids), dx))
+    sel = np.concatenate(sels)
+    dx = np.concatenate(dxs)
+    order = np.argsort(sel, kind="stable")
+    return sel[order], dx[order]
+
+
+def _split_starts(np, A, B, ts, seg):
+    """線分 A[i]–B[i] を、seg[j] 番の線分の内側の t=ts[j] で切った小片の始点と、小片の線分の番号"""
+    m = len(A)
+    all_seg = np.concatenate([np.arange(m), seg])
+    all_t = np.concatenate([np.zeros(m), ts])
+    order = np.lexsort((all_t, all_seg))
+    s, t = all_seg[order], all_t[order]
+    return A[s] + (B[s] - A[s]) * t[:, None], s
+
+
+def _clamp_rings(np, P, starts, lens, box):
+    """環を箱 box=(x0, y0, x1, y1) へ寄せる（箱の外の部分は箱の縁の最も近い点へ写す）。
+
+    辺を箱の4本の線で切ってから各点を寄せるので、寄せた辺は「元の辺を寄せた道」そのもの
+    （箱の中の点の巻き数は変わらない＝箱の中の被覆率は同じ）。→ (P, starts, lens, 環の番号)
+    """
+    n = len(P)
+    if not n:
+        return P, starts, lens, np.zeros(0, np.int64)
+    ring = np.repeat(np.arange(len(starts)), lens)
+    nxt = np.arange(1, n + 1)
+    nxt[starts + lens - 1] = starts
+    A, B = P, P[nxt]
+    ts, segs = [], []
+    for axis, v in ((0, box[0]), (0, box[2]), (1, box[1]), (1, box[3])):
+        d = B[:, axis] - A[:, axis]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (v - A[:, axis]) / d
+        m = (d != 0) & (t > 0) & (t < 1)
+        ts.append(t[m])
+        segs.append(np.flatnonzero(m))
+    Q, s = _split_starts(np, A, B, np.concatenate(ts), np.concatenate(segs))
+    Q[:, 0] = np.clip(Q[:, 0], box[0], box[2])
+    Q[:, 1] = np.clip(Q[:, 1], box[1], box[3])
+    r = ring[s]
+    keep = np.ones(len(Q), bool)
+    keep[1:] = ~((r[1:] == r[:-1]) & (Q[1:, 0] == Q[:-1, 0]) & (Q[1:, 1] == Q[:-1, 1]))
+    Q, r = Q[keep], r[keep]
+    cnt = np.bincount(r, minlength=len(starts))
+    ok = cnt >= 3
+    if not ok.all():
+        keep = ok[r]
+        Q, r = Q[keep], r[keep]
+        cnt = cnt[ok]
+        rid = np.flatnonzero(ok)
+    else:
+        rid = np.arange(len(starts))
+    return Q, np.cumsum(cnt) - cnt, cnt, rid
+
+
+def _simplify_many(np, P, starts, lens, tol):
+    """折れ線ごとの Douglas–Peucker（許容 tol px。最初と最後の点は残す）。全部の折れ線の区間を
+    まとめて1段ずつ分ける（再帰と同じ結果: 区間ごとに一番遠い点（同じ距離は先の点）で分ける）"""
+    n = len(P)
+    if n == 0 or tol <= 0:
+        return P, starts, lens
+    ends = starts + lens - 1
     keep = np.zeros(n, bool)
-    keep[0] = keep[-1] = True
-    stack = [(0, n - 1)]
-    while stack:
-        i, j = stack.pop()
-        if j <= i + 1:
-            continue
-        a, b = P[i], P[j]
-        seg = P[i + 1:j]
-        d = b - a
-        L = math.hypot(d[0], d[1])
-        if L < 1e-12:
-            dist = np.hypot(seg[:, 0] - a[0], seg[:, 1] - a[1])
-        else:
-            dist = np.abs(d[0] * (seg[:, 1] - a[1]) - d[1] * (seg[:, 0] - a[0])) / L
-        k = int(np.argmax(dist))
-        if dist[k] > tol:
-            m = i + 1 + k
-            keep[m] = True
-            stack.append((i, m))
-            stack.append((m, j))
-    return P[keep]
+    keep[starts] = True
+    keep[ends] = True
+    m = ends > starts + 1
+    I, J = starts[m], ends[m]
+    while len(I):
+        cnt = J - I - 1
+        off = np.cumsum(cnt) - cnt
+        sid = np.repeat(np.arange(len(I)), cnt)
+        idx = np.repeat(I + 1 - off, cnt) + np.arange(int(cnt.sum()))
+        a, b, q = P[I][sid], P[J][sid], P[idx]
+        dx, dy = b[:, 0] - a[:, 0], b[:, 1] - a[:, 1]
+        L = np.hypot(dx, dy)
+        small = L < 1e-12
+        dist = np.where(small, np.hypot(q[:, 0] - a[:, 0], q[:, 1] - a[:, 1]),
+                        np.abs(dx * (q[:, 1] - a[:, 1]) - dy * (q[:, 0] - a[:, 0]))
+                        / np.where(small, 1.0, L))
+        mx = np.maximum.reduceat(dist, off)
+        pos = np.flatnonzero(dist == mx[sid])
+        ps = sid[pos]
+        first = pos[np.concatenate([[True], ps[1:] != ps[:-1]])]
+        split = idx[first]
+        sel = mx > tol
+        keep[split[sel]] = True
+        I2 = np.concatenate([I[sel], split[sel]])
+        J2 = np.concatenate([split[sel], J[sel]])
+        m = J2 > I2 + 1
+        I, J = I2[m], J2[m]
+    ring = np.repeat(np.arange(len(starts)), lens)
+    r = ring[keep]
+    cnt = np.bincount(r, minlength=len(starts))
+    return P[keep], np.cumsum(cnt) - cnt, cnt
 
 
-def _copies(np, P, period, W, H, margin):
-    """経度 360° ずらした写しのうち、画面（＋余白）に掛かるものの並び"""
-    out = []
-    x0, x1 = float(P[:, 0].min()), float(P[:, 0].max())
-    y0, y1 = float(P[:, 1].min()), float(P[:, 1].max())
-    if y1 < -margin or y0 > H + margin:
-        return out
-    for s in (0, -1, 1):
-        dx = s * period
-        if x1 + dx >= -margin and x0 + dx <= W + margin:
-            out.append(P + np.array([dx, 0.0]) if s else P)
-    return out
+def _runs_many(np, P, starts, lens, W, H, margin):
+    """折れ線の並びを、画面（＋余白）に掛かる線分のひと続きごとの折れ線の並びに切る"""
+    n = len(P)
+    if n < 2:
+        return np.zeros((0, 2)), np.zeros(0, np.int64), np.zeros(0, np.int64)
+    a, b = P[:-1], P[1:]
+    valid = np.ones(n - 1, bool)
+    last = starts + lens - 1
+    valid[last[last < n - 1]] = False
+    hit = valid & ((np.maximum(a[:, 0], b[:, 0]) >= -margin)
+                   & (np.minimum(a[:, 0], b[:, 0]) <= W + margin)
+                   & (np.maximum(a[:, 1], b[:, 1]) >= -margin)
+                   & (np.minimum(a[:, 1], b[:, 1]) <= H + margin))
+    idx = np.flatnonzero(hit)
+    if not len(idx):
+        return np.zeros((0, 2)), np.zeros(0, np.int64), np.zeros(0, np.int64)
+    br = np.flatnonzero(np.diff(idx) > 1)
+    s = np.concatenate([[idx[0]], idx[br + 1]])
+    e = np.concatenate([idx[br], [idx[-1]]])
+    L = e - s + 2
+    ns = np.cumsum(L) - L
+    return P[np.repeat(s - ns, L) + np.arange(int(L.sum()))], ns, L
+
+
+def _closed(np, P, starts, lens):
+    """環の並びを、最初の点を末尾に足した閉じた折れ線の並びにする"""
+    if not len(starts):
+        return P, starts, lens
+    L = lens + 1
+    ns = np.cumsum(L) - L
+    out = np.empty((int(L.sum()), 2), np.float64)
+    body = np.ones(len(out), bool)
+    body[ns + lens] = False
+    out[body] = P
+    out[ns + lens] = P[starts]
+    return out, ns, L
+
+
+def _screen_rings(np, proj, flat, tol, W, H):
+    """(経度, 緯度) の環の並び → 画面の環の並び（画面に掛からない環は除き、箱へ寄せて単純化）。
+    → (P, starts, lens, 元の環の番号（flat の並びの番号）)"""
+    P, st, ln = flat["P"], flat["starts"], flat["lens"]
+    if not len(st):
+        return P, st, ln, np.zeros(0, np.int64)
+    near = _near_caps(np, proj, flat, W, H)
+    if near is not None:
+        P, st, ln = _gather(np, P, st, ln, near)
+        if not len(st):
+            return P, st, ln, near
+    XY = proj.arr(np, P, starts=st)
+    m = _CLAMP_MARGIN
+    sel, dx = _hits(np, XY, st, ln, W, H, m, proj.lon_period)
+    if not len(sel):
+        return np.zeros((0, 2)), np.zeros(0, np.int64), np.zeros(0, np.int64), sel
+    Q, qs, ql = _gather(np, XY, st, ln, sel, dx)
+    Q, qs, ql, rid = _clamp_rings(np, Q, qs, ql, (-m, -m, W + m, H + m))
+    Q, qs, ql = _simplify_many(np, Q, qs, ql, tol)
+    ok = ql >= 3
+    if not ok.all():
+        Q, qs, ql = _gather(np, Q, qs, ql, np.flatnonzero(ok))
+        rid = rid[ok]
+    rid = sel[rid]
+    return Q, qs, ql, (rid if near is None else near[rid])
+
+
+def _screen_lines(np, proj, flat, tol, W, H):
+    """(経度, 緯度) の線の並び → 画面に掛かるひと続きの線の並び（単純化つき）"""
+    P, st, ln = flat["P"], flat["starts"], flat["lens"]
+    if not len(st):
+        return P, st, ln
+    near = _near_caps(np, proj, flat, W, H)
+    if near is not None:
+        P, st, ln = _gather(np, P, st, ln, near)
+        if not len(st):
+            return P, st, ln
+    XY = proj.arr(np, P, starts=st)
+    sel, dx = _hits(np, XY, st, ln, W, H, _CLIP_MARGIN, proj.lon_period)
+    if not len(sel):
+        return np.zeros((0, 2)), np.zeros(0, np.int64), np.zeros(0, np.int64)
+    Q, qs, ql = _gather(np, XY, st, ln, sel, dx)
+    Q, qs, ql = _runs_many(np, Q, qs, ql, W, H, _CLIP_MARGIN)
+    return _simplify_many(np, Q, qs, ql, tol)
 
 
 def _runs(np, P, W, H, margin):
-    """折れ線を、画面（＋余白）に掛かる線分のひと続きごとの折れ線に切る"""
-    if len(P) < 2:
-        return []
-    a, b = P[:-1], P[1:]
-    hit = ((np.maximum(a[:, 0], b[:, 0]) >= -margin) & (np.minimum(a[:, 0], b[:, 0]) <= W + margin)
-           & (np.maximum(a[:, 1], b[:, 1]) >= -margin) & (np.minimum(a[:, 1], b[:, 1]) <= H + margin))
-    if not hit.any():
-        return []
-    idx = np.flatnonzero(hit)
-    breaks = np.flatnonzero(np.diff(idx) > 1)
-    starts = np.concatenate([[idx[0]], idx[breaks + 1]])
-    stops = np.concatenate([idx[breaks], [idx[-1]]])
-    return [P[s:e + 2] for s, e in zip(starts, stops)]
+    """1本の折れ線を、画面（＋余白）に掛かる線分のひと続きごとの折れ線に切る"""
+    Q, st, ln = _runs_many(np, P, np.zeros(1, np.int64), np.array([len(P)], np.int64), W, H, margin)
+    return [Q[s:s + n] for s, n in zip(st, ln)]
 
 
-def _split_at(np, A, B, ts, seg):
-    """線分 A[i]–B[i] を、seg[j] 番の線分の内側の t=ts[j] で切った小片 (A', B') を返す"""
-    m = len(A)
-    all_seg = np.concatenate([np.arange(m), np.arange(m), seg])
-    all_t = np.concatenate([np.zeros(m), np.ones(m), ts])
-    order = np.lexsort((all_t, all_seg))
-    s_sorted, t_sorted = all_seg[order], all_t[order]
-    same = s_sorted[1:] == s_sorted[:-1]
-    s_i = s_sorted[:-1][same]
-    t0, t1 = t_sorted[:-1][same], t_sorted[1:][same]
-    d = B[s_i] - A[s_i]
-    return A[s_i] + d * t0[:, None], A[s_i] + d * t1[:, None]
-
-
-def _crossings(np, a, b):
-    """a→b（(m,) の座標）が横切る整数の値の t と線分の番号"""
-    lo = np.minimum(a, b)
-    hi = np.maximum(a, b)
-    k0 = np.floor(lo) + 1
-    k1 = np.ceil(hi) - 1
-    cnt = np.maximum(0, (k1 - k0 + 1)).astype(np.int64)
-    if not cnt.sum():
-        return np.zeros(0), np.zeros(0, np.int64)
-    seg = np.repeat(np.arange(len(a)), cnt)
-    first = np.repeat(k0, cnt)
-    offs = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
-    vals = first + offs
-    t = (vals - a[seg]) / (b[seg] - a[seg])
-    return t, seg
-
-
-def _fill_cov(np, rings, x0, y0, w, h):
-    """環（キャンバスの px の (n,2)。外側と穴は逆向き）の被覆率 (h, w) の float32。
-
-    窓 [x0, x0+w)×[y0, y0+h)。画素の正方形が多角形に入る面積を、辺を画素の格子で切った小片の
-    符号つき面積の累積で正確に求める（巻き数の和の絶対値を 1 で切る）。
-    """
-    A_list, B_list = [], []
-    for r in rings:
-        if len(r) < 3:
-            continue
-        P = r - np.array([x0, y0], np.float64)
-        Q = np.roll(P, -1, axis=0)
-        A_list.append(P)
-        B_list.append(Q)
+def _fill_segments(np, A, B, w, h):
+    """線分 A→B（窓の原点からの px）の巻き数の和の絶対値を 1 で切った被覆率 (h, w) の float32"""
     cov = np.zeros((h, w), np.float32)
-    if not A_list:
+    if not len(A):
         return cov
-    A = np.concatenate(A_list)
-    B = np.concatenate(B_list)
     # 横向きの線分は面積を運ばない。窓の上下の外だけにある線分も除く
     keep = (A[:, 1] != B[:, 1]) & ~((A[:, 1] <= 0) & (B[:, 1] <= 0)) & ~((A[:, 1] >= h) & (B[:, 1] >= h))
     A, B = A[keep], B[keep]
@@ -503,11 +921,198 @@ def _fill_cov(np, rings, x0, y0, w, h):
     row = np.clip(np.floor(ym).astype(np.int64), 0, h - 1)
     frac = np.clip(xm - col, 0.0, 1.0)
     stride = w + 2
-    acc = np.bincount(row * stride + col, weights=dy * (1.0 - frac), minlength=h * stride)
-    acc += np.bincount(row * stride + col + 1, weights=dy * frac, minlength=h * stride)
-    acc = acc.reshape(h, stride)
-    cov[:] = np.minimum(np.abs(np.cumsum(acc, axis=1)[:, :w]), 1.0)
+    idx = row * stride + col
+    acc = np.bincount(np.concatenate([idx, idx + 1]),
+                      weights=np.concatenate([dy * (1.0 - frac), dy * frac]),
+                      minlength=h * stride).reshape(h, stride)
+    np.cumsum(acc, axis=1, out=acc)
+    np.abs(acc, out=acc)
+    np.minimum(acc, 1.0, out=acc)
+    cov[:] = acc[:, :w]
     return cov
+
+
+def _split_at(np, A, B, ts, seg):
+    """線分 A[i]–B[i] を、seg[j] 番の線分の内側の t=ts[j] で切った小片 (A', B') を返す"""
+    m = len(A)
+    all_seg = np.concatenate([np.arange(m), np.arange(m), seg])
+    all_t = np.concatenate([np.zeros(m), np.ones(m), ts])
+    order = np.lexsort((all_t, all_seg))
+    s_sorted, t_sorted = all_seg[order], all_t[order]
+    same = s_sorted[1:] == s_sorted[:-1]
+    s_i = s_sorted[:-1][same]
+    t0, t1 = t_sorted[:-1][same], t_sorted[1:][same]
+    d = B[s_i] - A[s_i]
+    return A[s_i] + d * t0[:, None], A[s_i] + d * t1[:, None]
+
+
+def _crossings(np, a, b):
+    """a→b（(m,) の座標）が横切る整数の値の t と線分の番号"""
+    lo = np.minimum(a, b)
+    hi = np.maximum(a, b)
+    k0 = np.floor(lo) + 1
+    k1 = np.ceil(hi) - 1
+    cnt = np.maximum(0, (k1 - k0 + 1)).astype(np.int64)
+    if not cnt.sum():
+        return np.zeros(0), np.zeros(0, np.int64)
+    seg = np.repeat(np.arange(len(a)), cnt)
+    first = np.repeat(k0, cnt)
+    offs = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+    vals = first + offs
+    t = (vals - a[seg]) / (b[seg] - a[seg])
+    return t, seg
+
+
+def _fill_cov(np, rings, x0, y0, w, h):
+    """環（キャンバスの px の (n,2)。外側と穴は逆向き）の被覆率 (h, w) の float32。
+
+    窓 [x0, x0+w)×[y0, y0+h)。画素の正方形が多角形に入る面積を、辺を画素の格子で切った小片の
+    符号つき面積の累積で正確に求める（巻き数の和の絶対値を 1 で切る）。
+    """
+    rings = [r for r in rings if len(r) >= 3]
+    if not rings:
+        return np.zeros((h, w), np.float32)
+    lens = np.array([len(r) for r in rings], np.int64)
+    return _fill_cov_flat(np, np.concatenate(rings), np.cumsum(lens) - lens, lens, x0, y0, w, h)
+
+
+def _fill_cov_flat(np, P, starts, lens, x0, y0, w, h):
+    """_fill_cov の環の並び（starts / lens）版"""
+    if not len(P):
+        return np.zeros((h, w), np.float32)
+    nxt = np.arange(1, len(P) + 1)
+    nxt[starts + lens - 1] = starts
+    A = P - np.array([x0, y0], np.float64)
+    return _fill_segments(np, A, A[nxt], w, h)
+
+
+def _edge_cov(np, t, a, b):
+    """画素の正方形のうち、縁の内側に入る面積（箱フィルタ。framekit の線と同じ台形の分布）。
+    t: 画素中心から縁までの内側への距離、a ≥ b: 縁の法線の成分の絶対値"""
+    f32 = np.float32
+    s = a + b
+    u = np.clip(t + s * f32(0.5), f32(0.0), s)
+    d2 = np.maximum(f32(2.0) * a * b, f32(1e-6))
+    r1 = u * u / d2
+    r3 = f32(1.0) - (s - u) * (s - u) / d2
+    r2 = (u - b * f32(0.5)) / a
+    return np.where(u <= b, r1, np.where(u >= a, r3, r2))
+
+
+def _stroke_into(np, buf, W, H, P, starts, lens, width, dash=None):
+    """折れ線の並びの被覆率を、全面の通し番号の層 buf（(H·W,) の float32）へ最大で足す（継ぎ目と端は丸い）。
+
+    全部の線分を _STROKE_PIECE px 以下の小片に切り、小片の近くの画素ごとに、一番近い点までの
+    距離と縁の向き（線分の内側は線分の法線、端の外は放射の向き）から帯の両縁の面積を求める
+    （framekit の線と同じ箱フィルタの考え方）。dash=(線, 隙間) は折れ線ごとの弧長で切る（端は平ら）。
+    """
+    n = len(P)
+    if n < 2:
+        return
+    hw = width / 2.0
+    valid = np.ones(n - 1, bool)
+    last = starts + lens - 1
+    valid[last[last < n - 1]] = False
+    ia = np.flatnonzero(valid)
+    if not len(ia):
+        return
+    A, B = P[ia], P[ia + 1]
+    D = B - A
+    seglen = np.hypot(D[:, 0], D[:, 1])
+    s0 = None
+    if dash is not None:
+        line = np.repeat(np.arange(len(starts)), lens)[ia]
+        cs = np.cumsum(seglen) - seglen
+        first = np.concatenate([[True], line[1:] != line[:-1]])
+        s0 = cs - np.repeat(cs[first], np.diff(np.append(np.flatnonzero(first), len(cs))))
+    m = np.maximum(1, np.ceil(seglen / _STROKE_PIECE)).astype(np.int64)
+    k = np.repeat(np.arange(len(A)), m)
+    j = np.arange(int(m.sum())) - np.repeat(np.cumsum(m) - m, m)
+    f0 = j / m[k]
+    pa = A[k] + D[k] * f0[:, None]
+    pb = A[k] + D[k] * ((j + 1) / m[k])[:, None]
+    r = hw + 0.75                 # 画素の中心がこれより遠ければ、画素の正方形は帯に掛からない
+    x0 = np.clip(np.floor(np.minimum(pa[:, 0], pb[:, 0]) - r), 0, W).astype(np.int64)
+    x1 = np.clip(np.ceil(np.maximum(pa[:, 0], pb[:, 0]) + r), 0, W).astype(np.int64)
+    y0 = np.clip(np.floor(np.minimum(pa[:, 1], pb[:, 1]) - r), 0, H).astype(np.int64)
+    y1 = np.clip(np.ceil(np.maximum(pa[:, 1], pb[:, 1]) + r), 0, H).astype(np.int64)
+    nx, ny = x1 - x0, y1 - y0
+    cnt = np.where((nx > 0) & (ny > 0), nx * ny, 0)
+    tot = int(cnt.sum())
+    if not tot:
+        return
+    pid = np.repeat(np.arange(len(pa)), cnt)
+    loc = np.arange(tot) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+    nxp = nx[pid]
+    ix = x0[pid] + loc % nxp
+    iy = y0[pid] + loc // nxp
+    f32 = np.float32
+    ax, ay = pa[:, 0].astype(f32), pa[:, 1].astype(f32)
+    ex, ey = (pb[:, 0] - pa[:, 0]).astype(f32), (pb[:, 1] - pa[:, 1]).astype(f32)
+    L2p = ex * ex + ey * ey
+    segp = L2p > f32(1e-12)
+    inv2 = np.where(segp, f32(1.0) / np.where(segp, L2p, f32(1.0)), f32(0.0))
+    Lr = np.sqrt(L2p)
+    invL = np.where(segp, f32(1.0) / np.where(segp, Lr, f32(1.0)), f32(0.0))
+    cx = ix.astype(f32) + f32(0.5) - ax[pid]
+    cy = iy.astype(f32) + f32(0.5) - ay[pid]
+    exq, eyq = ex[pid], ey[pid]
+    traw = (cx * exq + cy * eyq) * inv2[pid]
+    t = np.clip(traw, f32(0.0), f32(1.0))
+    qx, qy = cx - t * exq, cy - t * eyq
+    dist = np.sqrt(qx * qx + qy * qy)
+    near = dist < f32(r)
+    if not near.all():
+        ix, iy, traw, t, qx, qy, dist, pid = (v[near] for v in (ix, iy, traw, t, qx, qy, dist, pid))
+        exq, eyq = ex[pid], ey[pid]
+    inner = (traw > 0.0) & (traw < 1.0) & segp[pid]
+    rad = dist > f32(1e-9)
+    il = invL[pid]
+    invd = np.where(rad, f32(1.0) / np.where(rad, dist, f32(1.0)), f32(0.0))
+    nxv = np.where(inner, np.abs(eyq) * il, np.where(rad, np.abs(qx) * invd, f32(1.0)))
+    nyv = np.where(inner, np.abs(exq) * il, np.where(rad, np.abs(qy) * invd, f32(0.0)))
+    a = np.maximum(nxv, nyv)
+    b = np.minimum(nxv, nyv)
+    axis = b < f32(1e-5)
+    b = np.where(axis, f32(0.0), b)
+    a = np.where(axis, f32(1.0), a)
+    c = _edge_cov(np, f32(hw) - dist, a, b)
+    if hw < 0.75:                 # 細い帯は反対側の縁も同じ画素を横切る
+        c = c - _edge_cov(np, f32(-hw) - dist, a, b)
+    if dash is not None:
+        on, off = dash
+        ps0 = (s0[k] + seglen[k] * f0)[pid]
+        c = np.where(np.mod(ps0 + t * Lr[pid], on + off) < on, c, f32(0.0))
+    pos = c > 0.0
+    np.maximum.at(buf, (iy * W + ix)[pos], np.minimum(c[pos], f32(1.0)).astype(f32))
+
+
+def _take(np, buf):
+    """_stroke_into で足した層を (通し番号の昇順, 被覆率) にして、buf を 0 に戻す"""
+    idx = np.flatnonzero(buf > 0.0)
+    val = buf[idx]
+    buf[idx] = 0.0
+    return idx, val
+
+
+def _planes_paint(np, planes, idx, val, rgba, alpha, nch=4):
+    """平面の並び planes（(4, H, W) の事前乗算）の画素 idx（全面の通し番号）に、被覆率 val ×
+    色 rgba（ストレート、0..255）の α × alpha を重ねる（全面でも一部の画素でも同じ式）。
+    nch=3 は α の平面を触らない（不透明の地図。α はどこも 1 のまま）"""
+    if not len(idx):
+        return
+    c = val * np.float32(alpha * rgba[3] / 255.0)
+    keep = np.float32(1.0) - c
+    flat = planes.reshape(4, -1)
+    for ch in range(nch):
+        col = np.float32(rgba[ch] / 255.0 if ch < 3 else 1.0)
+        flat[ch, idx] = flat[ch, idx] * keep + c * col
+
+
+def _in_window(np, idx, W, win):
+    """通し番号 idx のうち窓 win=(x0, y0, x1, y1) に入るものの位置"""
+    x, y = idx % W, idx // W
+    return (x >= win[0]) & (x < win[2]) & (y >= win[1]) & (y < win[3])
 
 
 def _slerp_unit(np, lat, lon):
@@ -578,12 +1183,19 @@ def _ease(u):
     return fk.ease_io(u)
 
 
+def _overlaps(a, da, b, db):
+    """区間 [a, a+da) と [b, b+db) が重なるか（dur=0 のカットは点。同じ秒の点どうしも重なり）"""
+    if a == b:
+        return True
+    return a < b + db and b < a + da
+
+
 # --- 組み立て役 ---
 
 class GeoMap:
     """geomap() が返す組み立て役。要素を積んで build() で動画 Object にする。
 
-    時刻 at・until はすべて build() で作る動画の先頭を 0 とした秒（float だけ）。
+    時刻 at・until・land はすべて build() で作る動画の先頭を 0 とした秒（float だけ）。
     メソッドは自分を返す（build を除く）。
     """
 
@@ -594,12 +1206,15 @@ class GeoMap:
         self._basemap = basemap
         self._shapes = []
         self._events = []
+        self._zooms = []
         self._legend = None
 
     def __repr__(self):
         kinds = {}
         for e in self._events:
             kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+        if self._zooms:
+            kinds["zoom"] = len(self._zooms)
         return f"GeoMap({self._p['W']}x{self._p['H']}, 幅 {self._p['km']:.0f}km, 要素={kinds})"
 
     def shapes(self, path, *, key, borders=True):
@@ -700,7 +1315,8 @@ class GeoMap:
 
     def label(self, coord, text, at=0, *, until=None):
         """coord（(緯度, 経度)）に点・引き出し線・板つきの字の札を出す（at から 0.25 秒で現れ、
-        until から 0.25 秒で消える。None は最後まで）。置く側は build のときに決める。"""
+        until から 0.25 秒で消える。None は最後まで）。置く側は build のときに、止まっている
+        視点ごとに決める（点がキャンバスの外の視点では出さない）。"""
         fn = "geomap.label"
         c = _coord(fn, "coord", coord)
         text = _text(fn, "text", text)
@@ -713,8 +1329,9 @@ class GeoMap:
         return self
 
     def legend(self, corner="br", at=0):
-        """凡例を corner（'tl'・'tr'・'bl'・'br'）の隅に出す。行は legend= を付けた要素の呼んだ順
-        （同じ種類・字・色は1行。塗りと経路は別の行）。1つの地図に1回だけ。"""
+        """凡例を corner（'tl'・'tr'・'bl'・'br'）の隅に出す。行は現れる秒の順（同じ秒は
+        呼んだ順。同じ種類・字・色は1行。塗りと経路は別の行）。1つの地図に1回だけ。板の高さは出ている
+        行に合わせて伸びる。"""
         fn = "geomap.legend"
         _require_choice(fn, "corner", corner, _CORNERS)
         at = fk.sec(fn, "at", at)
@@ -723,10 +1340,49 @@ class GeoMap:
         self._legend = {"corner": corner, "t": at}
         return self
 
+    def zoom(self, view, at=None, *, land=None, dur=1.0, easing="ease_in_out_cubic"):
+        """at 秒から dur 秒で、視点を view へ動かす（寄る・引く・横へ動く）。
+
+        view: (南, 西, 北, 東) か ((緯度, 経度), 幅km)（geomap の view と同じ。幅は 8000km まで）。
+        at / land: 動き始める秒 / 着く秒（片方でよい。validate._require_span）。land だけ →
+          at = land − dur（負は ValueError）。両方 → dur = land − at（dur を 1.0 以外にして
+          食い違えば ValueError）。どちらも無ければ at=0。
+        dur: 動くのにかける秒（0 は at のコマで切り替わるカット）。
+        easing: 動きの速さの変化（イージングの名前・関数・Expr。None は等速）。
+        縮尺は等比で、中心は 1/R の変化に比例して動く。線・字の大きさは画面で一定。
+        zoom は区間が重ならないように順に積む。
+        """
+        fn = "geomap.zoom"
+        p = self._p
+        center, R = _resolve_view(fn, view, p["W"], p["H"])
+        if at is None and land is None:
+            at = 0
+        # at と land の両方を書いたときは、既定の dur（1.0）を「書いていない」として扱う
+        span_dur = dur
+        if (at is not None and land is not None and not isinstance(dur, bool)
+                and isinstance(dur, (int, float)) and dur == 1.0):
+            span_dur = None
+        at, dur = _require_span(fn, at, land, span_dur, 1.0)
+        at = fk.sec(fn, "at", at)
+        dur = fk.dur(fn, "dur", dur, zero=True)
+        f, key = fk.easing(fn, easing)
+        for z in self._zooms:
+            if _overlaps(at, dur, z["t"], z["dur"]):
+                raise ValueError(
+                    f"{fn}: {at:g}〜{at + dur:g} 秒が、先に積んだ zoom（{z['t']:g}〜"
+                    f"{z['t'] + z['dur']:g} 秒）と重なっています。zoom は1つずつ順に積んでください")
+        self._zooms.append({"center": [center[0], center[1]], "R": R, "t": at, "dur": dur,
+                            "easing": key, "_f": f})
+        return self
+
     # -- 組み立て --
 
+    def _zoom_list(self):
+        return sorted(self._zooms, key=lambda z: z["t"])
+
     def _legend_rows(self):
-        """凡例の行 [{"kind", "color", "text", "t", "width"}]（呼んだ順。同じ字・色・種類は1行）"""
+        """凡例の行 [{"kind", "color", "text", "t", "width"}]（同じ字・色・種類は1行）。並びは行が
+        現れる秒の順（同じ秒は呼んだ順。板が伸びる向きに順に現れ、行が入れ替わらない）"""
         rows = []
         index = {}
         for ev in self._events:
@@ -739,7 +1395,9 @@ class GeoMap:
             index[k] = len(rows)
             rows.append({"kind": ev["kind"], "color": list(ev["color"]), "text": ev["legend"],
                          "t": ev["t"], "width": ev.get("width")})
-        return rows
+        lt = self._legend["t"] if self._legend is not None else 0.0
+        order = sorted(range(len(rows)), key=lambda k: (max(lt, rows[k]["t"]), k))
+        return [rows[k] for k in order]
 
     def _used(self):
         """描くのに使う shapes と、その番号へ詰め直した出来事の写し。
@@ -765,6 +1423,10 @@ class GeoMap:
                 end = max(end, ev["t"] + _LABEL_FADE)
                 if ev["until"] is not None:
                     end = max(end, ev["until"] + _LABEL_FADE)
+        for z in self._zooms:
+            end = max(end, z["t"] + z["dur"])
+            if z["dur"] > 0 and any(ev["kind"] == "label" for ev in self._events):
+                end = max(end, z["t"] + z["dur"] + _LABEL_FADE)
         if self._legend is not None:
             lt = self._legend["t"]
             end = max(end, lt + _LEGEND_FADE)
@@ -793,7 +1455,7 @@ class GeoMap:
         return labels, legend
 
     def _legend_layout(self, rows, sprites):
-        """凡例の板の箱と、各行の (見本の箱, 字の左上)"""
+        """凡例の板の箱（全部の行が出たとき）と、各行の (見本の箱, 字の左上, 行の下端)"""
         if self._legend is None:
             return None
         if not rows:
@@ -820,9 +1482,10 @@ class GeoMap:
                 sbox = (x0 + pad + (sw - s) / 2.0, cy - s / 2.0, x0 + pad + (sw + s) / 2.0, cy + s / 2.0)
             else:
                 sbox = (x0 + pad, cy, x0 + pad + sw, cy)
-            out.append((sbox, (x0 + pad + sw + gap, int(round(cy - sp.h / 2.0)))))
+            out.append((sbox, (x0 + pad + sw + gap, int(round(cy - sp.h / 2.0))), y, rh))
             y += rh
-        return {"box": (x0, y0, x0 + bw, y0 + bh), "rows": out}
+        return {"box": (x0, y0, x0 + bw, y0 + bh), "rows": out, "pad": pad,
+                "bottom": corner[0] == "b"}
 
     def _params(self, shapes, events_used):
         p = self._p
@@ -853,22 +1516,65 @@ class GeoMap:
             params["label_size"] = p["label_size"]
         if self._legend is not None:
             params["legend"] = dict(self._legend)
+        if self._zooms:
+            params["zooms"] = [{k: v for k, v in z.items() if k != "_f"} for z in self._zoom_list()]
         return params
+
+    def _place_labels(self, np, views, legend, label_sprites):
+        """止まっている視点ごとの札の置き場所 [{札の番号: {"side", "box", "point", "end"} か None}]"""
+        p = self._p
+        W, H = p["W"], p["H"]
+        lab_idx = [k for k, ev in enumerate(self._events) if ev["kind"] == "label"]
+        out = []
+        for center, R in views:
+            proj = _Proj(center, R, W, H)
+            placed = {k: None for k in lab_idx}
+            show = []
+            for k in lab_idx:
+                q = proj.xy_vis(*self._events[k]["coord"])
+                if q is not None and 0.0 <= q[0] <= W and 0.0 <= q[1] <= H:
+                    show.append((k, q))
+            if show:
+                obstacles = []
+                for ev in self._events:
+                    if ev["kind"] == "route":
+                        xy, _f, _tot = _route_geom(np, proj, [tuple(c) for c in ev["pts"]])
+                        for run in _runs(np, xy, W, H, _CLIP_MARGIN):
+                            obstacles.append([(float(a), float(b)) for a, b in run])
+                if legend is not None:
+                    obstacles.append(legend["box"])
+                b = _LABEL_BOUNDS
+                res = fk.place_callouts([q for _k, q in show], [label_sprites[k] for k, _q in show],
+                                        obstacles, (b, b, W - b, H - b), gap=_LABEL_GAP)
+                for (k, pt), r in zip(show, res):
+                    sp = label_sprites[k]
+                    bx = math.floor(r["box"][0] + 0.5)
+                    by = math.floor(r["box"][1] + 0.5)
+                    box = (bx, by, bx + sp.w, by + sp.h)
+                    mids = [(box[0], (box[1] + box[3]) / 2.0), ((box[0] + box[2]) / 2.0, box[1]),
+                            (box[2], (box[1] + box[3]) / 2.0), ((box[0] + box[2]) / 2.0, box[3])]
+                    m = min(range(4), key=lambda j: (math.hypot(mids[j][0] - pt[0],
+                                                                mids[j][1] - pt[1]), j))
+                    placed[k] = {"side": r["side"], "box": box, "point": pt, "end": mids[m]}
+            out.append(placed)
+        return lab_idx, out
 
     def build(self, duration=None):
         """積んだ要素の地図を、1本の動画 Object にする（framekit.build）。
 
         duration: 秒。省略時は最後の要素が出終わるまで（要素が無ければ1コマ）。
         戻り値の Object の obj.figure に次が付く:
-          figure.xy(coord, t=0)  … (緯度, 経度) のキャンバスの (x, y) px
+          figure.xy(coord, t=0)  … (緯度, 経度) の t 秒のキャンバスの (x, y) px（w > 0 の裏側は None）
           figure.view           … 最初の視点 ((中心の緯度, 経度), 幅km)
-          figure.view_at(t)     … t 秒の視点（zoom の無い M1 ではいつも view）
+          figure.view_at(t)     … t 秒の視点 ((中心の緯度, 経度), 幅km)
           figure.size           … キャンバスの (幅, 高さ)
-          figure.labels         … 札ごとの {"text", "side", "box", "point"}（置いた結果）
-          figure.legend_box     … 凡例の板の箱（無ければ None）
-        札は part（'label1'…。rect は板の箱、at は現れ終わる秒、until は消え始める秒）、
-        凡例は part 'legend' で p.audit() へ申告する。図の尺の中で一度も描かれない札・凡例は
-        申告せず、警告する（annotate と同じ）。
+          figure.labels         … 札ごとの {"text", "side", "box", "point", "views"}（最初の視点の
+                                  置き場所。"views" は止まっている視点ごとの置き場所。出さない視点は
+                                  None）
+          figure.legend_box     … 凡例の板の箱（全部の行が出たとき。無ければ None）
+        札は part（'label1'…。at は現れ終わる秒、until は消え始める秒。rect は板の箱で、zoom の
+        無い地図だけ）、凡例は part 'legend' で p.audit() へ申告する。図の尺の中で一度も描かれない
+        札・凡例と、どの視点でも点がキャンバスの外の札は申告せず、警告する（annotate と同じ）。
         """
         fn = "geomap.build"
         p = self._p
@@ -885,63 +1591,53 @@ class GeoMap:
             total = fk.dur(fn, "duration", duration)
             n_frames = fk.n_frames_for(total, fps_frac)
         np = fk.need(fn).np
-        proj = _Proj(p["center"], p["R"], p["W"], p["H"])
-        # 経路の画面の折れ線（札が避ける）
-        routes = {}
-        for k, ev in enumerate(self._events):
-            if ev["kind"] == "route":
-                xy, frac, _tot = _route_geom(np, proj, [tuple(c) for c in ev["pts"]])
-                routes[k] = (xy, frac)
-        # 札の置き場所
-        lab_idx = [k for k, ev in enumerate(self._events) if ev["kind"] == "label"]
-        placed = {}
-        if lab_idx:
-            points = [proj.xy(*self._events[k]["coord"]) for k in lab_idx]
-            obstacles = []
-            for xy, _f in routes.values():
-                for run in _runs(np, xy, p["W"], p["H"], _CLIP_MARGIN):
-                    obstacles.append([(float(a), float(b)) for a, b in run])
-            if legend is not None:
-                obstacles.append(legend["box"])
-            b = _LABEL_BOUNDS
-            res = fk.place_callouts(points, [label_sprites[k] for k in lab_idx], obstacles,
-                                    (b, b, p["W"] - b, p["H"] - b), gap=_LABEL_GAP)
-            for k, pt, r in zip(lab_idx, points, res):
-                sp = label_sprites[k]
-                bx = math.floor(r["box"][0] + 0.5)
-                by = math.floor(r["box"][1] + 0.5)
-                box = (bx, by, bx + sp.w, by + sp.h)
-                mids = [(box[0], (box[1] + box[3]) / 2.0), ((box[0] + box[2]) / 2.0, box[1]),
-                        (box[2], (box[1] + box[3]) / 2.0), ((box[0] + box[2]) / 2.0, box[3])]
-                m = min(range(4), key=lambda j: (math.hypot(mids[j][0] - pt[0], mids[j][1] - pt[1]), j))
-                placed[k] = {"side": r["side"], "box": box, "point": pt, "end": mids[m]}
+        zooms = self._zoom_list()
+        view0 = (tuple(p["center"]), p["R"])
+        views = [view0] + [(tuple(z["center"]), z["R"]) for z in zooms]
+        lab_idx, placed = self._place_labels(np, views, legend, label_sprites)
         shapes, events_used = self._used()
         spec = {
-            "W": p["W"], "H": p["H"], "center": p["center"], "R": p["R"], "pal": dict(self._pal),
+            "W": p["W"], "H": p["H"], "view0": view0, "zooms": zooms, "pal": dict(self._pal),
             "basemap": self._basemap, "shapes": [dict(sh) for sh in shapes],
-            "events": json.loads(json.dumps(events_used)), "routes": routes, "placed": placed,
+            "events": json.loads(json.dumps(events_used)), "placed": placed,
             "legend": legend, "legend_t": None if self._legend is None else self._legend["t"],
             "legend_rows": rows,
         }
         draw = fk.renderer_draw(lambda: _Renderer(spec, label_sprites, legend_sprites),
                                 n_frames, fps_frac)
-        km = p["km"]
-        view = ((p["center"][0], p["center"][1]), km)
+        W, H = p["W"], p["H"]
+
+        def view_of(t):
+            c, R = _view_at(view0, zooms, t)
+            return ((c[0], c[1]), p["km"] if (c, R) == view0 else W / R * _EARTH_KM)
 
         def xy(coord, t=0):
             c = _coord("figure.xy", "coord", coord)
-            fk.sec("figure.xy", "t", t)
-            return proj.xy(*c)
+            t = fk.sec("figure.xy", "t", t)
+            center, R = _view_at(view0, zooms, t)
+            return _Proj(center, R, W, H).xy_vis(*c)
 
         def view_at(t):
-            fk.sec("figure.view_at", "t", t)
-            return view
+            return view_of(fk.sec("figure.view_at", "t", t))
 
+        def first_place(k):
+            for pl in placed:
+                if pl[k] is not None:
+                    return pl[k]
+            return None
+        lab_info = []
+        for k in lab_idx:
+            pl0 = placed[0][k]
+            lab_info.append({"text": self._events[k]["text"],
+                             "side": None if pl0 is None else pl0["side"],
+                             "box": None if pl0 is None else pl0["box"],
+                             "point": None if pl0 is None else pl0["point"],
+                             "views": [None if pl[k] is None else
+                                       {key: pl[k][key] for key in ("side", "box", "point")}
+                                       for pl in placed]})
         info = SimpleNamespace(
-            xy=xy, view=view, view_at=view_at, size=(p["W"], p["H"]),
-            labels=[{"text": self._events[k]["text"], "side": placed[k]["side"],
-                     "box": placed[k]["box"], "point": placed[k]["point"]} for k in lab_idx],
-            legend_box=None if legend is None else legend["box"])
+            xy=xy, view=((view0[0][0], view0[0][1]), p["km"]), view_at=view_at, size=(W, H),
+            labels=lab_info, legend_box=None if legend is None else legend["box"])
         sprites_all = [label_sprites[k] for k in lab_idx] + list(legend_sprites)
         end_s = float(Fraction(n_frames) / fps_frac)
         proj_ = current_project()
@@ -949,14 +1645,20 @@ class GeoMap:
         parts = []
         for n, k in enumerate(lab_idx, 1):
             ev = self._events[k]
+            if first_place(k) is None:
+                _warn(proj_, f"geomap.label: 札 {n}（{ev['text']!r}）の点はどの視点でもキャンバスの"
+                             f"外なので描かれません")
+                continue
             if not _drawn(ev["t"], ev["until"], n_frames, fps_frac):
                 _warn(proj_, f"geomap.label: 札 {n}（{ev['text']!r}）は図の尺（{end_s:g} 秒）の中で"
                              f"一度も出ないので描かれません（at を前へずらすか build(duration=) を"
                              f"延ばしてください）")
                 continue
             shown.append(label_sprites[k])
-            d = dict(name=f"label{n}", rect=placed[k]["box"], at=ev["t"] + _LABEL_FADE,
-                     text=ev["text"], size=label_sprites[k].meta["size"])
+            d = dict(name=f"label{n}", at=ev["t"] + _LABEL_FADE, text=ev["text"],
+                     size=label_sprites[k].meta["size"])
+            if not zooms:
+                d["rect"] = placed[0][k]["box"]
             if ev["until"] is not None:
                 d["until"] = ev["until"]
             parts.append(d)
@@ -970,12 +1672,12 @@ class GeoMap:
             else:
                 _warn(proj_, f"geomap.legend: 凡例は図の尺（{end_s:g} 秒）の中で一度も出ないので"
                              f"描かれません（at を前へずらすか build(duration=) を延ばしてください）")
-        text = fk.text_meta(shown, width=p["W"], height=p["H"]) if shown else None
+        text = fk.text_meta(shown, width=W, height=H) if shown else None
         files = [sh["path"] for sh in shapes]
         if self._basemap[1] is not None:
             files.append(self._basemap[1])
-        return fk.build(fn, kind="geomap", ver=_GEOMAP_VER, params=self._params(shapes, events_used), draw=draw,
-                        n_frames=n_frames, size=(p["W"], p["H"]), fps=fps, fonts=sprites_all,
+        return fk.build(fn, kind="geomap", ver=_GEOMAP_VER, params=self._params(shapes, events_used),
+                        draw=draw, n_frames=n_frames, size=(W, H), fps=fps, fonts=sprites_all,
                         files=files, text=text, info=info, parts=parts or None)
 
 
@@ -1018,8 +1720,40 @@ def _region_paint(np, evs, t):
     return v
 
 
+_POOL = None
+_BAND_PX = 1 << 18          # これより広い窓は行の帯に分けて並べて描く（numpy の演算は GIL を手放す）
+
+
+def _pool():
+    """描画の手伝いの thread の溜まり（帯ごとの画素の演算を並べる。結果は帯の分け方に依らない）"""
+    global _POOL
+    if _POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _POOL = ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 1)),
+                                   thread_name_prefix="geomap")
+    return _POOL
+
+
+def _bands(win):
+    """窓を行の帯に分ける（広い窓だけ）"""
+    x0, y0, x1, y1 = win
+    n = (x1 - x0) * (y1 - y0) // _BAND_PX
+    if n < 2:
+        return [win]
+    n = min(n, 8)
+    edges = [y0 + (y1 - y0) * k // n for k in range(n + 1)]
+    return [(x0, a, x1, b) for a, b in zip(edges, edges[1:]) if b > a]
+
+
+def _flat_of(kind, key, polys):
+    """折れ線の並びの連結（fk.memo。key は内容の SHA-256 と種類）"""
+    np = fk.need("geomap").np
+    return fk.memo("geomap_flat", [kind] + list(key), lambda: _flat(np, polys()))
+
+
 class _Renderer:
-    """コマを描く（fk.renderer_draw が持つ）。下地・境界の層は最初に1回だけ描く。"""
+    """コマを描く（fk.renderer_draw が持つ）。視点ごとに下地・境界の層を作り、塗りの状態が
+    変わったときは変わった地域の箱だけを描き直す。"""
 
     def __init__(self, spec, label_sprites, legend_sprites):
         d = fk.need("geomap")
@@ -1027,10 +1761,15 @@ class _Renderer:
         self.spec = spec
         self.label_sprites = label_sprites
         self.legend_sprites = legend_sprites
-        self.proj = _Proj(spec["center"], spec["R"], spec["W"], spec["H"])
-        self.static = None
-        self.map_cache = fk.layer_cache()
-        self.cov = {}
+        self.zooms = spec["zooms"]
+        self.data = None
+        self.geo = None          # (視点, 形と層)
+        self.map = None          # (視点, 塗りの状態, 層)
+        self.route_xy = (None, {})
+        self.buf = None
+        self.bufs = []
+        self.opaque = spec["pal"]["panel"][3] == 255
+        self.nch = 3 if self.opaque else 4
         self.last_sig = None
         self.last = None
         # 地域の出来事（名前ごと。at の順、同じ at は呼んだ順）
@@ -1045,145 +1784,256 @@ class _Renderer:
 
     # -- 形の準備 --
 
-    def _tol(self):
-        R = self.spec["R"]
-        level = math.ceil(math.log(R) / math.log(math.sqrt(2.0)) - 1e-9)
-        return _SIMPLIFY_PX * R / (math.sqrt(2.0) ** level)
+    def _load(self):
+        """下地と shapes の（経度, 緯度）の連結（視点に依らない。1回だけ）"""
+        if self.data is not None:
+            return self.data
+        spec = self.spec
+        kind, path, _sig = spec["basemap"]
+        data = {"land": None, "solid": None, "other": None, "shapes": []}
+        if kind == "bundled":
+            svg = _read_svgeo(path)
+            sha = svg["sha"]
+            data["land"] = _flat_of("land", [sha], lambda: svg["land"])
+            data["solid"] = _flat_of("solid", [sha], lambda: [
+                ln for ln, c in svg["borders"] if c.startswith("International")])
+            data["other"] = _flat_of("other", [sha], lambda: [
+                ln for ln, c in svg["borders"] if not c.startswith("International")])
+        elif kind is not None:
+            sha, feats = _read_geojson("geomap", path)
+            data["land"] = _flat_of("geojson", [sha], lambda: [r for _p, rs in feats for r in rs])
+        for sh in spec["shapes"]:
+            sha, feats = _read_geojson("geomap", sh["path"])
+            flat = _flat_of("geojson", [sha], lambda: [r for _p, rs in feats for r in rs])
+            feat_of = self.np.repeat(self.np.arange(len(feats)),
+                                     [len(rs) for _p, rs in feats])[flat["ids"]]
+            data["shapes"].append((flat, feat_of))
+        self.data = data
+        return data
 
-    def _screen_rings(self, rings):
-        """(経度, 緯度) の環 → 画面の環（単純化・経度 360° の写し・画面の外は除く）"""
+    def _bufs(self, n):
+        """線の被覆率を集める全面の層（(H·W,) の float32。_take が 0 に戻す）を n 枚"""
         np = self.np
-        proj = self.proj
         W, H = self.spec["W"], self.spec["H"]
-        tol = self._tol()
-        out = []
-        for r in rings:
-            lat0, lat1 = float(r[:, 1].min()), float(r[:, 1].max())
-            if lat1 < -_LAT_MAX - 5 or lat0 > _LAT_MAX + 5:
-                continue
-            P = proj.arr(np, r)
-            for Q in _copies(np, P, proj.lon_period, W, H, _CLIP_MARGIN):
-                S = _simplify(np, Q, tol)
-                if len(S) >= 3:
-                    out.append(S)
-        return out
+        while len(self.bufs) < n:
+            self.bufs.append(np.zeros(H * W, np.float32))
+        return self.bufs[:n]
 
-    def _screen_lines(self, lines):
-        np = self.np
-        proj = self.proj
-        W, H = self.spec["W"], self.spec["H"]
-        tol = self._tol()
-        out = []
-        for line in lines:
-            P = proj.arr(np, line)
-            for Q in _copies(np, P, proj.lon_period, W, H, _CLIP_MARGIN):
-                S = _simplify(np, Q, tol)
-                out.extend(_runs(np, S, W, H, _CLIP_MARGIN))
-        return out
+    def _geom(self, view):
+        """視点 view の画面の形と、下地（海・陸・海岸線・国境）の平面 (4, H, W) と shapes の境界の線。
 
-    def _stroke_layer(self, dst, paths, rgba, width, alpha, dash=None):
-        """paths を不透明の色で1枚の層に描き、α を掛けて dst へ重ねる"""
-        np = self.np
-        if not paths:
-            return
-        W, H = self.spec["W"], self.spec["H"]
-        layer = fk.canvas(W, H)
-        r, g, b, a = rgba
-        for P in paths:
-            if len(P) >= 2:
-                fk.polyline(layer, P, (r, g, b, 255), width, dash=dash, cap="round")
-        layer *= np.float32(alpha * a / 255.0)
-        fk.over(dst, layer)
-
-    def _prepare(self):
+        陸・国境・shapes はそれぞれ別の層に集めるので、並べて求めてから順に重ねる（結果は同じ）"""
+        if self.geo is not None and self.geo[0] == view:
+            return self.geo[1]
         np = self.np
         spec = self.spec
         W, H = spec["W"], spec["H"]
         pal = spec["pal"]
-        kind, path, _sig = spec["basemap"]
-        base = fk.canvas(W, H)
-        base[...] = _prem(np, pal["panel"])
-        if kind is not None:
-            if kind == "bundled":
-                data = _read_svgeo(path)
-                land = data["land"]
-                borders = data["borders"]
-            else:
-                _sha, feats = _read_geojson("geomap", path)
-                land = [r for _p, rings in feats for r in rings]
-                borders = []
-            rings = self._screen_rings(land)
-            cov = _fill_cov(np, rings, 0, 0, W, H)
-            col = _prem(np, pal["dim"])
-            base *= (1.0 - cov[..., None] * col[3])
-            base += cov[..., None] * col
-            coast = [np.vstack([r, r[:1]]) for r in rings]
-            coast = [run for P in coast for run in _runs(np, P, W, H, _CLIP_MARGIN)]
-            self._stroke_layer(base, coast, pal["line"], _COAST_W, _COAST_A)
-            solid = [ln for ln, c in borders if c.startswith("International")]
-            other = [ln for ln, c in borders if not c.startswith("International")]
-            self._stroke_layer(base, self._screen_lines(solid), pal["line"], _BORDER_W, _BORDER_A)
-            self._stroke_layer(base, self._screen_lines(other), pal["line"], _BORDER_W, _BORDER_A,
-                               dash=_BORDER_DASH)
-        base.flags.writeable = False
-        # shapes の地物の画面の環（地域の塗りと境界で使う）
-        self.feat_rings = []
-        outlines = []
-        for sh in spec["shapes"]:
-            _sha, feats = _read_geojson("geomap", sh["path"])
-            rings_of = [self._screen_rings(rings) for _p, rings in feats]
-            self.feat_rings.append(rings_of)
-            if sh["borders"]:
-                for rs in rings_of:
-                    for r in rs:
-                        outlines.extend(_runs(np, np.vstack([r, r[:1]]), W, H, _CLIP_MARGIN))
-        top = fk.canvas(W, H)
-        self._stroke_layer(top, outlines, pal["line"], _SHAPE_W, _SHAPE_A)
-        top.flags.writeable = False
-        self.static = (base, top)
+        proj = _Proj(view[0], view[1], W, H)
+        tol = _tol(view[1])
+        data = self._load()
+        b_land, b_border, b_top = self._bufs(3)
+        pool = _pool()
 
-    def _region_cov(self, name):
-        """地域 name の被覆率 (x0, y0, cov)（最初に使うときに1回だけ求める）"""
-        if name in self.cov:
-            return self.cov[name]
+        def land():
+            P, st, ln, _rid = _screen_rings(np, proj, data["land"], tol, W, H)
+            C, cs, cl = _closed(np, P, st, ln)
+            C, cs, cl = _runs_many(np, C, cs, cl, W, H, _CLIP_MARGIN)
+            _stroke_into(np, b_land, W, H, C, cs, cl, _COAST_W)
+            return (P, st, ln), _take(np, b_land)
+
+        def borders():
+            _stroke_into(np, b_border, W, H, *_screen_lines(np, proj, data["solid"], tol, W, H),
+                         _BORDER_W)
+            _stroke_into(np, b_border, W, H, *_screen_lines(np, proj, data["other"], tol, W, H),
+                         _BORDER_W, dash=_BORDER_DASH)
+            return _take(np, b_border)
+
+        def shapes():
+            feats = []
+            any_top = False
+            for (flat, feat_of), sh in zip(data["shapes"], spec["shapes"]):
+                P, st, ln, rid = _screen_rings(np, proj, flat, tol, W, H)
+                feats.append((P, st, ln, feat_of[rid]))
+                if sh["borders"] and len(st):
+                    C, cs, cl = _closed(np, P, st, ln)
+                    C, cs, cl = _runs_many(np, C, cs, cl, W, H, _CLIP_MARGIN)
+                    _stroke_into(np, b_top, W, H, C, cs, cl, _SHAPE_W)
+                    any_top = True
+            return feats, (_take(np, b_top) if any_top else None)
+        f_land = pool.submit(land) if data["land"] is not None else None
+        f_border = pool.submit(borders) if data["solid"] is not None else None
+        f_shapes = pool.submit(shapes)
+        base = np.empty((4, H, W), np.float32)
+        p0 = _prem(np, pal["panel"])
+        nch = self.nch
+        if nch == 3:
+            base[3].fill(1.0)
+        if f_land is not None:
+            (P, st, ln), coast = f_land.result()
+            cov = _fill_cov_flat(np, P, st, ln, 0, 0, W, H)
+            col = _prem(np, pal["dim"])
+            d = col - p0 * col[3]
+
+            def plane(ch):
+                np.multiply(cov, d[ch], out=base[ch])
+                base[ch] += p0[ch]
+            list(pool.map(plane, range(nch)))
+            _planes_paint(np, base, *coast, pal["line"], _COAST_A, nch)
+            if f_border is not None:
+                _planes_paint(np, base, *f_border.result(), pal["line"], _BORDER_A, nch)
+        else:
+            for ch in range(nch):
+                base[ch].fill(p0[ch])
+        base.flags.writeable = False
+        feats, top = f_shapes.result()
+        g = {"proj": proj, "base": base, "top": top, "feats": feats, "gcov": {}}
+        self.geo = (view, g)
+        return g
+
+    def _group_cov(self, g, members):
+        """地域の組 members（同じ塗りの地域の名前の並び）の合併の被覆率 (x0, y0, cov)。
+        視点ごとに最初に使うときに1回だけ求める（どの窓から描いても同じ値を使う）"""
+        if members not in g["gcov"]:
+            g["gcov"][members] = self._group_cov_calc(g, members)
+        return g["gcov"][members]
+
+    def _group_cov_calc(self, g, members):
         np = self.np
         W, H = self.spec["W"], self.spec["H"]
-        ev = self.regions[name][0]
-        sh = self.spec["shapes"][ev["shape"]]
-        rings = [r for k in sh["names"][name] for r in self.feat_rings[ev["shape"]][k]]
+        parts = []
+        for name in members:
+            ev = self.regions[name][0]
+            sh = self.spec["shapes"][ev["shape"]]
+            P, st, ln, feat = g["feats"][ev["shape"]]
+            sel = np.flatnonzero(np.isin(feat, sh["names"][name]))
+            if len(sel):
+                parts.append(_gather(np, P, st, ln, sel))
         res = None
-        if rings:
-            allp = np.concatenate(rings)
-            x0 = max(0, int(math.floor(allp[:, 0].min())))
-            y0 = max(0, int(math.floor(allp[:, 1].min())))
-            x1 = min(W, int(math.ceil(allp[:, 0].max())) + 1)
-            y1 = min(H, int(math.ceil(allp[:, 1].max())) + 1)
+        if parts:
+            Q = np.concatenate([q for q, _s, _l in parts])
+            ql = np.concatenate([l for _q, _s, l in parts])
+            qs = np.cumsum(ql) - ql
+            x0 = max(0, int(math.floor(Q[:, 0].min())))
+            y0 = max(0, int(math.floor(Q[:, 1].min())))
+            x1 = min(W, int(math.ceil(Q[:, 0].max())) + 1)
+            y1 = min(H, int(math.ceil(Q[:, 1].max())) + 1)
             if x1 > x0 and y1 > y0:
-                res = (x0, y0, _fill_cov(np, rings, x0, y0, x1 - x0, y1 - y0))
-        self.cov[name] = res
+                res = (x0, y0, _fill_cov_flat(np, Q, qs, ql, x0, y0, x1 - x0, y1 - y0))
         return res
 
-    def _map_layer(self, paints):
-        """下地 + 地域の塗り + 境界の層（塗りの状態 paints が変わったときだけ描き直す）"""
-        np = self.np
+    def _compose(self, g, out, groups, win):
+        """_compose_band を、広い窓は行の帯に分けて並べて行う（組の被覆率は先に1回だけ求める）"""
+        todo = [members for members, _P in groups if members not in g["gcov"]]
+        if len(todo) > 1:
+            for members, res in zip(todo, _pool().map(lambda m: self._group_cov_calc(g, m), todo)):
+                g["gcov"][members] = res
+        for members, _P in groups:
+            self._group_cov(g, members)
+        bands = _bands(win)
+        if len(bands) == 1:
+            self._compose_band(g, out, groups, win)
+        else:
+            list(_pool().map(lambda b: self._compose_band(g, out, groups, b), bands))
 
-        def draw():
-            base, top = self.static
-            dst = base.copy()
-            for name, P in paints:
-                c = self._region_cov(name)
-                if c is None:
-                    continue
-                x0, y0, cov = c
-                h, w = cov.shape
-                win = dst[y0:y0 + h, x0:x0 + w]
-                cc = cov[..., None]
-                win *= (1.0 - cc * P[3])
-                win += cc * P
-            fk.over(dst, top)
-            return dst
-        key = tuple((n, tuple(round(float(v), 6) for v in P)) for n, P in paints)
-        return self.map_cache(key, draw)
+    def _compose_band(self, g, out, groups, win):
+        """窓 win=(x0, y0, x1, y1) の中の地図の平面 out (4, H, W) を、下地 → 地域の塗り → 境界で
+        描き直す。塗りは組ごとの被覆率 c と事前乗算の色 P の和 Σ c·P（被覆率の和が 1 を超える画素は
+        割って 1 にそろえる）を、下地の上に over で重ねる（隣り合う地域の境目に下地がにじまない）。
+        どの式も画素ごとの numpy の演算なので、窓の大きさに依らず全面を描いたのと同じ画素になる。"""
+        np = self.np
+        wx0, wy0, wx1, wy1 = win
+        if wx1 <= wx0 or wy1 <= wy0:
+            return
+        b = g["base"][:, wy0:wy1, wx0:wx1]
+        o = out[:, wy0:wy1, wx0:wx1]
+        L = S = None
+        for members, P in groups:
+            c = self._group_cov(g, members)
+            if c is None:
+                continue
+            x0, y0, cov = c
+            h, w = cov.shape
+            ax0, ay0 = max(x0, wx0), max(y0, wy0)
+            ax1, ay1 = min(x0 + w, wx1), min(y0 + h, wy1)
+            if ax1 <= ax0 or ay1 <= ay0:
+                continue
+            if L is None:
+                L = np.zeros((4, wy1 - wy0, wx1 - wx0), np.float32)
+                S = np.zeros((wy1 - wy0, wx1 - wx0), np.float32)
+            cc = cov[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0]
+            ys, xs = slice(ay0 - wy0, ay1 - wy0), slice(ax0 - wx0, ax1 - wx0)
+            for ch in range(4):
+                L[ch, ys, xs] += cc * P[ch]
+            S[ys, xs] += cc
+        nch = self.nch
+        if L is None:
+            o[:nch] = b[:nch]
+        else:
+            m = np.flatnonzero(S > np.float32(1.0))
+            if len(m):
+                inv = np.float32(1.0) / S.ravel()[m]
+                for ch in range(4):
+                    Lf = L[ch].reshape(-1)
+                    Lf[m] *= inv
+            keep = np.float32(1.0) - L[3]
+            for ch in range(nch):
+                np.multiply(b[ch], keep, out=o[ch])
+                o[ch] += L[ch]
+        if g["top"] is not None:
+            idx, val = g["top"]
+            W = self.spec["W"]
+            if win != (0, 0, W, self.spec["H"]):
+                sel = _in_window(np, idx, W, win)
+                idx, val = idx[sel], val[sel]
+            _planes_paint(np, out, idx, val, self.spec["pal"]["line"], _SHAPE_A, nch)
+
+    def _groups(self, paints):
+        """塗りの状態 → 同じ塗りの地域の組 ((名前の並び), 事前乗算の色) の並び（最初の地域の順）。
+        色は小数 6 けたへ丸めた値（コマの署名と同じ。同じ署名のコマは同じ画素）"""
+        np = self.np
+        by = {}
+        for name, P in paints:
+            key = tuple(round(float(v), 6) for v in P)
+            by.setdefault(key, []).append(name)
+        return tuple((tuple(names), key) for key, names in by.items()), {
+            key: np.array(key, np.float32) for key in by}
+
+    def _map_layer(self, view, paints):
+        """下地 + 地域の塗り + 境界の層（(H, W, 4) の事前乗算）。同じ視点で塗りだけが変わったときは、
+        変わった組の箱だけを描き直す（箱の中は全部の組を下地から重ね直すので、全面を描いたのと
+        同じ画素）"""
+        np = self.np
+        cv2 = fk.need("geomap").cv2
+        g = self._geom(view)
+        groups, cols = self._groups(paints)
+        if self.map is not None and self.map[0] == view and self.map[1] == groups:
+            return self.map[3]
+        W, H = self.spec["W"], self.spec["H"]
+        gl = [(members, cols[key]) for members, key in groups]
+        if self.map is not None and self.map[0] == view:
+            _v, old, out, inter = self.map
+            inter.flags.writeable = True
+            wins = []
+            for members, _key in sorted(set(old) ^ set(groups)):
+                c = self._group_cov(g, members)
+                if c is not None:
+                    x0, y0, cov = c
+                    win = (x0, y0, x0 + cov.shape[1], y0 + cov.shape[0])
+                    if win not in wins:
+                        wins.append(win)
+            for x0, y0, x1, y1 in wins:
+                self._compose(g, out, gl, (x0, y0, x1, y1))
+                inter[y0:y1, x0:x1] = np.moveaxis(out[:, y0:y1, x0:x1], 0, -1)
+        else:
+            out = np.empty((4, H, W), np.float32)
+            if self.nch == 3:
+                out[3].fill(1.0)
+            self._compose(g, out, gl, (0, 0, W, H))
+            inter = cv2.merge([out[0], out[1], out[2], out[3]])
+        inter.flags.writeable = False
+        self.map = (view, groups, out, inter)
+        return inter
 
     # -- 1コマ --
 
@@ -1201,9 +2051,16 @@ class _Renderer:
             a *= 1.0 - fk.clamp01((t - t1) / _LABEL_FADE)
         return round(a, 9)
 
+    def _routes(self, view):
+        """視点ごとの経路の画面の折れ線（使うときに求める）"""
+        if self.route_xy[0] != view:
+            self.route_xy = (view, {})
+        return self.route_xy[1]
+
     def frame(self, t):
         np = self.np
         spec = self.spec
+        view = _view_at(spec["view0"], self.zooms, t)
         paints = []
         for name in self.region_order:
             P = _region_paint(np, self.regions[name], t)
@@ -1211,8 +2068,29 @@ class _Renderer:
                 paints.append((name, P))
         rstate = [(k, self._route_state(ev, t)) for k, ev in enumerate(spec["events"])
                   if ev["kind"] == "route"]
-        lstate = [(k, self._fade(t, ev["t"], ev["until"])) for k, ev in enumerate(spec["events"])
-                  if ev["kind"] == "label"]
+        rest = _rest_index(self.zooms, t)
+        zf = _zoom_label_alpha(self.zooms, t)
+        moving = False
+        if rest < len(self.zooms):
+            z = self.zooms[rest]
+            moving = z["dur"] > 0.0 and z["t"] < t < z["t"] + z["dur"] - _DONE_EPS
+        lstate = []
+        proj = None
+        for k, ev in enumerate(spec["events"]):
+            if ev["kind"] != "label":
+                continue
+            pl = spec["placed"][rest][k]
+            a = 0.0 if pl is None else round(self._fade(t, ev["t"], ev["until"]) * zf, 9)
+            off = (0.0, 0.0)
+            if a > 0 and moving:
+                if proj is None:
+                    proj = _Proj(view[0], view[1], spec["W"], spec["H"])
+                q = proj.xy_vis(*ev["coord"])
+                if q is None:
+                    a = 0.0
+                else:
+                    off = (round(q[0] - pl["point"][0], 6), round(q[1] - pl["point"][1], 6))
+            lstate.append((k, a, off))
         gstate = None
         if spec["legend"] is not None:
             lt = spec["legend_t"]
@@ -1220,27 +2098,35 @@ class _Renderer:
             rows = tuple(round(fk.clamp01((t - max(lt, r["t"])) / _LEGEND_FADE), 9)
                          if t >= max(lt, r["t"]) else 0.0 for r in spec["legend_rows"])
             gstate = (ga, rows)
-        sig = (tuple((n, tuple(round(float(v), 6) for v in P)) for n, P in paints),
+        sig = (view, tuple((n, tuple(round(float(v), 6) for v in P)) for n, P in paints),
                tuple(rstate), tuple(lstate), gstate)
         if sig == self.last_sig:
             return self.last
-        if self.static is None:
-            self._prepare()
-        dst = self._map_layer(paints).copy()
+        dst = self._map_layer(view, paints).copy()
+        g = self.geo[1]
         for k, e in rstate:
             if e > 0:
-                self._draw_route(dst, spec["events"][k], spec["routes"][k], e)
-        for k, a in lstate:
+                cache = self._routes(view)
+                if k not in cache:
+                    ev = spec["events"][k]
+                    cache[k] = _route_geom(np, g["proj"], [tuple(c) for c in ev["pts"]])[:2]
+                self._draw_route(dst, g["proj"], spec["events"][k], cache[k], e)
+        for k, a, off in lstate:
             if a > 0:
-                self._draw_label(dst, k, a)
+                self._draw_label(dst, spec["placed"][rest][k], k, a, off)
         if gstate is not None and gstate[0] > 0:
             self._draw_legend(dst, gstate)
-        out = fk.to_rgba8(dst)
+        if self.opaque:
+            # 不透明の海の上の絵は全面で α = 1（丸めの誤差だけ）なので、事前乗算のまま 8bit へ
+            out = fk.need("geomap").cv2.convertScaleAbs(dst, alpha=255.0)
+            out[..., 3] = 255
+        else:
+            out = fk.to_rgba8(dst)
         out.flags.writeable = False
         self.last_sig, self.last = sig, out
         return out
 
-    def _draw_route(self, dst, ev, geom, e):
+    def _draw_route(self, dst, proj, ev, geom, e):
         np = self.np
         xy, frac = geom
         rgba = tuple(ev["color"])
@@ -1248,7 +2134,7 @@ class _Renderer:
         W, H = self.spec["W"], self.spec["H"]
         pts = xy
         # 軸と矢じりは不透明の色で1枚の層に描き、最後に α（色の α と fade の進み具合）を掛けて
-        # 重ねる（軸と矢じりの重なる所が二重に濃くならない。_stroke_layer と同じ形）
+        # 重ねる（軸と矢じりの重なる所が二重に濃くならない）
         col = rgba[:3] + (255,)
         alpha = rgba[3] / 255.0
         if ev["draw"] == "fade":
@@ -1258,8 +2144,8 @@ class _Renderer:
             e_draw = e
         if e_draw < 1.0:
             k = int(np.searchsorted(frac, e_draw, side="right"))
-            lat, lon = _route_point(np, self.proj, [tuple(c) for c in ev["pts"]], e_draw)
-            tip = np.array(self._near(pts[k - 1], self.proj.xy(lat, lon)))
+            lat, lon = _route_point(np, proj, [tuple(c) for c in ev["pts"]], e_draw)
+            tip = np.array(self._near(proj, pts[k - 1], proj.xy(lat, lon)))
             pts = np.vstack([pts[:k], tip[None, :]])
         if len(pts) < 2:
             return
@@ -1291,78 +2177,104 @@ class _Renderer:
         self._route_layer(dst, strokes, col, width, alpha)
 
     def _route_layer(self, dst, strokes, col, width, alpha):
-        """経路の軸（run の並び）と矢じり（三角形）を、触れる範囲の大きさの層へ不透明の色で描き、
-        α を掛けて dst へ重ねる（層の原点は整数の画素なので、ずらしても画素は同じ）"""
+        """経路の軸（run の並び）と矢じり（三角形）の被覆率を最大で1枚にまとめ、色の α を掛けて
+        dst へ重ねる（軸と矢じりの重なる所が二重に濃くならない）"""
         np = self.np
         runs, tri = strokes
-        allp = [np.asarray(r, np.float64) for r in runs if len(r) >= 2]
-        if tri is not None:
-            allp.append(np.asarray(tri, np.float64))
-        if not allp or alpha <= 0:
+        if alpha <= 0:
             return
-        P = np.concatenate(allp)
         H, W = dst.shape[:2]
-        m = width + 3
-        x0 = max(0, int(math.floor(float(P[:, 0].min()) - m)))
-        y0 = max(0, int(math.floor(float(P[:, 1].min()) - m)))
-        x1 = min(W, int(math.ceil(float(P[:, 0].max()) + m)))
-        y1 = min(H, int(math.ceil(float(P[:, 1].max()) + m)))
-        if x1 <= x0 or y1 <= y0:
-            return
-        layer = fk.canvas(x1 - x0, y1 - y0)
-        off = np.array([x0, y0], np.float64)
-        for r in allp[:len(allp) - (tri is not None)]:
-            fk.polyline(layer, r - off, col, width, cap="round")
+        if self.buf is None:
+            self.buf = np.zeros(H * W, np.float32)
+        runs = [np.asarray(r, np.float64) for r in runs if len(r) >= 2]
+        if runs:
+            ln = np.array([len(r) for r in runs], np.int64)
+            _stroke_into(np, self.buf, W, H, np.concatenate(runs), np.cumsum(ln) - ln, ln, width)
         if tri is not None:
-            fk.polygon(layer, [(a - x0, b - y0) for a, b in tri], col)
-        if alpha < 1.0:
-            layer *= np.float32(alpha)
-        fk.over(dst, layer, x0, y0)
+            T = np.asarray(tri, np.float64)
+            x0 = max(0, int(math.floor(float(T[:, 0].min()))) - 2)
+            y0 = max(0, int(math.floor(float(T[:, 1].min()))) - 2)
+            x1 = min(W, int(math.ceil(float(T[:, 0].max()))) + 2)
+            y1 = min(H, int(math.ceil(float(T[:, 1].max()))) + 2)
+            if x1 > x0 and y1 > y0:
+                layer = fk.canvas(x1 - x0, y1 - y0)
+                fk.polygon(layer, [(a - x0, b - y0) for a, b in tri], (255, 255, 255, 255))
+                iy, ix = np.nonzero(layer[..., 3] > 0.0)
+                np.maximum.at(self.buf, (iy + y0) * W + ix + x0, layer[iy, ix, 3])
+        idx, val = _take(np, self.buf)
+        if not len(idx):
+            return
+        c = (val * np.float32(alpha))[:, None]
+        colv = np.array([col[0] / 255.0, col[1] / 255.0, col[2] / 255.0, 1.0], np.float32)
+        d = dst.reshape(-1, 4)
+        d[idx] = d[idx] * (np.float32(1.0) - c) + c * colv
 
-    def _near(self, prev, xy):
-        """経度 360° の写しのうち prev に近いもの（日付変更線の近くの先端）"""
-        per = self.proj.lon_period
+    def _near(self, proj, prev, xy):
+        """経度 360° の写しのうち prev に近いもの（日付変更線の近くの先端。w = 0 のときだけ）"""
+        per = proj.lon_period
+        if per is None:
+            return xy
         x, y = xy
         best = min((x + s * per for s in (-1, 0, 1)), key=lambda v: abs(v - prev[0]))
         return (best, y)
 
-    def _draw_label(self, dst, k, a):
-        pl = self.spec["placed"][k]
+    def _draw_label(self, dst, pl, k, a, off):
         pal = self.spec["pal"]
-        x, y = pl["point"]
-        ex, ey = pl["end"]
+        ox, oy = off
+        x, y = pl["point"][0] + ox, pl["point"][1] + oy
+        ex, ey = pl["end"][0] + ox, pl["end"][1] + oy
         fg = pal["fg"]
         fk.polyline(dst, [(x, y), (ex, ey)], fg[:3] + (int(round(fg[3] * a * 0.9)),), _LEADER_W,
                     cap="round")
         fk.circle(dst, (x, y), _POINT_R + 1.5, pal["panel"][:3] + (int(round(255 * a)),))
         fk.circle(dst, (x, y), _POINT_R, fg[:3] + (int(round(fg[3] * a)),))
         sp = self.label_sprites[k]
-        fk.blit(dst, sp, pl["box"][0], pl["box"][1], alpha=a)
+        fk.blit(dst, sp, pl["box"][0] + ox, pl["box"][1] + oy, alpha=a)
 
     def _draw_legend(self, dst, gstate):
+        """凡例。板の高さは出ている行に合わせる: 下の縁 = 一番下の出ている行の上端 + 行の高さ × 現れ方
+        + 余白。行は全部の行が出たときの位置のまま別の層に描き、板の内側で切ってから重ねる（現れ
+        かけの行は伸びる板の縁から少しずつ見える）。下の隅は板の下の縁を隅に付けたまま上へ伸ばす"""
+        np = self.np
         lg = self.spec["legend"]
         pal = self.spec["pal"]
         ga, rows = gstate
-        x0, y0, x1, y1 = lg["box"]
+        bottom = None
+        for (_sbox, _txy, ry, rh), a in zip(lg["rows"], rows):
+            if a > 0:
+                bottom = max(bottom or 0.0, ry + rh * a)
+        if bottom is None:
+            return
+        x0, y0, x1, yb = lg["box"]
+        y1 = round(bottom + lg["pad"], 6)
+        dy = round(yb - y1, 6) if lg["bottom"] else 0.0
         panel = pal["panel"]
-        fk.rect(dst, (x0, y0, x1, y1), panel[:3] + (int(round(235 * ga)),), radius=8)
+        fk.rect(dst, (x0, y0 + dy, x1, y1 + dy), panel[:3] + (int(round(235 * ga)),), radius=8)
         line = pal["line"]
-        fk.rect(dst, (x0 + 0.5, y0 + 0.5, x1 - 0.5, y1 - 0.5),
+        fk.rect(dst, (x0 + 0.5, y0 + dy + 0.5, x1 - 0.5, y1 + dy - 0.5),
                 line[:3] + (int(round(line[3] * 0.6 * ga)),), width=1, radius=8)
-        for (sbox, (tx, ty)), r, a, sp in zip(lg["rows"], self.spec["legend_rows"], rows,
-                                              self.legend_sprites):
+        lay = fk.canvas(int(x1 - x0), int(math.ceil(yb - y0)))
+        for (sbox, (tx, ty), _ry, _rh), r, a, sp in zip(lg["rows"], self.spec["legend_rows"], rows,
+                                                         self.legend_sprites):
             a = a * ga
             if a <= 0:
                 continue
             col = tuple(r["color"])
             c = col[:3] + (int(round(col[3] * a)),)
             if r["kind"] == "region":
-                fk.rect(dst, sbox, c, radius=2)
+                fk.rect(lay, (sbox[0] - x0, sbox[1] - y0, sbox[2] - x0, sbox[3] - y0), c, radius=2)
             else:
-                fk.polyline(dst, [(sbox[0], sbox[1]), (sbox[2], sbox[1])], c,
+                fk.polyline(lay, [(sbox[0] - x0, sbox[1] - y0), (sbox[2] - x0, sbox[1] - y0)], c,
                             min(float(r["width"]), 8.0), cap="round")
-            fk.blit(dst, sp, tx, ty, alpha=a)
-
+            fk.blit(lay, sp, tx - x0, ty - y0, alpha=a)
+        # 板の内側（縁の線の内側）で切る。端数の行は覆う割合を掛ける
+        cut = y1 - 1.0 - y0
+        k = int(math.floor(cut))
+        if k < lay.shape[0]:
+            if k >= 0:
+                lay[k] *= np.float32(cut - k)
+            lay[max(0, k + 1):] = 0.0
+        fk.over(dst, lay, x0, y0 + dy)
 
 # --- 公開の入口 ---
 
@@ -1371,6 +2283,7 @@ def geomap(view, *, size=None, basemap=True, colors=None, font=None, weight=None
 
     view: (南, 西, 北, 東)（度。西 > 東 は日付変更線をまたぐ。範囲が画面に収まる）か
       ((緯度, 経度), 幅km)（その点が真ん中・画面の幅が 幅km）。幅は 8000km まで、緯度は ±85° まで。
+      幅 1500km からは正射を混ぜ、4000km 以上は正射（globe の ortho と同じ形）になる。
     size: (幅, 高さ) px。None は Project の寸法。
     basemap: True（既定。同梱の陸と国境 = Natural Earth 1:50m。パブリックドメイン。出典は
       data/NOTICE.md）/ GeoJSON のパス（その多角形を陸として塗る）/ False（下地なし。海の色だけ）。
@@ -1379,12 +2292,13 @@ def geomap(view, *, size=None, basemap=True, colors=None, font=None, weight=None
     font / weight / label_size: 札と凡例の字の書体・太さ（可変フォントの wght）・札の字の大きさ px
       （凡例の字は 0.8 倍）。
 
-    要素（at・until は図の頭からの秒。メソッドは自分を返す）:
+    要素（at・until・land は図の頭からの秒。メソッドは自分を返す）:
       m.shapes(path, key=, borders=True)                       GeoJSON の多角形を名前で引けるようにする
       m.region(name, at=0, color=, dur=0.5, legend=None)       地域を塗る（color=None で消す）
       m.route(pts, at=0, dur=1.0, draw="trace", head=None, legend=None, color="accent", width=3)
       m.label(coord, text, at=0, until=None)                   点・引き出し線・板つきの字
       m.legend(corner="br", at=0)                              凡例（legend= を付けた要素）
+      m.zoom(view, at=None, land=None, dur=1.0, easing="ease_in_out_cubic")  視点を動かす
       obj = m.build(duration=None)   → obj.figure.xy(coord, t=0)・view・view_at(t)・size・labels
     """
     fn = "geomap"

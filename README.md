@@ -1646,7 +1646,7 @@ e.points(cities, appear=("staged", [(0.5, 1), (0.8, 300)]))   # 1点 → 300点�
 
 ### 地図（geomap）
 
-範囲を切った地域の地図に、地域の塗り（県・州）・大円の経路・札・凡例を、図の頭からの秒で出し入れして1本の動画 Object にする（framekit.build。`frames()` と同じ qtrle の .mov）。下地は同梱の陸と国境（Natural Earth 1:50m）。広い所・地球の丸さを見せるときは `globe`。
+範囲を切った地域の地図に、地域の塗り（県・州）・大円の経路・札・凡例・視点の寄り（zoom）を、図の頭からの秒で出し入れして1本の動画 Object にする（framekit.build。`frames()` と同じ qtrle の .mov）。下地は同梱の陸と国境（Natural Earth 1:50m）。広い所・地球の丸さを見せるときは `globe`（地球から地図への受け渡しは下の例）。
 
 ```python
 # 県の形は一度だけ取っておく（Natural Earth の admin 1。範囲と属性で絞る。ネットに出る）
@@ -1660,21 +1660,34 @@ m.region("JP-28", at=say.at("播磨") - t0, color="accent", legend="領地")
 m.route([(34.69, 135.5), (35.68, 139.77)], at=4, dur=2, head=14, legend="道のり")
 m.label((35.68, 139.77), "江戸", at=6)
 m.legend("br", at=1)
+m.zoom((34.4, 134.2, 35.4, 135.6), land=say.at("播磨") - t0, dur=1.5)   # 着く秒（land）で書ける
 m.build().tag("map") @ t0
 ```
 
-- 座標は `(緯度, 経度)` の度（GeoJSON の中だけ `(経度, 緯度)`）。時刻 `at`・`until` は図の頭からの秒の float だけ（アンカー名・Cue は受けない。語へは `Cue − Cue`）
-- 投影は中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）。`view=(南, 西, 北, 東)` は範囲が画面に収まる最大の縮尺（西 > 東 は日付変更線をまたぐ）、`view=((緯度, 経度), 幅km)` はその点が真ん中で画面の幅が 幅km（幅 km = 画面の幅 px ÷ 地球の半径 px × 6371）。幅は 8000km まで（超えると ValueError）。`size` の省略は Project の寸法
+```python
+# 地球 → 地図: 地球を幅 6000km の枠へカメラで寄せ、同じ視点の geomap を重ねる（同じ地点が同じ画素）
+P = (36.2, 138.3)
+with scene("earth", 3, size=(2400, 2400)) as sc:
+    earth = globe(size=2000, view=P).build().show(3)
+    sc.zoom((earth, earth.figure.frame(6000)), land=2.5, dur=2.0)    # (メンバー, 矩形)
+m = geomap(view=(P, 6000))                    # 幅 4000km 以上は正射（globe の ortho と同じ形）
+m.zoom((34.8, 138.6, 36.8, 140.9), at=1.0, dur=2.0)                  # 続けて関東へ寄る
+m.build(duration=6).show(6) @ (cue("earth.end") - 0.5) <= fade(alpha=lambda u: clip(u * 12, 0, 1))
+```
+
+- 座標は `(緯度, 経度)` の度（GeoJSON の中だけ `(経度, 緯度)`）。時刻 `at`・`until`・`land` は図の頭からの秒の float だけ（アンカー名・Cue は受けない。語へは `Cue − Cue`）
+- 投影は中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）と中心の正射を、画面の幅で混ぜる: `w = smoothstep(ln(幅/1500) / ln(4000/1500))`（幅 1500km 以下はメルカトルだけ、4000km 以上は正射だけ。間はなめらかに変わり、幅を少し変えても画素は跳ばない）。正射の混ざる幅では中心から 90° より遠い（裏側の）点を地平線へ寄せ（多角形は地平線で切れる）、`figure.xy` は裏側の点で None。`view=(南, 西, 北, 東)` は範囲の縁が画面に収まる最大の縮尺（西 > 東 は日付変更線をまたぐ。メルカトルだけの幅では4隅がちょうど収まり真ん中に寄る）、`view=((緯度, 経度), 幅km)` はその点が真ん中で画面の幅が 幅km（幅 km = 画面の幅 px ÷ 地球の半径 px × 6371）。幅は 8000km まで（超えると ValueError）。`size` の省略は Project の寸法
+- 地球 → 地図: `globe` の `obj.figure.frame(幅km, aspect=16/9)`（地球の中心を真ん中にした幅 `radius × 幅km ÷ 6371` px の矩形。ortho だけ）へカメラ（`sc.zoom((地球, 枠))`）で寄せた画と、`geomap(view=(地球の figure.view, 幅km))` の最初のコマは、同じ地点が同じ画素に来る（幅 4000km 以上の地図は globe の ortho と同じ式）
 - 下地 `basemap`: `True`（既定。同梱の陸と国境。海は `panel`、陸は `dim`、海岸線と国境は `line` の細い線。係争中・未確定などの国境は破線）／GeoJSON のパス（その多角形を陸として塗る）／`False`（海の色だけ）。海を透明にするなら `colors={"panel": (0, 0, 0, 0)}`
 - `shapes(path, key=, borders=True)`: GeoJSON（Polygon / MultiPolygon）の属性 `key` の値で `region` から引く（同じ値の地物は1つの地域）。`borders=True` は境界を細い線で描く
 - `region(name, at=0, color=, dur=0.5, legend=None)`: at〜at+dur で前の色から `color` へ（`color=None` で消す）。同じ名前を後で呼ぶと塗り替え。知らない名前は近い名前つきの ValueError
 - `route(pts, at=0, dur=1.0, draw="trace", head=None, legend=None, color="accent", width=3)`: 点の間は大円。`trace` は道のり（km）に比例して先が進み（ease_in_out_cubic）、`fade` は丸ごと現れる。`head=` は矢じりの大きさ px
-- `label(coord, text, at=0, until=None)`: 点・引き出し線・板つきの字（`fk.plate`）。0.25 秒で現れ、until から 0.25 秒で消える。置く側は build のときに決める（経路と凡例を避け、先に呼んだ札が優先。キャンバスの内側に収める。結果は `obj.figure.labels`）
-- `legend(corner="br", at=0)`: `legend=` を付けた要素の呼んだ順（同じ種類・字・色は1行。塗りと経路は別の行）。各行はその要素が出る秒から現れる
+- `label(coord, text, at=0, until=None)`: 点・引き出し線・板つきの字（`fk.plate`）。0.25 秒で現れ、until から 0.25 秒で消える。置く側は build のときに、止まっている視点（最初の視点と各 zoom の着いた先）ごとに決める（経路と凡例を避け、先に呼んだ札が優先。キャンバスの内側に収める。点がキャンバスの外・裏側の視点では出さない。結果は `obj.figure.labels`）
+- `legend(corner="br", at=0)`: `legend=` を付けた要素（同じ種類・字・色は1行。塗りと経路は別の行）。各行はその要素が出る秒から現れ、行は現れる秒の順（同じ秒は呼んだ順）。板の高さは出ている行に合わせて伸びる（上の隅は上の縁が動かず下へ、下の隅は下の縁が隅に付いたまま上へ）
+- `zoom(view, at=None, land=None, dur=1.0, easing="ease_in_out_cubic")`: 視点を `view`（geomap の view と同じ形）へ動かす。`at` と `land` は片方でよい（`at` だけ → [at, at+dur]、`land` だけ → [land−dur, land]、両方 → dur = land − at。dur を既定以外で書いて食い違えば ValueError）。縮尺は等比で、中心は縮尺の変化に比例して動く（縮尺だけの寄りは中心が動かない）。`land` のコマ以降は、寄った先を `view` にした地図と同じ絵。`dur=0` はカット。線・字は画面で一定（画素で寄るのはカメラ）。動く間、札は点について動きながら消え（min(0.25, dur) 秒）、着いてから 0.25 秒で現れる。区間が重なると ValueError
 - 重なりは下から 下地 → 塗り → shapes の境界 → 経路 → 点 → 札 → 凡例。線・字は画面の px で一定
-- `obj.figure.xy(coord, t=0)`・`figure.view`（最初の `((緯度, 経度), 幅km)`）・`figure.view_at(t)`。札は part `label1`…（rect は板の箱）、凡例は part `legend` で `p.audit()` へ申告する
-- 重さ（1920×1080・同梱の下地・実物の県境つき）: 最初のコマで下地と境界の層を作るのに約 1.6 秒、その後は動くコマで中央値 約 130ms（塗りが毎コマ変わる間は最大 160ms 前後）、動かないコマは前のコマを使い回す
-- 寄り（`zoom`）と、幅の広い所で正射と混ぜる投影は後の段で入る（いまは無い）
+- `obj.figure.xy(coord, t=0)`（t 秒の視点で）・`figure.view`（最初の `((緯度, 経度), 幅km)`）・`figure.view_at(t)`。札は part `label1`…（rect は板の箱。zoom のある地図は rect なし）、凡例は part `legend` で `p.audit()` へ申告する
+- 重さ（1920×1080・同梱の下地・実物の県境つき）: zoom で視点が動くコマは中央値 約 120〜140ms（毎コマ投影から下地・境界の層を作り直す。陸・国境・境界の線は別の thread で並べて求める）、最初のコマは下地の読み込みを含めて 0.2〜0.3 秒。止まった視点で塗りが変わるコマは変わった地域の箱だけを描き直して 20〜50ms、動かないコマは前のコマを使い回す
 - 地図を出すときは「地図: Natural Earth」と添えることを勧める（義務ではない）
 
 ### スクリーンショットの矩形に囲み・下線・照らし・寄り・札・隠す（annotate）

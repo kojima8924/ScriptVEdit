@@ -1068,7 +1068,7 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
 | framed_text（枠つきの字: 線が先・字が後） | `fx_framedtext.py` | `_FRAMED_TEXT_VER` | `tests/golden/framedtext/`（字は同梱の自作フォント `svtm_block.ttf`） |
 | flow_graph / flow_tree | `fx_flow.py` | `_FLOW_VER` | `tests/golden/flow/` |
 | globe | `fx_globe.py` | `_GLOBE_VER` | `tests/golden/globe/` |
-| geomap（地図: 地域の塗り・経路・札・凡例） | `fx_geomap.py` | `_GEOMAP_VER` | `tests/golden/geomap/`（字は同梱の自作フォント `svtm_block.ttf`） |
+| geomap（地図: 地域の塗り・経路・札・凡例・zoom） | `fx_geomap.py` | `_GEOMAP_VER` | `tests/golden/geomap/`（字は同梱の自作フォント `svtm_block.ttf`） |
 | annotate（画像の矩形に囲み・下線・照らし・寄り・札・隠す） | `fx_annotate.py` | `_ANNOTATE_VER` | `tests/golden/annotate/` |
 | glint（ロゴなどの画像に光の帯が一度走る） | `fx_glint.py` | `_GLINT_VER` | `tests/golden/glint/` |
 | timeline | `fx_timeline.py` | `_TIMELINE_VER` | `tests/golden/timeline/` |
@@ -1140,6 +1140,10 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   （Object は p.objects に残り続けるので、持ったままだと図の数だけ積み上がる）。
 
 - globe も最後のコマを描いた後に renderer を手放す。再描画時だけ作り直し、画素・鍵は変えない。
+- `globe` の `obj.figure.frame(幅km, aspect=16/9)`（map M2。`fx_globe._Frame`）: 地球の中心（`figure.center`）を
+  真ん中にした幅 `figure.radius × 幅km ÷ 6371` px・縦横比 aspect の矩形 (x0, y0, x1, y1)。ortho だけ（plate は
+  ValueError）。figure の口なので鍵・画素は変えない。`sc.zoom((地球, 枠))` でこの枠へ寄せた画と
+  `geomap(view=(figure.view, 幅km))` の最初のコマが同じ画素に点が来る（geomap の正射が同じ式）。
 
 `annotate`（`fx_annotate.py`。スクリーンショットの引用の演出）の規則:
 
@@ -1326,42 +1330,75 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   gap・draw・fade・寸法。part 'text'（rect = 字の箱、at = draw + fade）と text_meta は鍵に入らない。
   描き方を変えたら `_FRAMED_TEXT_VER` を上げて `tests/golden/framedtext/` を作り直す。
 
-`geomap`（`fx_geomap.py`。地図: 範囲を切った地域の塗り・経路・札・凡例。map M1）の規則:
+`geomap`（`fx_geomap.py`。地図: 範囲を切った地域の塗り・経路・札・凡例・zoom。map M1・M2）の規則:
 
 - API は計画の形のまま（docs/plan/area_map.md §3）: `geomap(view, *, size, basemap, colors, font, weight,
   label_size)`・`shapes(path, *, key, borders)`・`region(name, at, *, color, dur, legend)`・
   `route(pts, at, *, dur, draw, head, legend, color, width)`・`label(coord, text, at, *, until)`・
-  `legend(corner, at)`。`route` の `color`・`width` は計画に無かったが、凡例で経路を見分けるのに要るので足した。
-  `zoom`・正射の混ぜ・`globe.figure.frame` は M2。図の中の秒は float だけ（T2）。
-- 投影は `_Proj`（中心で縮尺を合わせた Web メルカトル。緯度 ±85° で切る）の1か所。M2 で正射を混ぜる重みは
-  ここに足す（混ぜると画素が変わるので `_GEOMAP_VER` を上げる）。`figure.xy`・札の置き場所・描画が同じ
-  `_Proj` を通る。環・線は最初の点だけ中心から ±180° に折り返して後は前の点から続け（`_Proj.arr`）、
-  経度 360° ずらした写しのうち画面に掛かるものを描く（`_copies`）。
-- 単純化は Douglas–Peucker で、許容は「R を √2 の累乗へ切り上げた段で 0.5px」（いまの縮尺で 0.5px 以下）。
-  投影・単純化・層作りは描画役が最初のコマで1回（dry_run では走らない）。読み込みは `fk.memo`（内容の SHA-256）。
-- 塗り（陸・地域）は `_fill_cov`: 辺を画素の格子で切った小片の符号つき面積を累積する正確な被覆率
-  （`fk.polygon` は頂点の多い形で重い。cv2 の fillPoly は使わない）。環の向きは外側を反時計回り・穴を時計回り
-  （経度・緯度で）にそろえ、巻き数の和の絶対値を 1 で切る。窓の左の外は縁へ寄せて数える。
-- 線（海岸線・国境・shapes の境界）は `fk.polyline` を不透明の色で1枚の層に描いてから α を掛ける（重なった
-  線が二重に濃くならない）。画面の外の線分は先に除く（`_runs`）。国境の種類が International 以外（係争中・
-  未確定・管理ライン）は破線。
-- 動かない層（下地・境界）は最初に1回、地域の塗りの層は塗りの状態（名前と事前乗算の色の組）が変わったとき
-  だけ描き直す（`fk.layer_cache`）。コマの署名（塗り・経路の進み・札と凡例の不透明度）が前と同じなら前の
-  コマを返す。層は状態だけで決まるので、順に描いたコマと単独で描いたコマは画素まで同じ。
+  `legend(corner, at)`・`zoom(view, at=None, *, land, dur, easing)`。`route` の `color`・`width` は計画に無かったが、
+  凡例で経路を見分けるのに要るので足した。図の中の秒は float だけ（T2）。zoom の at・land・dur は
+  `validate._require_span`（annotate.zoom と同じ書き方。両方を書いたときは既定の dur=1.0 を書いていない扱い）。
+- 投影は `_Proj` の1か所: 中心で縮尺を合わせた Web メルカトル（緯度 ±85° で切る）と中心の正射を
+  `w = smoothstep(ln(幅/1500) / ln(4000/1500))`（`_blend_w`）で混ぜる。正射は globe の ortho と同じ式なので、
+  `globe.figure.frame(幅km)` の枠へカメラで寄せた画と `geomap(view=(中心, 幅km))` の最初のコマが同じ画素に点が
+  来る（`tests/test_fx_geomap.py` が見張る）。`figure.xy`・札の置き場所・描画が同じ `_Proj` を通る。
+  w > 0 では裏側（中心から 90° より遠い）の点を地平線の上の同じ方位の点へ寄せてから写す（`_Proj._retract`。
+  多角形は地平線で切った形になり、`figure.xy`・`xy_vis` は None）。環・線は最初の点だけ中心から ±180° に
+  折り返して後は前の点から続け（`_Proj.arr`。starts を渡すと折れ線の並びごと）、w = 0 のときだけ経度 360°
+  ずらした写しも描く（`_hits` の period。w > 0 は写しを作らない）。経度・緯度で 1° より長い辺は読み込みのときに
+  一次補間で切っておく（`_densify`。混ぜた投影で長い辺が曲がる）。
+- `(南, 西, 北, 東)` の縮尺は、w = 0 ならメルカトルで4隅がちょうど収まる値、w > 0 なら縁の 32 等分の点が
+  収まる最大の R を二分法で（`_fit_R`）。中心は M1 と同じ（経度の真ん中・M の真ん中）。
+- 視点ごとの形（`_Renderer._geom`。全部の環を starts / lens で1本の配列に並べて numpy で）: 球の帽子で遠い環を
+  除く（`_near_caps`。控えめ）→ 投影 → 画面に掛からない環を除く（`_hits`）→ 多角形は画面の外 16px の箱へ寄せる
+  （`_clamp_rings`。辺を箱の4本の線で切ってから寄せるので、箱の中の巻き数＝被覆率は変わらない）・線は画面
+  （＋8px）に掛かるひと続きに切る（`_runs_many`）→ Douglas–Peucker（`_simplify_many`。全部の区間を1段ずつ
+  まとめて分ける。結果は再帰と同じ）。許容は「R を √2 の累乗へ切り上げた段で 0.5px」（`_tol`）。
+  読み込みと連結は `fk.memo`（内容の SHA-256）。dry_run では走らない。
+- 塗り（陸・地域）は `_fill_cov`（`_fill_cov_flat`）: 辺を画素の格子で切った小片の符号つき面積を累積する正確な
+  被覆率（`fk.polygon` は頂点の多い形で重い。cv2 の fillPoly は使わない）。環の向きは外側を反時計回り・穴を
+  時計回り（経度・緯度で）にそろえ、巻き数の和の絶対値を 1 で切る。窓の左の外は縁へ寄せて数える。
+- 線（海岸線・国境・shapes の境界・経路の軸）は `_stroke_into`: 全部の線分を 4px 以下の小片に切り、小片の近くの
+  画素の帯の両縁の面積（framekit の線と同じ箱フィルタの台形。`_edge_cov`）を全面の通し番号の層へ最大で集め
+  （`np.maximum.at`）、`_take` で (通し番号, 被覆率) にして色の α を1回だけ掛けて重ねる（重なった線が二重に
+  濃くならない。fk.polyline は線分ごとの Python の処理で、県境つきの zoom の毎コマには重い）。国境の種類が
+  International 以外は破線（折れ線ごとの弧長。端は平ら）。経路の矢じりは fk.polygon の α を同じ層へ最大で足す。
+- 地図の層は平面の並び (4, H, W)（チャンネルごとの numpy の2次元の演算は窓の大きさに依らず画素ごとに同じ値。
+  cv2.transform・blendLinear のような積和は SIMD の端の扱いで窓によって最後のけたが変わりうるので使わない）:
+  下地（海・陸・海岸線・国境）は視点ごとに1回。地域の塗りは「同じ塗り（小数 6 けたの事前乗算の色）の地域の組」
+  ごとの合併の被覆率 c（`_group_cov`。組のメンバーで鍵、視点ごとに1回）の和 Σ c·P を下地へ over で重ねる
+  （被覆率の和が 1 を超える画素は割ってそろえる。隣り合う地域の境目に下地がにじまない）→ shapes の境界の線。
+  同じ視点で塗りだけが変わったときは、出入りした組の箱だけを下地から重ね直す（`_map_layer` → `_compose`）。
+  広い窓は行の帯に分けて thread で並べる（`_pool`・`_bands`。numpy の演算は GIL を手放す）。陸・国境・shapes の
+  形と線も別々の層に集めて並べて求め、順に重ねる（結果は並べ方に依らない）。海が不透明（panel の α = 255）の
+  地図は α の平面を 1 のまま触らず、8bit へは `cv2.convertScaleAbs` で変える（α は 255）。透明な海は fk.to_rgba8。
+- コマの署名（視点・塗り・経路の進み・札の不透明度とずれ・凡例の行の現れ方）が前と同じなら前のコマを返す。
+  層は状態だけで決まるので、順に描いたコマと単独で描いたコマは画素まで同じ（zoom 中も。テストが見張る）。
+- zoom: 視点は `_view_at`（時刻の順に重ならない動き。dur > 0 は at < t < at+dur の間を補間し、land のコマ以降は
+  寄った先の (中心, R) そのもの。dur=0 は t ≥ at で切り替え）。補間（`_interp_view`）は R が等比、中心は 1/R の
+  変化に比例してメルカトルの (M(φ), λ) で動く（縮尺だけの寄りは中心が動かない）。鍵の `"zooms"` は zoom が
+  あるときだけ（時刻の順。中心・R・at・dur・イージングの式）。zoom の無い地図の鍵は M1 と同じ形。
 - trace の先端は大円の上で道のり（ラジアン）の割合 e の点（`_route_point`）。折れ線は画面で約 4px ごとに
-  切った大円（`_route_geom`）で、先端だけ正確な点を足す（±0.5px を `tests/test_fx_geomap.py` が見張る）。
-  矢じりは先端から head 戻った点への向き。描いた長さが head より短い間は矢じりを縮める。軸と矢じりは
-  不透明の色で触れる範囲の層に描いてから α（色の α と fade の進み具合）を掛けて重ねる（重なる所を二重に
-  濃くしない。`_route_layer`）。
-- 札は build のときに `fk.place_callouts`（経路の折れ線と凡例の板を避ける。bounds はキャンバスの内側 8px）で
-  1回だけ決め、板の左上を整数の画素へ丸める（引き出し線は丸めた板の最も近い辺の中点へ）。配置の結果は鍵に
-  入らないので、置き方を変えたら `_GEOMAP_VER` を上げる。札は part `label1`…（rect は板の箱、at は現れ終わる秒）、
-  凡例は part `legend`。図の尺の中で一度も描かれない札・凡例は申告せず警告する（annotate と同じ）。
+  切った大円（`_route_geom`。視点ごとに求め直す）で、先端だけ正確な点を足す（±0.5px を
+  `tests/test_fx_geomap.py` が見張る）。矢じりは先端から head 戻った点への向き。描いた長さが head より短い間は
+  矢じりを縮める。軸と矢じりの被覆率は最大で1枚にまとめてから α（色の α と fade の進み具合）を掛けて重ねる
+  （`_route_layer`）。
+- 札は build のときに、止まっている視点（最初の視点と各 zoom の着いた先）ごとに `fk.place_callouts`（その視点の
+  経路の折れ線と凡例の板を避ける。bounds はキャンバスの内側 8px）で決め（`GeoMap._place_labels`）、板の左上を
+  整数の画素へ丸める（引き出し線は丸めた板の最も近い辺の中点へ）。点がキャンバスの外・裏側の視点では出さない。
+  動く間は動き出す前の置き場所のまま点についてずれ（端数の位置）、min(0.25, dur) 秒で消え、着いてから 0.25 秒で
+  現れる（`_zoom_label_alpha`）。配置の結果は鍵に入らないので、置き方を変えたら `_GEOMAP_VER` を上げる。
+  札は part `label1`…（rect は板の箱で zoom の無い地図だけ（T4）、at は現れ終わる秒）、凡例は part `legend`。
+  図の尺の中で一度も描かれない札・凡例と、どの視点でもキャンバスの外の札は申告せず警告する（annotate と同じ）。
+- 凡例の行は現れる秒の順（同じ秒は呼んだ順。`GeoMap._legend_rows`）。板の高さは出ている行（現れ方 a）に合わせ、
+  下の縁 = 一番下の出ている行の上端 + 行の高さ × a + 余白。上の隅は上の縁が動かず、下の隅は下の縁を隅に付けた
+  まま上へ伸ばす（出ている行が上へずれる）。凡例の箱（`figure.legend_box`・part の rect・札が避ける箱）は全部の
+  行が出たときの大きさ。
 - 鍵: 寸法・中心と R・下地（'bundled' / GeoJSON の内容の SHA-256 の先頭 16 桁。中身は files= の内容指紋）・
   shapes（SHA-256 の先頭 16 桁・key・borders）・要素（呼んだ順。色は解いた RGBA。None の引数は入れない）・
-  使う図の色・札の大きさ（札か凡例があるときだけ）・legend・字の絵の署名。パスは入らない。`legend()` の無い
-  地図は要素の `legend=` の字を入れず、`borders=False` でどの region からも引かない shapes は params・files・
-  描画役のどれにも渡さない（`GeoMap._used`。同一出力なら同一鍵）。
+  zoom（あるときだけ）・使う図の色・札の大きさ（札か凡例があるときだけ）・legend・字の絵の署名。パスは入らない。
+  `legend()` の無い地図は要素の `legend=` の字を入れず、`borders=False` でどの region からも引かない shapes は
+  params・files・描画役のどれにも渡さない（`GeoMap._used`。同一出力なら同一鍵）。
   描き方を変えたら `_GEOMAP_VER` を上げて `tests/golden/geomap/` を作り直す。
 - 同梱の下地 `data/ne_50m_land_borders.svgeo` は自前の形式（`scripts/make_geo_data.py` の docstring。座標は
   1e-4 度の差分の整数を zlib）。読むのは `_read_svgeo`。作り直したら `NOTICE.md` の SHA-256 も直す
