@@ -93,7 +93,7 @@ findings = p.audit(source="out.mp4")   # 計画の点検＋音の実測
 |---|---|---|---|
 | M0 | 小 | P1（base M3 の後） | duck した音の末尾が欠ける件（利用側の報告: 最大 0.74 秒）の再現テスト。相手1つでは再現しなかった。相手と入力の多い形で調べ、再現したら直す。**済み**（下の「M0 の結果」） |
 | M1 | 中 | P1（base M3 の後） | `mute`（3つの形を最初から）・計画の点検・viz・manifest・README・スナップショット。**済み**（下の「M1 の結果」） |
-| M3 | 中 | P4（refactor M4 の直後） | `p.audit(source=)`・系列の測定・`_audit_audio_measured` |
+| M3 | 中 | P4（refactor M4 の直後） | `p.audit(source=)`・系列の測定・`_audit_audio_measured`。**済み**（下の「M3 の結果」） |
 | M4 | 小 | P4（M3 の後） | `normalize_audio` を測定 → 一定の増幅だけに |
 
 M2 は欠番（Cue の受け口は M1 に含めた）。
@@ -118,6 +118,22 @@ M2 は欠番（Cue の受け口は M1 に含めた）。
 
 **M1 の結果**（実装で決めた細部）: フィルタは §4 の volume（eval=frame）ではなく `asetpts=N/SR/TB` → `aeval='val(ch)*(式)':c=same` にした。volume は 256 サンプルに刻んでも fade=0 の 10ms のランプが2段の段差になり、§7 のクリックの条件（隣り合う標本の差が 1.5 倍以下）を満たさない（実測 6.6 倍）。aeval は標本ごとに評価するので、式はランプを含む効く範囲の端で時間を割った `if(lt(t, 境目))` の二分木にし、各小区間に効く区間の項だけの `min` を置く（区間 200 個・21 秒の書き出しが約 1.4 秒）。asetpts は、loop(crossfade=, head>0) の後の adelay が頭の無音のフレームに pts を付けず aeval の t が NaN になる件（end=None の区間で AAC が止まった）の手当て。§11 の1: `time()` なしの `loop` の Object は尺が決まらないので `.end` は解けない（`time(秒)`・`until()` で尺を決めるか、アンカー名で書く）。
 
+**M3 の結果**（実装で決めた細部）:
+- 測定のモードの渡し方（§11 の3）: `Project._stem_measure_dir`（ametadata の書き出し先のフォルダ。測っている間だけ。
+  ほかは None）。`_build_ffmpeg_cmd` は linear の測定と同じ fmt（kind "measure"）・音声だけで組み、`audiograph._build_audio_graph(…, stems=)`
+  が `_duck_graph` の後で `_mix_labels`・`_normalize_tail` の代わりに `_stem_taps` を置く（出力ラベルのリスト
+  `[stem_bed]`・`[stem_fg]` を両方 -map。`-vn -f null -t 総尺 -`）。書き出し先は cwd からの相対で区切りは `/`。
+- 鍵は書き出し先を固定の印 `<STEMS_DIR>` にして組んだコマンドから作る（`_stems_key`。実行するコマンドは作業フォルダ
+  `__cache__/work/stems_<鍵>/` で組み直す）。JSON は `{"ver", "dt": 0.1, "bed", "fg"}`（M の列。コマ番号は
+  pts_time / 0.1 の四捨五入、書き出されないコマは null）。
+- BGM 役か前景の音声が無い Project は系列を測らない（`audio-balance` だけ。差の値は null）。
+- `bgm-under-voice` の区間: 両方鳴るコマが 20 以上（両方鳴るコマの全体がそれより少なければその数）ある 10 秒の窓のうち、差の中央値が
+  最小のもの（窓の頭は両方鳴るコマの秒。総尺の中へ寄せる。総尺が 10 秒以下なら [0, 総尺]）。
+- `audio-balance` の `data` のキーは `integrated`・`true_peak`・`lra`・`bed_ratio`・`median`・`p10`・`p90`
+  （§11 の2）。source の尺が総尺と 0.5 秒以上違えば文に書く。
+- 分位は隣り合う値の線形補間。しきい値（`bgm_under_voice`・`lra_max`）は `_merge_rules` の規則（正の有限数）。
+- 見本（VOICEVOX の語り3文＋合成の BGM（`loop()`・`avolume(0.12)`）、19 秒）: 系列の差の中央値 7.70 dB（P10 −0.55・P90 12.07、両方鳴るコマ 134）。声だけ・BGM だけを別々に書き出した mp4 を ebur128 の framelog で測り同じ基準で求めた値は 7.70 dB（−0.58・12.07）。duck_under（ratio=4）を足すと 9.77 dB。統合は ebur128 の Summary と同じ −27.1 LUFS。統合・LRA とも loudnorm の値なので ebur128 の Summary とは計算が違い、統合は 0.5 LU 程度まで違いうる（ほかの素材で 0.3 LU、語りと正弦波の BGM の 18 秒の見本で loudnorm −27.1・ebur128 −26.6 LUFS の 0.5 LU）。LRA はこの見本で loudnorm 3.9 LU・ebur128 5.0 LU。
+
 ## 9. やらないこと・後回し・ユーザに決めてもらうこと
 - **作らない**（README §10 のほか）: BGM 役を名乗るだけの API、フェードの曲線の選択、止めた曲を頭から戻す引数、時刻のタプル。
 - **後回し**: 曲の途中から鳴らす `loop` の引数、短期ラウドネスの山と谷の時刻、映像の実測。`audio_sequence` に消費された後の Object へ付けた AudioEffect（mute も avolume も）は黙って効かない（前からの挙動）。拒否するか警告するかは後の段で決める。
@@ -139,4 +155,4 @@ M2 は欠番（Cue の受け口は M1 に含めた）。
 **実装のときに決める**
 1. 尺を書かない `loop` の Object の `.end` が総尺の終わりへ解けるか。解けなければ「`loop` の出」は名前つきのアンカーで書く。
 2. `data` の中のキー名は点検 M1 が決める（音は §3 の表のキーを `data` に入れる）。音の M3 が `configure(audit=)` のキーに `bgm_under_voice`（6）・`lra_max`（10）を足す。
-3. `audiograph.py` の関数名と、測定のモードの渡し方。
+3. `audiograph.py` の関数名と、測定のモードの渡し方。→ M3 で `_stem_taps` と `Project._stem_measure_dir` にした（§8 の「M3 の結果」）。

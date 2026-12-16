@@ -25,6 +25,13 @@ dry_run との関係（CLAUDE.md §3「dry_run はキャッシュ状態に依存
     _LINEAR_GAIN_PLACEHOLDER（``volume=<MEASURED_GAIN>dB``）と表記する。
     warm（測定済み）でも同じ表記にする（キャッシュ状態で main を変えない）。
 
+音の実測（p.audit(source=)。docs/plan/area_audio.md の M3）もここに置く:
+  - `_measure_source` … 書き出した動画の音声の統合・true peak・LRA（毎回測る。鍵は無い）。
+  - `_build_stem_measure_cmd` / `_ensure_stems` / `_read_stems` … 本レンダと同じ音声グラフを、
+    最後の amix の代わりに BGM 役と前景の2組に分けて流し、組ごとのコマごとの M（0.1 秒）を
+    ``__cache__/artifacts/loudness/stems_<鍵>.json`` に控える。render の外（p.audit(source=) を
+    呼んだときだけ）で走り、dry_run の収集経路には載せない。linear の測定パスと JSON は変えない。
+
 parallel.py / preview.py と同じく「project を第1引数に取る自由関数」として
 project.py から切り出している（Project は import しない＝循環 import を増やさない）。
 """
@@ -33,11 +40,14 @@ import json
 import math as _math
 import os
 import re
+import shutil
+import subprocess
 
-from scriptvedit.cache import _sig_key, _src_signature
+from scriptvedit.cache import _sig_key, _src_signature, _touch_hit
 from scriptvedit.ffmpeg import _atomic_write_text, _run_ffmpeg
 from scriptvedit.objects import Object
-from scriptvedit.state import _ARTIFACT_DIR, _ENGINE_VER, _GEN_COUNTER, _GEN_COUNTER_LOCK
+from scriptvedit.filters.audio import _is_bed
+from scriptvedit.state import _ARTIFACT_DIR, _CACHE_DIR, _ENGINE_VER, _GEN_COUNTER, _GEN_COUNTER_LOCK
 from scriptvedit.warn import _warn
 
 
@@ -284,3 +294,215 @@ def _ensure_linear_gain(project, output_path, timeout):
               f" {float(target) - integrated - gain:.2f} LU 低くなります"
               f"（目標どおりにするには limiter=True）")
     return gain
+
+
+# --- 音の実測（p.audit(source=)。docs/plan/area_audio.md の M3） ---
+
+# 系列の JSON の版。測り方（グラフの分け方・ebur128 の設定・JSON の形）を変えたら上げる
+_STEMS_VER = 1
+
+# 系列の M のコマの長さ（ebur128 の metadata=1 は 100ms ごとに1コマ）
+_STEM_DT = 0.1
+
+# 鍵を作るときに ametadata の書き出し先の代わりに置く固定の印（生のパスを鍵に入れない）
+_STEMS_DIR_TOKEN = "<STEMS_DIR>"
+
+# 系列の測定の作業フォルダ（読んだ後に消す）
+_STEMS_WORK_DIR = os.path.join(_CACHE_DIR, "work")
+
+# ametadata の print の行（「frame:0 pts:0 pts_time:0」と「lavfi.r128.M=-120.691」）
+_PTS_TIME_RE = re.compile(r"pts_time:\s*(-?[0-9.]+)")
+_M_RE = re.compile(r"lavfi\.r128\.M=(\S+)")
+
+
+def _stem_groups(project):
+    """音声を持つ Object を BGM 役（filters.audio._is_bed）と前景に分けた (bed, fg)"""
+    audio = [o for o in project.objects if isinstance(o, Object) and o.has_audio]
+    bed = [o for o in audio if _is_bed(o)]
+    fg = [o for o in audio if not _is_bed(o)]
+    return bed, fg
+
+
+def _build_stem_measure_cmd(project, work_dir=_STEMS_DIR_TOKEN):
+    """系列の測定（音声だけ・全編・null 出力）の ffmpeg コマンドを組む。
+
+    _build_loudness_measure_cmd と同じ組み方で、本レンダと同じ _build_ffmpeg_cmd を
+    系列の測定のモード（project._stem_measure_dir）で呼ぶ。音声グラフは audiograph.py の
+    1か所のまま、最後の amix と正規化の代わりに _stem_taps が組ごとに ebur128 を置く。
+    work_dir は ametadata の書き出し先（既定は鍵を作るための固定の印）。
+    """
+    saved_objects = project.objects
+    project._stem_measure_dir = work_dir
+    try:
+        project.objects = [o for o in saved_objects
+                           if isinstance(o, Object) and o.has_audio]
+        return project._build_ffmpeg_cmd(_LOUDNESS_MEASURE_OUTPUT)
+    finally:
+        project.objects = saved_objects
+        project._stem_measure_dir = None
+
+
+def _stems_key(cmd):
+    """系列の JSON の鍵（固定の印で組んだ測定コマンド・入力は _src_signature・_STEMS_VER）"""
+    sigs = ["loudness_stems", f"ev={_ENGINE_VER}", f"sv={_STEMS_VER}"]
+    for i, arg in enumerate(cmd):
+        arg = str(arg)
+        if (i >= 1 and cmd[i - 1] == "-i"
+                and not (i >= 2 and cmd[i - 2] == "lavfi")):
+            sigs.append(f"in:{_src_signature(arg)}")
+        else:
+            sigs.append(arg)
+    return _sig_key(sigs)
+
+
+def _stems_path(key):
+    return os.path.join(_ARTIFACT_DIR, "loudness", f"stems_{key}.json")
+
+
+def _stem_inputs(cmd):
+    """測定コマンドのファイルの入力（lavfi を除く）"""
+    return [str(cmd[i + 1]) for i in range(len(cmd) - 1)
+            if cmd[i] == "-i" and not (i >= 1 and cmd[i - 1] == "lavfi")]
+
+
+def _read_stems(path):
+    """保存済みの系列を読む。無い・壊れている・版違いなら None（測り直す）。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("ver") != _STEMS_VER:
+        return None
+    if data.get("dt") != _STEM_DT:
+        return None
+    for key in ("bed", "fg"):
+        vals = data.get(key)
+        if not isinstance(vals, list):
+            return None
+        for v in vals:
+            if v is None:
+                continue
+            if (isinstance(v, bool) or not isinstance(v, (int, float))
+                    or not _math.isfinite(v)):
+                return None
+    return data
+
+
+def _parse_stem_log(path):
+    """ametadata の print の書き出しを、コマ番号（pts_time / 0.1 の四捨五入）→ M の列にする。
+
+    書き出されなかったコマ（組の音が先に終わった後）と無限大は None（鳴っていない）。
+    ファイルが無い（その組がグラフに入らなかった）ときは空の列（全部鳴っていない）。"""
+    vals = {}
+    k = None
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = _PTS_TIME_RE.search(line)
+            if m:
+                k = int(round(float(m.group(1)) / _STEM_DT))
+                continue
+            m = _M_RE.search(line)
+            if m and k is not None and k >= 0:
+                try:
+                    v = float(m.group(1))
+                except ValueError:
+                    v = None
+                vals[k] = round(v, 3) if v is not None and _math.isfinite(v) else None
+    n = max(vals) + 1 if vals else 0
+    return [vals.get(i) for i in range(n)]
+
+
+def _ensure_stems(project, timeout=3600):
+    """系列（BGM 役の合計と前景の合計のコマごとの M）を読むか測る。
+
+    戻り値: {"ver", "dt", "bed", "fg"}。BGM 役か前景の音声が無ければ None（測らない）。
+    命中したら cache._touch_hit で mtime を更新する（作り直しに全編の音声パスが要るので
+    命中ガードを置く。壊れた JSON は測り直す）。入力（チェックポイントなど）が無ければ
+    RuntimeError で「先に render する」と案内する。JSON は原子的に書き、作業用の
+    ファイルは読んだ後に消す。
+    """
+    bed, fg = _stem_groups(project)
+    if not bed or not fg:
+        return None
+    key_cmd = _build_stem_measure_cmd(project)
+    key = _stems_key(key_cmd)
+    path = _stems_path(key)
+    data = _read_stems(path)
+    if data is not None:
+        _touch_hit(path)
+        return data
+    missing = [p for p in _stem_inputs(key_cmd) if not os.path.exists(p)]
+    if missing:
+        raise RuntimeError(
+            "p.audit(source=): 系列の測定の入力が見つかりません（チェックポイントなどの"
+            "生成物は render で作られます。先に p.render(...) してから測ってください）: "
+            + ", ".join(missing[:3]) + (" ほか" if len(missing) > 3 else ""))
+    work_dir = os.path.join(_STEMS_WORK_DIR, f"stems_{key}")
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        cmd = _build_stem_measure_cmd(project, work_dir)
+        print("音の実測: BGM 役と前景を本レンダと同じ音声グラフで別々に流し、"
+              "コマごとのラウドネスを測ります")
+        if project._verbose():
+            print(f"  ffmpeg {' '.join(str(a) for a in cmd[1:])}")
+        _run_ffmpeg(cmd, timeout=timeout, echo=False,
+                    context="p.audit(source=) の系列の測定（音声のみ・全編・null 出力）")
+        data = {"ver": _STEMS_VER, "dt": _STEM_DT,
+                "bed": _parse_stem_log(os.path.join(work_dir, "bed.txt")),
+                "fg": _parse_stem_log(os.path.join(work_dir, "fg.txt"))}
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    _atomic_write_text(path, json.dumps(data, ensure_ascii=False) + "\n")
+    with _GEN_COUNTER_LOCK:
+        _GEN_COUNTER[0] += 1
+    return data
+
+
+def _probe_source_audio(path):
+    """source の音声ストリームの有無と尺（秒。読めなければ None）"""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type:format=duration", "-of", "json", path],
+            capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError(f"p.audit(source=): source を probe できません: {path}: {e}") from e
+    if result.returncode != 0:
+        err = (result.stderr or "").strip().splitlines()
+        raise ValueError(
+            f"p.audit(source=): source を読めません（ffprobe が失敗しました）: {path}"
+            + (f": {err[-1]}" if err else ""))
+    try:
+        info = json.loads(result.stdout or "{}")
+    except ValueError:
+        info = {}
+    has_audio = any(s.get("codec_type") == "audio" for s in info.get("streams") or [])
+    try:
+        duration = float((info.get("format") or {}).get("duration"))
+    except (TypeError, ValueError):
+        duration = None
+    return has_audio, duration
+
+
+def _measure_source(path, timeout=3600):
+    """書き出した動画（source）の音声の統合・true peak・LRA を測る（毎回。鍵は無い）。
+
+    戻り値: _parse_loudnorm_json の dict に "duration"（source の尺）を足したもの。
+    FileNotFoundError: source が無い。ValueError: 音声ストリームが無い・ffprobe で読めない。
+    """
+    path = os.fspath(path)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"p.audit(source=): source が見つかりません: {path}")
+    has_audio, duration = _probe_source_audio(path)
+    if not has_audio:
+        raise ValueError(f"p.audit(source=): source に音声ストリームがありません: {path}")
+    cmd = ["ffmpeg", "-y", "-loglevel", "info", "-nostats", "-i", path, "-vn",
+           "-af", _LOUDNESS_MEASURE_FILTER, "-f", "null", _LOUDNESS_MEASURE_OUTPUT]
+    tail = _run_ffmpeg(cmd, timeout=timeout, echo=False,
+                       context="p.audit(source=) の source の音声の測定")
+    measured = _parse_loudnorm_json(tail)
+    measured["duration"] = duration
+    return measured

@@ -1012,9 +1012,16 @@ _MANIFEST_PARAM_META = {
         "desc": "p.audit() の設定。キーは levels（{code: 'warning' | 'info' | 'off'}。全 code に効く）と"
                 "min_show（読み上げない字が見えているべき秒。既定 1.0）・unread_cps（読み上げない字の"
                 "速さの上限 字/秒。既定 8）・unread_min_chars（unread-too-fast を見る字数の下限。既定 20）・"
-                "text_gap（text-crowded のあきの下限 px。1080p 換算。既定 12）。"
-                "どれも正の有限数。呼ぶたびにキーごと"
+                "text_gap（text-crowded のあきの下限 px。1080p 換算。既定 12）・"
+                "bgm_under_voice（bgm-under-voice の差の下限 dB。既定 6）・lra_max（loudness-range の"
+                "LRA の上限 LU。既定 10）。どれも正の有限数（しきい値を変えても音を測り直さない）。呼ぶたびにキーごと"
                 "（levels は code ごと）に足し込み、None で既定へ戻す。出力・鍵には効かない"},
+    ("Project.audit", "source"): {
+        "type": "str", "default": None,
+        "desc": "書き出した動画のパス。渡すと計画の点検の後に音の実測（bgm-under-voice・loudness-range・"
+                "audio-balance）を足す。source の音声の統合・true peak・LRA は毎回測り、BGM 役と前景の"
+                "系列（本レンダと同じ音声グラフで別々に流したコマごとの M）は __cache__ に控えて2回目から"
+                "読む。None は測定の JSON を読まず ffmpeg も起動しない"},
     ("Project.render", "video_segments"): {
         "type": "list", "default": None,
         "desc": "書き出し済みの映像区間（h264 .mp4 のパスの列）。-c copy で結合し、"
@@ -1860,6 +1867,18 @@ _MANIFEST_NOTES = {
         "無い映像）、scene-off-grid は場面の頭がコマの格子に乗っていない（前の場面の尺を"
         "変えると後ろの区間も書き出し直しになる）、segment-straddler は区間の頭をまたいで映る時間に依る"
         "Object（その区間の原点を開始まで引き戻す。静止画・stills()・保持中の図は区間へ切り詰めるので当たらない）",
+        "音の実測（p.audit(source='out.mp4') のときだけ。source なしの p.audit()・render(strict=True) は"
+        "測定の JSON を読まず ffmpeg も起動しない）: bgm-under-voice（warning）・loudness-range（info）・"
+        "audio-balance（info）。BGM 役（duck_under・loop・mute を持つ音声）の合計と前景の合計を本レンダと"
+        "同じ音声グラフで別々に流し、0.1 秒ごとの M（先頭 0.4 秒を除く）を比べる。前景が鳴る ＝ 前景 M ≥ R − 20、"
+        "BGM が鳴る ＝ BGM M ≥ R − 50（R は前景 M の P95。正規化の前を測る）。両方鳴るコマの「前景 M − BGM M」の"
+        "中央値が bgm_under_voice（既定 6 dB）未満なら bgm-under-voice（start・end は差の中央値が最小の 10 秒、"
+        "BGM 役が1つなら ref、data は value・limit・p10・p90）。source の LRA が lra_max（既定 10 LU）を超えれば"
+        " loudness-range（data は value・limit）。audio-balance はまとめ1件（data は integrated・true_peak・lra・"
+        "bed_ratio（前景が鳴るコマのうち BGM も鳴る割合）・median・p10・p90）で必ず出る。BGM 役か前景が無ければ"
+        "系列は測らない。系列は __cache__/artifacts/loudness/stems_<鍵>.json に控え、2回目・しきい値の変更では"
+        "測り直さない。FileNotFoundError: source が無い。ValueError: 音声が無い。RuntimeError: 系列の入力"
+        "（チェックポイントなど）が無い＝先に render する",
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
         "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"

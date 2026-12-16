@@ -60,11 +60,18 @@
   ※ 矩形と動きの区間は時刻表（wheremap.build。p.timetable() と同じ表）からだけ読み、配置を
     点検の側で計算しない
 
+音の実測（p.audit(source=) のときだけ。_audit_audio_measured。source なしの p.audit() と
+render(strict=True) は測定の JSON を読まず ffmpeg も起動しない）:
+  bgm-under-voice (warning)      … 前景も BGM 役も鳴るコマ（0.1 秒）の「前景 M − BGM M」の中央値が
+                                   bgm_under_voice（既定 6 dB）未満（start・end は差が最小の 10 秒）
+  loudness-range (info)          … source の LRA が lra_max（既定 10 LU）を超える
+  audio-balance (info)           … まとめ1件（統合・true peak・LRA・bed_ratio・差の中央値と P10・P90）
+
 指摘の形: {severity, code, message} に、あるものだけ start・end（タイムラインの秒）・
 ref（名札の ID。nametags.object_ids）・part（部品名）・rect（画面の px）・data（字数・秒・基準など）。
 code と既定の重さの表は _CODES。configure(audit={"levels": {code: 'warning'|'info'|'off'},
-"min_show": 秒, "unread_cps": 字/秒, "unread_min_chars": 字, "text_gap": px}) で重さと数を変える（levels は
-全 code に効く。_merge_rules が検証する）。
+"min_show": 秒, "unread_cps": 字/秒, "unread_min_chars": 字, "text_gap": px, "bgm_under_voice": dB,
+"lra_max": LU}) で重さと数を変える（levels は全 code に効く。_merge_rules が検証する）。
 
 severity の使い分け: warning=過去に人間レビューで実際に差し戻された類、
 info=判断が分かれる・意図的な場合もある注意喚起。
@@ -91,6 +98,7 @@ from scriptvedit.nametags import cues as _nametag_cues
 from scriptvedit.expr import Const
 from scriptvedit.filters.video import _fps_fraction, _tpad_first_frame
 from scriptvedit.increment import _layout as _increment_layout
+from scriptvedit.loudness import _ensure_stems, _measure_source, _stem_groups
 from scriptvedit.timeline import _camera_scene_of, _is_screen_fixed
 from scriptvedit.validate import _parse_color_rgb
 from scriptvedit.wheremap import build as _timetable_build
@@ -1842,6 +1850,149 @@ def _floor_cs(seconds):
     return math.floor(seconds * 100 + 1e-6) / 100
 
 
+# --- 音の実測（p.audit(source=)。docs/plan/area_audio.md の M3） -------------------
+
+# コマの先頭から除く秒（M は 400ms の窓なので、頭の 0.4 秒は窓が埋まっていない）
+_MEASURE_SKIP_SEC = 0.4
+
+# 前景が鳴る ＝ 前景 M ≥ R − この LU、BGM が鳴る ＝ BGM M ≥ R − この LU（R は前景 M の P95）。
+# 正規化の前を測るので絶対値では切らない
+_FG_SOUNDING_LU = 20.0
+_BED_SOUNDING_LU = 50.0
+
+# bgm-under-voice の区間（差の中央値が最小の窓）の長さと、窓に要る両方鳴るコマの数
+_UNDER_WINDOW_SEC = 10.0
+_UNDER_WINDOW_MIN_FRAMES = 20
+
+# source の尺と総尺がこの秒以上違えば audio-balance の文に書く
+_SOURCE_DURATION_TOL = 0.5
+
+
+def _percentile(sorted_vals, q):
+    """昇順の列の q 分位（0〜1。隣り合う値の線形補間）"""
+    if not sorted_vals:
+        return None
+    pos = (len(sorted_vals) - 1) * q
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
+
+
+def _stem_balance(stems):
+    """系列（loudness._ensure_stems）から、前景と BGM 役が両方鳴るコマの差の統計を求める。
+
+    戻り値: {"pairs": [(秒, 差)], "median", "p10", "p90", "bed_ratio"}。前景が鳴らなければ None。"""
+    dt = stems["dt"]
+    fg, bed = stems["fg"], stems["bed"]
+    k0 = int(math.ceil(_MEASURE_SKIP_SEC / dt - 1e-9))
+    fg_vals = sorted(v for v in fg[k0:] if v is not None)
+    if not fg_vals:
+        return None
+    ref = _percentile(fg_vals, 0.95)
+    pairs = []
+    fg_frames = 0
+    for k in range(k0, len(fg)):
+        f = fg[k]
+        if f is None or f < ref - _FG_SOUNDING_LU:
+            continue
+        fg_frames += 1
+        b = bed[k] if k < len(bed) else None
+        if b is None or b < ref - _BED_SOUNDING_LU:
+            continue
+        pairs.append((round(k * dt, 6), f - b))
+    diffs = sorted(d for _, d in pairs)
+    return {"pairs": pairs,
+            "median": _percentile(diffs, 0.5), "p10": _percentile(diffs, 0.1),
+            "p90": _percentile(diffs, 0.9),
+            "bed_ratio": (len(pairs) / fg_frames) if fg_frames else None}
+
+
+def _weakest_window(pairs, total):
+    """差の中央値が最小の 10 秒の (開始, 終わり)（両方鳴るコマが少ない窓は比べない）"""
+    if total is not None and total <= _UNDER_WINDOW_SEC:
+        return 0.0, float(total)
+    times = [t for t, _ in pairs]
+    need = min(_UNDER_WINDOW_MIN_FRAMES, len(pairs))
+    best = None
+    for i, t in enumerate(times):
+        j = bisect.bisect_left(times, t + _UNDER_WINDOW_SEC - 1e-9)
+        if j - i < need:
+            continue
+        med = _percentile(sorted(d for _, d in pairs[i:j]), 0.5)
+        if best is None or med < best[0] - 1e-12:
+            best = (med, t)
+    start = best[1] if best is not None else times[0]
+    if total is not None:
+        start = max(0.0, min(start, float(total) - _UNDER_WINDOW_SEC))
+    end = start + _UNDER_WINDOW_SEC
+    return round(start, 6), round(end, 6)
+
+
+def _db(v):
+    return None if v is None else round(float(v), 2)
+
+
+def _audit_audio_measured(project, source, findings):
+    """音の実測（p.audit(source=) のときだけ）: bgm-under-voice・loudness-range・audio-balance。
+
+    ①source の音声を流して統合・true peak・LRA を読む（毎回。loudness._measure_source）
+    ②系列（BGM 役の合計と前景の合計のコマごとの M）を読むか測る（キャッシュ。loudness._ensure_stems）。
+    しきい値（bgm_under_voice・lra_max）は configure(audit=) の規則で、変えても測り直さない。"""
+    rules = _rules(project)
+    src = _measure_source(source)
+    total = _project_total_duration(project)
+    bed, fg = _stem_groups(project)
+    stems = _ensure_stems(project)
+    bal = _stem_balance(stems) if stems is not None else None
+    limit = rules["bgm_under_voice"]
+    if bal is not None and bal["median"] is not None and bal["median"] < limit:
+        start, end = _weakest_window(bal["pairs"], total)
+        findings.append(_finding(
+            "warning", "bgm-under-voice",
+            (f"語りの下で BGM が {bal['median']:.1f} dB しか下がっていません（中央値。"
+             if bal["median"] >= 0 else
+             f"語りの下で BGM が語りより {-bal['median']:.1f} dB 大きく鳴っています（中央値。")
+            + f"語りより {limit:g} dB 以上下に置くことを勧めます。P10 {bal['p10']:.1f}・P90 {bal['p90']:.1f}。"
+            f"区間は差が最も小さい {_UNDER_WINDOW_SEC:g} 秒）。BGM を下げるか duck_under の"
+            f"下げ幅を深くする",
+            obj=bed[0] if len(bed) == 1 else None, start=start, end=end,
+            data={"value": _db(bal["median"]), "limit": limit,
+                  "p10": _db(bal["p10"]), "p90": _db(bal["p90"])}))
+    lra = src.get("lra_lu")
+    lra_max = rules["lra_max"]
+    if lra is not None and lra > lra_max:
+        findings.append(_finding(
+            "info", "loudness-range",
+            f"source の音量の幅（LRA）が {lra:.1f} LU あります（{lra_max:g} LU 超）。"
+            f"小さい所が聞こえにくくないか確かめる",
+            data={"value": _db(lra), "limit": lra_max}))
+    integ, peak = src.get("integrated_lufs"), src.get("true_peak_dbtp")
+    parts = [f"統合 {'-inf' if integ is None else f'{integ:.1f}'} LUFS"
+             f" / true peak {'-inf' if peak is None else f'{peak:.1f}'} dBTP"
+             f" / LRA {'-' if lra is None else f'{lra:.1f}'} LU"]
+    if stems is None:
+        parts.append("BGM 役か前景の音声が無いので、語りと BGM の差は測っていません")
+    elif bal is None or bal["median"] is None:
+        parts.append("語りと BGM 役が同時に鳴るコマがありません")
+    else:
+        m = bal["median"]
+        where = (f"語りの下の BGM は中央値 {m:.1f} dB 下" if m >= 0
+                 else f"語りの下の BGM は中央値で語りより {-m:.1f} dB 大きい")
+        parts.append(f"{where}（差の P10 {bal['p10']:.1f}・P90 {bal['p90']:.1f}）、"
+                     f"語りの間に BGM が鳴る割合 {bal['bed_ratio']:.0%}")
+    src_dur = src.get("duration")
+    if src_dur is not None and total and abs(src_dur - total) >= _SOURCE_DURATION_TOL:
+        parts.append(f"source の尺 {src_dur:.2f} 秒が総尺 {total:.2f} 秒と違います"
+                     "（別の書き出しを測っていないか確かめる）")
+    findings.append(_finding(
+        "info", "audio-balance", "音の実測: " + "。".join(parts),
+        data={"integrated": _db(integ), "true_peak": _db(peak), "lra": _db(lra),
+              "bed_ratio": None if bal is None or bal["bed_ratio"] is None
+              else round(bal["bed_ratio"], 3),
+              "median": _db(bal and bal["median"]), "p10": _db(bal and bal["p10"]),
+              "p90": _db(bal and bal["p90"])}))
+
+
 # --- 指摘の表・設定・仕上げ ---------------------------------------------------
 
 # code → 既定の重さ（両方出す code は重い方。configure(audit={"levels": …}) が全 code に効く）。
@@ -1871,11 +2022,14 @@ _CODES = {
     "segment-whole": "info",
     "scene-off-grid": "info",
     "segment-straddler": "info",
+    "bgm-under-voice": "warning",
+    "loudness-range": "info",
+    "audio-balance": "info",
 }
 
 # 規則の数の既定（configure(audit=) のキー。levels のほかに、その規則を入れた段が足す）
 _DEFAULT_RULES = {"min_show": 1.0, "unread_cps": 8.0, "unread_min_chars": 20.0,
-                  "text_gap": 12.0}
+                  "text_gap": 12.0, "bgm_under_voice": 6.0, "lra_max": 10.0}
 
 _LEVELS = ("warning", "info", "off")
 
@@ -1973,7 +2127,7 @@ def _finish(project, findings, rules, refs=None):
     return out
 
 
-def audit_project(project, *, transparent=False):
+def audit_project(project, *, transparent=False, source=None):
     """Project を検査して findings のリストを返す（本体実装）。
 
     呼び出し時点で objects が未解決（layer登録のみ）の場合、呼び出し側の
@@ -1986,6 +2140,9 @@ def audit_project(project, *, transparent=False):
 
     頭で時刻表（wheremap.build。公開の p.timetable() は内部で dry_run するので呼ばない）を1回作り、
     矩形・動きの区間・カメラの倍率はそこからだけ読む（M4）。
+
+    source: 書き出した動画のパス。渡したときだけ、計画の点検の後に音の実測
+    （_audit_audio_measured）を足す。None なら測定の JSON を読まず ffmpeg も起動しない。
     """
     rules = _rules(project)
     tt = _Timetable(project)
@@ -2012,6 +2169,8 @@ def audit_project(project, *, transparent=False):
     _audit_cache_replay(objects, findings)
     _audit_camera(project, findings)
     _audit_segments(project, findings)
+    if source is not None:
+        _audit_audio_measured(project, source, findings)
     return _finish(project, findings, rules, tt.refs)
 
 

@@ -14,7 +14,8 @@ normalize_audio(mode="linear") の測定パス（`_loudness_measure_render`）�
 3. `_object_chains` … Object ごとの加工チェーン（loop → 前処理 → 音声 Effect →
    adelay → mute → 形式の統一 `_MIX_AUDIO_FORMAT`）。ラベル `[aK]`。
 4. `_duck_graph` … sidechaincompress で下げた枝 `[duckK]` へ置き換える。
-5. `_mix_labels` … amix で1本へ（1本ならそのまま）。
+5. `_mix_labels` … amix で1本へ（1本ならそのまま）。系列の測定（p.audit(source=)）では
+   代わりに `_stem_taps` が BGM 役と前景の2組に分けて組ごとに測る（正規化は通さない）。
 6. `_normalize_tail` … 測定パスの測定フィルタ、または normalize_audio の
    正規化 → aresample → alimiter。
 
@@ -27,7 +28,7 @@ from scriptvedit.audio import _duck_targets, _measure_loop_decay, _probe_audio_l
 from scriptvedit.cache import _fold_time_effects, _is_cache_artifact_path
 from scriptvedit.expr import max
 from scriptvedit.ffmpeg import _decoder_input_args
-from scriptvedit.filters.audio import _MIX_AUDIO_FORMAT, _SIDECHAIN_FORMAT, _SIDECHAIN_MIX_FORMAT, _build_audio_effect_filters, _build_audio_pre_filters, _build_mute_filters, _loop_crossfade_graph, _sidechain_hold_filter
+from scriptvedit.filters.audio import _MIX_AUDIO_FORMAT, _SIDECHAIN_FORMAT, _SIDECHAIN_MIX_FORMAT, _build_audio_effect_filters, _build_audio_pre_filters, _build_mute_filters, _is_bed, _loop_crossfade_graph, _sidechain_hold_filter
 from scriptvedit.loudness import _LINEAR_GAIN_PLACEHOLDER, _LOUDNESS_MEASURE_FILTER, _format_gain_db, _processing_peak
 from scriptvedit.state import _detect_media_type
 
@@ -59,11 +60,15 @@ def _audio_inputs(project, sorted_objects, input_map, n_inputs, fmt):
     return audio_objects, audio_input_map, extra_inputs, n_inputs
 
 
-def _build_audio_graph(project, audio_objects, audio_input_map, fmt, measure):
+def _build_audio_graph(project, audio_objects, audio_input_map, fmt, measure, *, stems=None):
     """音声チェーンの filter_complex の部品と、-map する出力ラベルを返す。
 
     戻り値: (filter_parts, audio_out)。audio_objects が空なら ([], None)。
     filter_parts は映像チェーンの部品の後ろへそのまま足す（順番も文字列の一部）。
+
+    stems: 系列の測定（p.audit(source=)。loudness._build_stem_measure_cmd）のときだけ、
+    ametadata の書き出し先のフォルダ。最後の amix と正規化の代わりに _stem_taps を置き、
+    audio_out は組ごとの出力ラベルのリストになる。
     """
     filter_parts = []
     if not audio_objects:
@@ -72,6 +77,8 @@ def _build_audio_graph(project, audio_objects, audio_input_map, fmt, measure):
     audio_labels = _object_chains(
         project, audio_objects, audio_input_map, side_taps, filter_parts)
     _duck_graph(duck_plans, audio_labels, filter_parts)
+    if stems is not None:
+        return filter_parts, _stem_taps(audio_objects, audio_labels, stems, filter_parts)
     audio_out = _mix_labels(audio_labels, filter_parts)
     audio_out = _normalize_tail(project, fmt, measure, audio_out, filter_parts)
     return filter_parts, audio_out
@@ -282,6 +289,41 @@ def _mix_labels(audio_labels, filter_parts):
         f"{amix_in}amix=inputs={len(audio_labels)}:normalize=0{audio_out}"
     )
     return audio_out
+
+
+# 系列の測定の組（ラベルの名前と ametadata の書き出し先のファイル名）。BGM 役が先
+_STEM_GROUPS = ("bed", "fg")
+
+
+def _stem_taps(audio_objects, audio_labels, work_dir, filter_parts):
+    """系列の測定: duck の後の枝を BGM 役（filters.audio._is_bed）と前景の2組に分け、
+    組ごとに（2本以上なら amix=normalize=0 で合算して）ebur128 のコマごとの M（0.1 秒ごと）を
+    ``<work_dir>/<組>.txt`` へ書く。戻り値は -map する出力ラベルのリスト（空の組は出さない）。
+
+    最後の amix（_mix_labels）と正規化（_normalize_tail）の代わりに置く。正規化の前を測るので、
+    点検は M の絶対値ではなく前景の山（P95）からの差で鳴っているかを決める（audit.py）。
+    書き出し先は cwd からの相対パスで、区切りは / にする（フィルタ文字列の中のパス）。
+    """
+    groups = {"bed": [], "fg": []}
+    for obj, label in zip(audio_objects, audio_labels):
+        groups["bed" if _is_bed(obj) else "fg"].append(label)
+    base = str(work_dir).replace("\\", "/").rstrip("/")
+    outs = []
+    for name in _STEM_GROUPS:
+        labels = groups[name]
+        if not labels:
+            continue
+        src = labels[0]
+        if len(labels) > 1:
+            src = f"[smix_{name}]"
+            filter_parts.append(
+                f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0{src}")
+        out = f"[stem_{name}]"
+        filter_parts.append(
+            f"{src}ebur128=metadata=1:framelog=quiet,"
+            f"ametadata=mode=print:key=lavfi.r128.M:file={base}/{name}.txt{out}")
+        outs.append(out)
+    return outs
 
 
 def _normalize_tail(project, fmt, measure, audio_out, filter_parts):

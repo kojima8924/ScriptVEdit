@@ -50,7 +50,7 @@ method	Pause.time	time(self, duration)
 method	Pause.until	until(self, name)
 class	PluginError	PluginError(...)
 class	Project	Project()
-project_method	Project.audit	Project.audit(self, *, strict=False, quiet=False)
+project_method	Project.audit	Project.audit(self, *, strict=False, quiet=False, source=None)
 project_method	Project.configure	Project.configure(self, **kwargs)
 kwarg	Project.configure.audit	audit=None
 kwarg	Project.configure.background_color	background_color='black'

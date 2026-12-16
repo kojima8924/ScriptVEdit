@@ -667,7 +667,9 @@ project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_c
 `_MIX_AUDIO_FORMAT`。ラベル `[aK]`）→ `_duck_graph`（`[duckK]` へ置き換え）→ `_mix_labels`（amix）→
 `_normalize_tail`（測定フィルタか正規化 → aresample → alimiter）。loop の補助（`_build_aloop_filter`・
 `_loop_body_bounds`・`_loop_trim_duration`）も同じ所。**部品の文字列と並び順はコマンドの一部**なので、
-段を足すとき（系列の測定で最後のミックスを置き換えるなど）も既存の段の出力を変えないこと。
+段を足すときも既存の段の出力を変えないこと。系列の測定（`p.audit(source=)`。`project._stem_measure_dir` に
+書き出し先のフォルダを置いた間だけ）は `_duck_graph` の後で `_mix_labels`・`_normalize_tail` の代わりに
+`_stem_taps` を置き、出力ラベルのリスト（BGM 役 `[stem_bed]`・前景 `[stem_fg]`）を返す（§5「音の実測」）。
 
 ### 音声の素材選択と表示尺は別にトリムする
 
@@ -752,6 +754,33 @@ project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_c
 - ピークの多い素材を大きく持ち上げると、リミッターが削る分だけ統合ラウドネスが目標より
   低くなる（実測: TTS の声＋BGM を +8.8dB、ピークを最大 5dB 抑えて -14.46 LUFS）。
   **補正の再測定はしていない**（仕様は「target − 測定値」の一定増幅）。
+
+### 音の実測（`p.audit(source=)`。`loudness.py`・`audit.py` の `_audit_audio_measured`）
+
+- **render の外**（`p.audit(source=…)` を呼んだときだけ）で測る。dry_run の収集経路には載せない。source なしの
+  `p.audit()`・`render(strict=True)` は系列の JSON を読まず ffmpeg も起動しない（JSON の有無で指摘が変わらない。
+  `tests/test_audio_measure.py` が測定の関数を差し替えて見張る）。linear の測定パスと JSON は変えていない。
+- `audit_project(project, *, transparent=False, source=None)` が計画の点検の後・`_finish`（levels）の前に
+  `_audit_audio_measured(project, source, findings)` を呼ぶ: ①`loudness._measure_source`（source の音声に
+  `loudnorm=print_format=json`。毎回・鍵なし。無い → FileNotFoundError、音声が無い → ValueError）
+  ②`loudness._ensure_stems`（系列。BGM 役か前景が無ければ測らず None）。
+- **系列の測定は `_build_stem_measure_cmd`**: `_build_loudness_measure_cmd` と同じく音声を持つ Object だけにして
+  `_build_ffmpeg_cmd` を `_stem_measure_dir` を置いて呼ぶ（音声グラフを組み直さない）。`audiograph._stem_taps` が
+  duck の後の枝を `filters.audio._is_bed` で2組に分け、組ごとに（2本以上なら `amix=normalize=0` →）
+  `ebur128=metadata=1:framelog=quiet,ametadata=mode=print:key=lavfi.r128.M:file=<フォルダ>/<組>.txt`。
+  両方を -map して `-vn -f null -t 総尺 -`。正規化の前を測る。
+- **鍵**（`_stems_key`）: 書き出し先を固定の印 `<STEMS_DIR>` にして組んだコマンド（`-i` の直後は `_src_signature`）＋
+  `_STEMS_VER`。しきい値は入れない。dry_run の後でも render の後でも、素材の置き場所が違っても同じ鍵。
+  JSON は `__cache__/artifacts/loudness/stems_<鍵>.json`（`{"ver", "dt": 0.1, "bed": [M…], "fg": [M…]}`。
+  コマ番号 = pts_time / 0.1 の四捨五入、書き出されないコマは null）。作り直しに全編の音声パスが要るので命中
+  ガードを置き（`_read_stems` が形・版を検証、壊れていれば測り直す）、命中したら `cache._touch_hit`。
+  書き込みは `_atomic_write_text`、作業フォルダ `__cache__/work/stems_<鍵>/` は読んだ後に消す。
+  入力（チェックポイントなど render で作る生成物）が無ければ RuntimeError で「先に render する」と案内する。
+  **測り方（グラフの分け方・ebur128 の設定・JSON の形）を変えたら `_STEMS_VER` を上げる。**
+- 判定（`audit._stem_balance`）: 先頭 0.4 秒を除くコマで、R = 前景 M の P95、前景が鳴る ＝ M ≥ R − 20、
+  BGM が鳴る ＝ M ≥ R − 50。両方鳴るコマの差の中央値 < `bgm_under_voice`（既定 6）で bgm-under-voice（区間は
+  `_weakest_window`: 両方鳴るコマが 20 以上の 10 秒の窓のうち差の中央値が最小。総尺が 10 秒以下なら全体）。
+  LRA > `lra_max`（既定 10）で loudness-range。audio-balance は必ず1件。
 
 ### `loop(crossfade=…)` は減衰を避けて周を重ねる（`filters/audio.py` の `_loop_crossfade_graph`）
 
@@ -1886,7 +1915,8 @@ ffmpeg も PIL も走らない）なので検査から呼んで安全。**ここ
   `Project.audit` の表に足す**（`tests/test_audit_readability.py` が見張る）。表示の1行は
   `format_finding`（`format_report` と strict の2か所が使う）。
 - `configure(audit=)` の検証と足し込みは `audit._merge_rules` の1か所（キーは `levels` と、規則を入れた
-  段が `_DEFAULT_RULES` に足した数だけ。今は `min_show`・`unread_cps`・`unread_min_chars`・`text_gap`）。値は `Project._audit_rules` に置き、
+  段が `_DEFAULT_RULES` に足した数だけ。今は `min_show`・`unread_cps`・`unread_min_chars`・`text_gap`・
+  `bgm_under_voice`・`lra_max`）。値は `Project._audit_rules` に置き、
   出力にも鍵にも入れない（属性 `audit` に setattr すると `p.audit()` を潰すので configure が先に取り出す）。
 - **字の項目は `_text_items` の1か所で作る**（text・subtitles の .srt / .vtt の行・karaoke の行
   （`_text_spec["cues"]`）・text_image・`obj.part(text=)`）。読み上げる字の印は `_text_spec["spoken"]`

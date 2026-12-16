@@ -8198,6 +8198,87 @@ ALL_TESTS += [
 ]
 
 
+# --- audio M3: 音の実測 p.audit(source=) のエラー ---
+
+def _audio_measure_dir():
+    """音の実測の check の作業フォルダ（cwd を移す。__cache__ は cwd 相対）"""
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg / ffprobe が無い環境")
+    return tempfile.mkdtemp(prefix="sv_audio_measure_")
+
+
+def _audio_measure_noise(path, seconds, seed):
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                    "-i", f"anoisesrc=d={seconds}:c=pink:a=0.2:seed={seed}",
+                    "-ac", "2", "-ar", "48000", path], check=True)
+    return path.replace("\\", "/")
+
+
+def check_audit_source_missing():
+    """p.audit(source=): source が無い → FileNotFoundError"""
+    tmpdir = _audio_measure_dir()
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmpdir)
+        return _expect_raise(lambda: Project().audit(source="no_such_out.mp4", quiet=True),
+                             FileNotFoundError, ("source", "no_such_out.mp4"))
+    finally:
+        os.chdir(cwd)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        activate(None)
+
+
+def check_audit_source_without_audio():
+    """p.audit(source=): source に音声ストリームが無い → ValueError"""
+    tmpdir = _audio_measure_dir()
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmpdir)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                        "-i", "color=c=black:s=32x32:d=1:r=10", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p", "silent.mp4"], check=True)
+        return _expect_raise(lambda: Project().audit(source="silent.mp4", quiet=True),
+                             ValueError, ("source", "音声ストリーム"))
+    finally:
+        os.chdir(cwd)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        activate(None)
+
+
+def check_audit_source_stem_inputs_missing():
+    """p.audit(source=): 系列の測定の入力（render で作る生成物）が無い → RuntimeError（先に render）"""
+    tmpdir = _audio_measure_dir()
+    cwd = os.getcwd()
+    try:
+        os.chdir(tmpdir)
+        voice = _audio_measure_noise(os.path.join(tmpdir, "voice.wav"), 8, 1)
+        a = _audio_measure_noise(os.path.join(tmpdir, "a.wav"), 4, 2)
+        b = _audio_measure_noise(os.path.join(tmpdir, "b.wav"), 4, 3)
+        with open(os.path.join(tmpdir, "v.py"), "w", encoding="utf-8") as f:
+            f.write(f"from scriptvedit import *\nv = Object('{voice}')\nv.time(8)\n")
+        with open(os.path.join(tmpdir, "b.py"), "w", encoding="utf-8") as f:
+            f.write("from scriptvedit import *\n"
+                    f"bgm = audio_sequence('{a}', '{b}', crossfade=0.5) <= loop()\n"
+                    "bgm.time(8)\n")
+        p = _mk_project()
+        p.layer(os.path.join(tmpdir, "v.py"), priority=0)
+        p.layer(os.path.join(tmpdir, "b.py"), priority=1)
+        p.render("out.mp4", dry_run=True)
+        return _expect_raise(lambda: p.audit(source=voice, quiet=True),
+                             RuntimeError, ("系列の測定の入力", "先に p.render"))
+    finally:
+        os.chdir(cwd)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        activate(None)
+
+
+ALL_TESTS += [
+    ("audit(source=) source が無い", check_audit_source_missing),
+    ("audit(source=) source に音声が無い", check_audit_source_without_audio),
+    ("audit(source=) 系列の入力が無い", check_audit_source_stem_inputs_missing),
+]
+
+
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):
     """各エラーケースを pytest 経由で検証する（失敗時はメッセージを表示）

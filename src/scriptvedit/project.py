@@ -188,6 +188,9 @@ class Project:
         # normalize_audio(mode="linear") の測定パス（音声だけ・全編・null 出力）を
         # 組んでいる間だけ True（loudness.py の _build_loudness_measure_cmd）
         self._loudness_measure_render = False
+        # p.audit(source=) の系列の測定（BGM 役の合計と前景の合計のコマごとの M）を組んでいる間だけ
+        # ametadata の書き出し先のフォルダ（loudness.py の _build_stem_measure_cmd）。ほかは None
+        self._stem_measure_dir = None
         # linear の増幅量 (dB)。実レンダで測定してから本レンダ・音声レグを組む。
         # None のまま main を組むのは dry_run だけ（増幅量は表記で置く）
         self._linear_gain_db = None
@@ -1538,7 +1541,7 @@ class Project:
         render() が audit へ渡し、text-no-decoration の格下げを止めるのに使う。"""
         return bool(self._resolve_output_format(output_path)["alpha"])
 
-    def audit(self, *, strict=False, quiet=False):
+    def audit(self, *, strict=False, quiet=False, source=None):
         """動画の品質lint。findings のリストを返す（レンダはしない）。
 
         過去の人間レビュー由来のチェック（文字サイズ・縁取り、BGMの
@@ -1551,13 +1554,22 @@ class Project:
         あるものだけ start・end（タイムラインの秒）・ref（名札の ID）・part（部品名）・
         data（字数・秒・基準など）が付く。code ごとの重さと規則の数は
         configure(audit={"levels": {code: 'warning'|'info'|'off'}, "min_show": 秒}) で変える。
+
+        source: 書き出した動画のパス（例 "out.mp4"）。渡すと計画の点検の後に音の実測を足す
+        （bgm-under-voice・loudness-range・audio-balance）。source の音声の統合・true peak・LRA は
+        毎回測り、BGM 役と前景の系列（本レンダと同じ音声グラフで別々に流したコマごとの M）は
+        __cache__ に控えて2回目から読む。None（既定）は測定の JSON を読まず ffmpeg も起動しない。
+        strict=True は実測の warning でも止まる。FileNotFoundError: source が無い。
+        ValueError: source に音声が無い・読めない。RuntimeError: 系列の測定の入力（チェックポイントなど）が
+        無い（先に render する）。系列を測るときは quiet=True でも測定の開始を1行 print する
+        （normalize_audio(mode="linear") の測定と同じ扱い。quiet はレポートだけを抑える）。
         """
         from importlib import import_module as _import_module
         _sva = _import_module("scriptvedit.audit")
         # objects 未解決（layer登録のみ）なら dry_run で解決してから検査する
         if not self.objects and self._layer_specs:
             self.render("__audit__.mp4", dry_run=True)
-        findings = _sva.audit_project(self)
+        findings = _sva.audit_project(self, source=source)
         if not quiet:
             print(_sva.format_report(findings))
         if strict:
@@ -2119,7 +2131,10 @@ class Project:
         # 音声グラフは本レンダと同一のまま、正規化チェーンの代わりに測定フィルタを
         # 付けて null へ出す。出力パスは "-"（拡張子から形式を決めない）
         measure = bool(self._loudness_measure_render)
-        if measure:
+        # 系列の測定（p.audit(source=)。loudness.py）: 同じ音声グラフの最後の amix の代わりに、
+        # BGM 役と前景の2組を別々に ebur128 で測って null へ出す（audiograph._stem_taps）
+        stems = self._stem_measure_dir
+        if measure or stems is not None:
             fmt = {"kind": "measure", "alpha": False, "has_audio": True,
                    "output_path": output_path}
         else:
@@ -2128,7 +2143,7 @@ class Project:
 
         # 音声レグ（並列レンダ）・測定パス: 映像は-mapしないため、全尺キャンバスの
         # 生成コストを避けてダミーの極小入力に差し替える（入力indexは維持）
-        audio_only = bool(self._audio_only_render) or measure
+        audio_only = bool(self._audio_only_render) or measure or stems is not None
 
         # 背景入力（alpha出力時は透明キャンバス）
         if audio_only:
@@ -2173,7 +2188,7 @@ class Project:
         # 入力構築の段で fmt["has_audio"] を見て決めてある）。構築だけして
         # -map しないと、loudnorm 等の終端が未接続になり ffmpeg が EINVAL で落ちる。
         audio_parts, audio_out = _build_audio_graph(
-            self, audio_objects, audio_input_map, fmt, measure)
+            self, audio_objects, audio_input_map, fmt, measure, stems=stems)
         filter_parts.extend(audio_parts)
 
         # 出力前の映像後処理（draft縮小・GIFパレット生成）
@@ -2234,14 +2249,16 @@ class Project:
             if not audio_only:
                 cmd.extend(["-map", video_map])
             if use_audio:
-                cmd.extend(["-map", audio_out])
+                # 系列の測定は組ごとの出力（BGM 役・前景）を両方 -map する
+                for label in (audio_out if isinstance(audio_out, list) else [audio_out]):
+                    cmd.extend(["-map", label])
 
         if meta_idx is not None:
             cmd.extend(["-map_metadata", str(meta_idx)])
 
         # --- 出力形式ごとのエンコード指定 ---
-        if measure:
-            # 測定パス: 何も書かない null 出力。部分レンダでも窓を切らず全編を測る
+        if measure or stems is not None:
+            # 測定パス・系列の測定: 何も書かない null 出力。部分レンダでも窓を切らず全編を測る
             # （どの区間を書き出しても同じ増幅量になるように）
             cmd.extend(["-vn", "-f", "null", "-t", str(self.duration), output_path])
             return cmd

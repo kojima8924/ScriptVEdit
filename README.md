@@ -181,8 +181,22 @@ max(12px × 高さ/1080, 0.5 × 小さい方の size) より狭い（重なり�
 全体を1区間にする `segment-whole`、場面の頭がコマの格子に乗っていない `scene-off-grid`、区間の頭を
 またいで映る時間に依る Object の `segment-straddler`（→「段階的な書き出し」節）。code ごとの重さと規則の数は
 `p.configure(audit={"levels": {"text-too-brief": "off"}, "min_show": 1.5, "unread_cps": 8,
-"unread_min_chars": 20, "text_gap": 12})` で変える
+"unread_min_chars": 20, "text_gap": 12, "bgm_under_voice": 6, "lra_max": 10})` で変える
 （levels は全 code に効き、strict と render の要約にも効く。`audit=None` で既定へ戻す）。
+
+書き出した後に `p.audit(source="out.mp4")` と呼ぶと、計画の点検の後に**音の実測**を足す
+（source なしの `p.audit()` と `render(strict=True)` は測定の結果を読まず ffmpeg も起動しない）。
+source の音声の統合ラウドネス・true peak・LRA を毎回測り、BGM 役（`duck_under`・`loop`・`mute` を持つ音声）の
+合計と前景の合計を本レンダと同じ音声グラフで別々に流して、0.1 秒ごとの瞬時ラウドネス M（先頭 0.4 秒を除く）を
+比べる。前景が鳴る ＝ 前景 M ≥ R − 20、BGM が鳴る ＝ BGM M ≥ R − 50（R は前景 M の P95。正規化の前を測るので
+絶対値では切らない）。両方鳴るコマの「前景 M − BGM M」の中央値が `bgm_under_voice`（既定 6 dB）未満なら
+`bgm-under-voice`（warning。区間は差の中央値が最小の 10 秒、BGM 役が1つなら `ref`、`data` は
+`value`・`limit`・`p10`・`p90`）。source の LRA が `lra_max`（既定 10 LU）を超えれば `loudness-range`（info）。
+まとめの `audio-balance`（info。`data` は `integrated`・`true_peak`・`lra`・`bed_ratio`（前景が鳴るコマのうち
+BGM も鳴る割合）・`median`・`p10`・`p90`）は必ず1件出る。BGM 役か前景が無ければ差は測らない。
+系列は `__cache__/artifacts/loudness/stems_<鍵>.json` に控え、2回目としきい値の変更では測り直さない
+（チェックポイントなど系列の入力が無いと RuntimeError で「先に render する」と案内する）。
+`strict=True` は実測の warning でも止まる。
 
 ```
 python -m scriptvedit describe --format md   # 全機能のカタログ（40 Effect / 101 Expr）
@@ -2385,6 +2399,7 @@ watch("main.py", out="out.mp4", interval=0.5, max_cycles=None)
 # 品質lint（レンダ前チェック。人間レビュー由来のルール集）
 findings = p.audit()              # レポートをprintし findings のリストを返す
 p.audit(strict=True)              # warningが1件でもあればRuntimeError（CI向け）
+p.audit(source="out.mp4")         # 書き出した後: 音の実測（語りの下で BGM が何 dB 下か・LRA）を足す
 ```
 
 - `p.inspect()` はレイヤーを実行しない。`render()`（`dry_run=True` でよい）か `p.audit()` の前に
@@ -2418,6 +2433,9 @@ p.audit(strict=True)              # warningが1件でもあればRuntimeError（
 | `quality-hint-ignored` | info | `~` 品質ヒントを付けたが、その op に軽い代替処理が無い（通常と同じ処理になる） |
 | `web-content-uninspected` | info | Web/Canvas の内部は静的検査の対象外（`storyboard()` での目視を促す） |
 | `morph-sdf-crossfade` | warning | `morph_to`（sdf）の2枚の不透明部が重ならない、または輪郭が取れない（形が動かず、実質クロスフェードになる） |
+| `bgm-under-voice` | warning | `p.audit(source=)` のときだけ。語り（前景）と BGM 役が両方鳴るコマの「前景 M − BGM M」の中央値が 6 dB（`bgm_under_voice`）未満。区間は差の中央値が最小の 10 秒 |
+| `loudness-range` | info | `p.audit(source=)` のときだけ。source の LRA が 10 LU（`lra_max`）を超える |
+| `audio-balance` | info | `p.audit(source=)` のときだけ。音の実測のまとめ（統合・true peak・LRA・BGM が鳴る割合・差の中央値と P10・P90）。必ず1件 |
 | `cue-approx` | info | `say.at("語")` の語の時刻が近似（漢字・英数字の途中など。`readings={"語": "よみ"}` で読みを仮名にすると確実）。同じ語りの同じ語は1件にまとめる。キャッシュから再生したレイヤー（`cache="use"` / `"auto"`）の語は、`cache="make"` のときメタに控えた語と秒で出す |
 
 文字の4項目（`text-too-small` / `text-no-decoration` / `text-overflow` / `font-missing-glyph`）は `text()` 系に加えて
