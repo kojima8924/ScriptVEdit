@@ -24,7 +24,8 @@ import concurrent.futures as _futures
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.cache import _file_fingerprint, _layer_cache_encode_args, _layer_cache_paths
 from scriptvedit.filters.video import _build_input_args, _build_overlay_chain
-from scriptvedit.nametags import _meta_cues, _meta_rows, layer_cues, layer_rows
+from scriptvedit.nametags import _layer_objects, _meta_cues, _meta_rows, layer_cues, layer_rows
+from scriptvedit.wheremap import _meta_scenes, layer_scenes, layer_where
 from scriptvedit.objects import Object, _register_object
 from scriptvedit.plugins import _EFFECT_PLUGINS
 from scriptvedit.timeline import _AnchorMarker, _anchor_refs
@@ -235,6 +236,8 @@ def _load_cached_layer(project, spec):
     meta = cache_meta if isinstance(cache_meta, dict) else {}
     project._layer_cache_rows[id(cached_obj)] = _meta_rows(meta.get("nametags"))
     project._layer_cache_cues[id(cached_obj)] = _meta_cues(meta.get("cues"))
+    # 時刻表の場面の行も控えから出す（このレイヤーの with scene(...) は実行されないため）
+    project._layer_cache_scenes[id(cached_obj)] = _meta_scenes(meta.get("scenes"))
     filename = spec["filename"]
     audio_sources = project._layer_audio_sources.get(filename, [])
     unknown_audio_sources = project._layer_unknown_audio_sources.get(filename, [])
@@ -305,13 +308,23 @@ def _nametag_meta(project, spec_index):
 
     "nametags": nametags.layer_rows（Object ごとの生の行。開始秒とレンダの尺つき。自動の葉は
     再生のときに rows が数え直す）、"cues": nametags.layer_cues（say.at("語") の語・精度・解いた
-    秒・持ち主のこのレイヤーの行の添字）。
+    秒・持ち主のこのレイヤーの行の添字）。行には "where"（wheremap.layer_where。時刻表の矩形・
+    動きの区間・鳴っている区間・部品・コマ）も足し、"scenes"（wheremap.layer_scenes。このレイヤーの
+    場面の行）も控える。
     再生（_load_cached_layer）はここから行と語を出す。鮮度の判定には使わない（どちらも
     出力に効かない。名札・語の書き方で鍵を変えない）。_render_layer_to_cache が、レイヤーの
     時刻を解いた後（_resolve_anchors の後）に呼ぶ。
     """
-    return {"nametags": layer_rows(project, spec_index),
-            "cues": layer_cues(project, spec_index)}
+    rows = layer_rows(project, spec_index)
+    # 時刻表（review W）の矩形・動きの区間・鳴っている区間・部品を行に控える（再生した
+    # レイヤーの行は控えから出す。控えの無い古いメタは unknown）。鍵・鮮度には使わない
+    for raw, where in zip(rows, layer_where(project, _layer_objects(project, spec_index))):
+        raw["where"] = where
+    meta = {"nametags": rows, "cues": layer_cues(project, spec_index)}
+    if spec_index < len(project._layers):
+        start, end, _ = project._layers[spec_index]
+        meta["scenes"] = layer_scenes(project, start, end)
+    return meta
 
 
 def _collect_cache_cmds(project):

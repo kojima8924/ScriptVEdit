@@ -702,6 +702,7 @@ signatureベースでキャッシュの安全性を保証。保存点はRAA+FSP�
 動画もこの最後の1枚まで映る（以前は1枚短く、その1枚だけ背景が見えた。隠すために同じ絵の静止画を
 敷く必要はもう無い）。そのため **`time()` で順に並べた境目の1枚には、前の Object と次の Object の
 両方が映る**（焼かない Effect・静止画は以前からこの挙動。後の Object が上に重なる）。
+ただし境目の秒が浮動小数で格子に乗らないとき（10fps の 0.7 秒など）は、その1枚は後の Object だけになる。
 後の絵が前の絵を覆わない並び（小さい絵・透過のある絵が続く）で前の絵を1枚も残したくないときは、
 前の Object の尺を1フレーム縮める（`time(d - 1/fps)`）。
 並列レンダのチャンク境界でも同じ閉区間と開始時刻の丸めを使い、終端の1枚を保つ。
@@ -1003,6 +1004,45 @@ col.part("表", (120, 200, 900, 640), at=col.starts[3], until=col.starts[4],
   `nametags.object_rows(p)`、`say.at("語")` の語の記録（持ち主の行の ID・秒・精度）は `nametags.cues(p)`。
   `p.layer(..., cache="use")` / `"auto"` でキャッシュから再生したレイヤーも、`cache="make"` のときメタに
   控えた行と語から出す（控えの無い古いキャッシュのレイヤーは行を出さない。`cache="make"` で作り直すと出る）
+
+### 時刻表（p.timetable()）
+
+「どのコマの・どこに・どの名札が映っているか」を JSON にする。毎回、内部の dry_run（`render_key()` と
+同じ入り方）でタイムラインを解いてから計算し、dict を返す（何も生成しない。名札・部品と同じく
+**どの鍵にも入らず**、出力のコマンドも変えない。cold / warm・実レンダの後で同じ表になる）。
+
+```python
+p.render("out.mp4")
+table = p.timetable("out.mp4.timetable.json")   # path を渡すと JSON（UTF-8・LF）を原子的に書く
+for o in table["objects"]:
+    print(o["id"], o["f0"], o["f1"], o["rect"]["q"] if o["rect"] else "-")
+```
+
+- 形式名は `scriptvedit.timetable/1`。最上位は `format`・`source`（`width`・`height`・`fps`・`frames`・
+  `window`（常に全編で `None`））・`objects`・`scenes`・`cues`・`markers`・`segments`（今は空）
+- `objects` の行（作った順）: `id`・`auto`・`sig`・`scene`・`screen`（場面の中で画面に固定）・`site`・`info`・
+  `kind`・`z`（重ねる順。0 が一番下）・`f0` / `f1`（映る最初と最後のコマ）・`rect`・`moving`・`sound`・`parts`
+- コマは Project の fps のコマ番号。`f0` / `f1` は overlay の enable と同じ丸めで、境目が格子に乗れば
+  その1枚は前後の両方に入る（終わりは ffmpeg と同じ浮動小数で比べるので、10fps の 0.7 秒のように
+  double で格子に乗らない終わりのコマは入らない）。`time()` の無い Object は頭から映り（開始が後でも
+  最初の絵が頭から映る）、画像・字は全編、動画（素材も `stills()`・`frames()`・図も）は映像の終わりで消えるので、`f1` はそこまで。
+  `time(d)` で素材より長く伸ばした動画も、映像（と音声の終わりまでの保持）が尽きたコマで消える
+  （`stills()`・`frames()` は伸ばした分も最後の絵が映る）
+- `rect` は `{"q": 精度, "keys": [[f, x0, y0, x1, y1], …]}`（画面の px・小数1桁。キーの間は線形、
+  動かなければ1点）。`q` は `exact`（寸法が分かり配置が定数）・`approx`（move / scale の式・shake（振れ幅で
+  広げる）・回転・影・終端フレーム Effect（元の絵の箱）・カメラつきの場面のメンバー・`reverse()` など映像の終わりのコマを
+  近似で求めた動画（`f1` に ±1 の誤差がありうる））・`unknown`（drawtext 系と
+  寸法の宣言の無い生成物。keys は空）。映像の無い Object は `rect`・`z` が `None`
+- `moving` は矩形が変わる区間、`sound` は音声が鳴っている区間（`mute(db=None)` の無音を引く）。どちらも
+  `[[f0, f1], …]`
+- `parts` は `obj.part()` の表に `f0` / `f1` と `rect` を足したもの。rect は元の画素を中身の箱へ線形に写す
+  （resize・scale・move・色・不透明度・時間の op だけの Object。ほかは Object の矩形へ落とす。時間系の
+  Effect つきは部品の秒を使わず Object の全区間）
+- `scenes` の行: `id`・`info`・`f0`・`f1`・`world`・`zoom`（`[最小, 最大]` の倍率）・`moves`（カメラの動きの
+  区間）。`cues` は `say.at("語")` の語（`ref`・`word`・`nth`・`f`・`precision`）、`markers` は `{f, label}`
+- 章ごとに書き出す場合は `scriptvedit.wheremap.concat([("c1", t1), ("c2", t2)], segments=None)` で
+  1本の表にする（ID に「接頭辞/」、コマと `z` をずらす）
+- `p.inspect()` のテキストと HTML にも、Object ごとに名札の ID が出る
 
 ### compute（タイムライン外素材生成）
 

@@ -75,6 +75,7 @@ project_method	Project.render_key	Project.render_key(self, output_path, *, draft
 project_method	Project.scene	Project.scene(self, name, duration=None, *, size=None, info=None)
 project_method	Project.storyboard	Project.storyboard(self, out_path, *, cols=4, interval=None, source=None, timeout=600)
 project_method	Project.thumbnail	Project.thumbnail(self, at, out, *, timeout=600, source=None)
+project_method	Project.timetable	Project.timetable(self, path=None)
 class	Scene	Scene(project, name, duration=None, *, size=None, info=None)
 method	Scene.at	at(self, sec)
 method	Scene.screen	screen(self, obj, on=None, anchor='center')

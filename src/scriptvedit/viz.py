@@ -11,7 +11,8 @@
     エフェクト / 予想キャッシュ）を文字列で返す。
 
 どちらも render 前（レイヤー未実行）の Project ではレイヤー登録情報のみを、
-render / dry_run 実行後は全オブジェクト情報を表示する。
+render / dry_run 実行後は全オブジェクト情報を表示する。実行後は Object ごとに名札の ID
+（nametags.object_rows の行の ID。自動の「文脈/種類#n」も）を添える（review W）。
 Project の「値」属性は getattr でフォールバックする（未実行 Project でも壊れないため）が、
 scriptvedit 本体の**規則**（チェックポイント計画・キャッシュパス）は
 viz 側で再実装せず、本体のヘルパー／Project メソッドをそのまま呼ぶ。
@@ -30,6 +31,7 @@ import warnings
 
 from scriptvedit.cache import _is_cache_artifact_path
 from scriptvedit.filters.audio import _mute_regions
+from scriptvedit.nametags import object_rows
 from scriptvedit.timeline import Pause, _AnchorMarker, _ScenePad, _when_label
 
 __all__ = ["render_timeline", "report_text"]
@@ -183,7 +185,27 @@ def _classify_item(item):
     return "object"
 
 
-def _item_row(item, project):
+def _tag_labels(project):
+    """Object の id → 名札の ID（nametags.object_rows の行の ID。自動の ID を数え直さない）。
+
+    キャッシュから再生したレイヤーの動画は、控えの行の ID を「, 」でつないだもの。
+    行を作れなければ警告して空（検査は部分表示に落とす）。
+    """
+    labels = {}
+    try:
+        for obj, rep, row in object_rows(project):
+            if obj is not None:
+                labels[id(obj)] = row["id"]
+            elif rep is not None:
+                prev = labels.get(id(rep))
+                labels[id(rep)] = row["id"] if prev is None else f"{prev}, {row['id']}"
+    except _COLLECT_ERRORS as e:
+        warnings.warn(f"名札の行を作れませんでした: {type(e).__name__}: {e}")
+        return {}
+    return labels
+
+
+def _item_row(item, project, tags=None):
     """1アイテムを表示用 dict に変換（anchor は None を返し、レイヤー側で収集）"""
     kind = _classify_item(item)
     if kind == "anchor":
@@ -210,6 +232,7 @@ def _item_row(item, project):
             "advance": True,
             "video_deleted": False, "audio_deleted": False,
             "web_name": None,
+            "tag": None,
         }
     src = getattr(item, "source", "?")
     try:
@@ -243,6 +266,7 @@ def _item_row(item, project):
         "video_deleted": getattr(item, "_video_deleted", False),
         "audio_deleted": getattr(item, "_audio_deleted", False),
         "web_name": getattr(item, "_web_name", None),
+        "tag": (tags or {}).get(id(item)),
     }
 
 
@@ -285,6 +309,8 @@ def _collect(project):
 
     layers = []
     covered = [False] * len(objects)
+    # 名札の ID（review W で p.inspect() につなぐ。レイヤーを実行した後だけ）
+    tags = _tag_labels(project) if executed else {}
 
     if executed:
         # 実行後: _layers の範囲を spec と突き合わせてオブジェクトを収集
@@ -302,7 +328,7 @@ def _collect(project):
                 if _classify_item(item) == "anchor":
                     layer_anchors.append(getattr(item, "name", "?"))
                     continue
-                row = _item_row(item, project)
+                row = _item_row(item, project, tags)
                 if row is not None:
                     rows.append(row)
             layers.append({
@@ -337,7 +363,7 @@ def _collect(project):
         if _classify_item(item) == "anchor":
             leftover_anchors.append(getattr(item, "name", "?"))
             continue
-        row = _item_row(item, project)
+        row = _item_row(item, project, tags)
         if row is not None:
             leftover_rows.append(row)
     if leftover_rows or leftover_anchors:
@@ -463,6 +489,7 @@ def report_text(project):
             rows.append([
                 os.path.basename(layer["filename"]),
                 _MEDIA_LABELS.get(row["media_type"], row["media_type"]),
+                row["tag"] or "-",
                 row["label"],
                 _fmt_t(row["start"]),
                 _fmt_t(end),
@@ -474,7 +501,7 @@ def report_text(project):
                 "; ".join(flags) or "-",
             ])
         out.extend(_text_table(
-            ["レイヤー", "種別", "ソース", "開始", "終了", "長さ",
+            ["レイヤー", "種別", "名札", "ソース", "開始", "終了", "長さ",
              "Transform", "Effect", "Audio", "保存点", "備考"], rows))
         out.append("")
 
@@ -664,6 +691,8 @@ def _bar_tooltip(row):
         lines.append("pause（非描画・時間のみ占有）" if row["kind"] == "pause"
                      else f"{row['label']}（非描画・シーン末尾の自動パディング）")
     else:
+        if row.get("tag"):
+            lines.append(f"名札: {row['tag']}")
         lines.append(f"ソース: {row['source']}")
         type_label = _MEDIA_LABELS.get(row["media_type"], row["media_type"])
         if row["from_cache"]:
@@ -715,7 +744,8 @@ def _bar_html(row, total):
         cls = "cachelayer"
     classes = f"bar {_esc(cls)}" + (" unknown" if unknown else "")
     end = None if unknown else start + float(row["duration"])
-    text = f"{_esc(row['label'])} <small>{_fmt_t(start)}–{_fmt_t(end)}s</small>"
+    name = row["tag"] or row["label"]
+    text = f"{_esc(name)} <small>{_fmt_t(start)}–{_fmt_t(end)}s</small>"
     cp = f"<span class='cp'>◆{len(row['save_ops'])}</span>" if row["save_ops"] else ""
     tip = _esc(_bar_tooltip(row))
     return (f"<div class='{classes}' style='left:{left:.4f}%;width:{width:.4f}%'"

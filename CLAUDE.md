@@ -71,7 +71,7 @@ plugin / project_method / transform。
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
 - `effects`(40) / `transforms`(8) / `audio_effects`(8) / `factories`(53) /
-  `objects`(20) / `object_methods`(12) / `project_methods`(15) / `expr`(101) / `plugins`(3)
+  `objects`(20) / `object_methods`(12) / `project_methods`(16) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
 組み立て役を返すファクトリ（annotate / chart / flow_graph / flow_tree / geomap / glint / globe /
@@ -617,6 +617,9 @@ Effect は2種類ある。
   これに揃った（以前は焼いた動画が1枚短く、境目は後ろの Object だけだった。live の Effect と
   静止画は元からこの挙動）。後ろが前を覆わない並びでは前の絵が1枚重なって見える。
   README の「表示の窓と境目の1枚」に利用者向けの説明がある。
+  **但し書き**: enable の t は「コマ × av_q2d(1/fps)」の浮動小数なので、境目が double で格子に乗らないとき
+  （10fps の 0.7 秒: 7 × 0.1 = 0.7000000000000001 > 0.7）は「開始 + 尺」のコマが窓の外になり、前の Object の
+  最後のコマは映らない（後ろの Object だけ）。時刻表（`wheremap._last_frame`）もこの比べ方で数える。
   並列チャンクの枝刈りも enable と同じ fps 丸め・閉区間で判定し、境界の1枚を落とさない。
 - **`compute()` はこの対象外**（生成物の `length()` が1フレーム伸びると、`time()` の
   既定尺と後続の並びが動くため）。
@@ -1637,7 +1640,7 @@ segments → parallel の一方向で、逆向きにしない）。
   自作の図からは `fk.build(parts=[obj.part() のキーワード引数の dict, …])` が Object を作った後に
   `obj.part(**d)` を順に呼ぶだけ（params・鍵に入れない）。chart などの図の build() は parts を
   受けないので、戻り値の Object に `obj.part()` を呼ぶ（annotate は札を `label1`… の part として申告する）。
-- viz（`p.inspect()`）にはまだ名札を出さない（review の W で時刻表と一緒に `nametags.object_rows` をつなぐ）。
+- viz（`p.inspect()`）は Object ごとに名札の ID を添える（`viz._tag_labels` が `nametags.object_rows` を読む。review W）。
 
 ### カメラ（scene の world・zoom・screen。`camera.py`・`timeline.py`・`filters/video.py`）
 
@@ -1714,6 +1717,53 @@ segments → parallel の一方向で、逆向きにしない）。
   4隅・world の外の α・傾いた面の screen(on=)・部分 / 並列 / cold / warm・手前の隅の camera-upscale）・`tests/test_cue.py` の
   `test_camera_move_cue_*`（語を動かす・同じ時刻の書き方・repr）と test141・test145（screen(on=)）・test146（傾き）・
   test47（カメラでのパン&ズーム）のスナップショット。エラーは `check_camera_tilt_*`。
+
+### 時刻表（`p.timetable()`。`wheremap.py`。review W）
+
+- `p.timetable(path=None)` は毎回 `render("__timetable__.mp4", dry_run=True)`（render_key と同じ入り方）の後に
+  `wheremap.build(project)` を呼び、形式 `scriptvedit.timetable/1` の dict を返す（path は `_atomic_write_text`・LF）。
+  列は T23（docs/plan/area_review.md §3）。**名札・部品・時刻表はどの鍵にも入れない**（コマンド・スナップショット・
+  並列レンダの控え・図の画素は1バイトも変わらない。`tests/test_timetable.py` が render_key を見張る）。
+- `wheremap.py` は project を第1引数に取る自由関数（SCC の外。import するのは project.py・layercache.py）。
+  **本体の規則を再実装しない**: 行と ID は `nametags.object_rows`、位置は `_plan_placement` の `_Placement.box_at`、
+  寸法は `_placed_base_dims`（生成物は `_generated_dims`。probe しない）と `_effect_ctx(trace=…)`（Effect ごとの
+  寸法の移り変わり。trace はフィルタを変えない）、重ねる順 z は `filters/video._overlay_steps`（`_build_overlay_chain`
+  と同じ段。合成のループはこの関数の段を順に組む）、カメラは `Camera.rect_to_screen`・`moves`・`min_zoom` / `max_zoom`、
+  鳴っている区間は `_sounding_intervals`、区分線形の式の頂点は `expr_scan._pl_pieces`。
+- 焼いた Object は浅い複製に焼く前の素材（`_audio_source`。web は `_web_source`）と op（`_pre_checkpoint_ops`）を
+  戻して計画する（`_planning_copy`）。終端フレーム Effect は外して「元の絵の箱」、shake は外して振れ幅で広げる。
+- **コマの終わりは ffmpeg と同じ浮動小数で比べる**（`_last_frame`）: enable の t は「pts × av_q2d(1/fps)」なので、
+  10fps の 0.7 秒の終わりは 7 × 0.1 = 0.7000000000000001 > 0.7 で窓の外（境目の1枚は、境目が double で格子に
+  乗るときだけ前後の両方に入る）。有理数で数えるとコマ 7 を入れてしまう。開始は `_tpad_first_frame`。
+- 絵の中身の箱（`_Inner`）: scale は「寸法 × 倍率を偶数へ切り捨て、pad の中央」（`_fx_scale` の式を読む）、
+  outline は縁の幅だけ広げ、drop_shadow は影の側へ広げる（approx）、ほかで寸法を変える Effect・中身を歪める Effect
+  はフレーム全体（approx。部品は Object の矩形へ落とす）。精度 q と部品の写し方は describe の `Project.timetable` の注意。
+- `time()` の無い Object は enable が無いので頭から映る（開始が 0 より後でも tpad の `start_mode=clone` の複製で
+  最初の絵が頭から映る）。画像・字は全編、動画（素材も stills・frames・図の生成物も）は eof_action=pass で映像の
+  終わり（EOF）に消えるので、f1 は映像の最後のコマ（`_obj_frames`・`_video_eof_frame`）。`time(d)` で素材より
+  長く伸ばした動画も、素材の映像と `_video_tail_hold` の保持が尽きたコマで消える（§4.10。f1 は enable の終わりとの
+  小さい方。stills・frames・blender の生成物は伸ばした分も保持するので enable のまま）。最後のコマは「最後のコマの
+  pts × fps の四捨五入」（FFmpeg 8.0 実測。pts は tpad の複製・保持を素材の fps で数え、焼く前の元素材
+  （`_audio_source`）の映像の尺とコマの速さ（probe の `video_rate`）から trim・speed を数え上げて求める）。
+  ほかの時間系 Effect（reverse・freeze_frame・repeat）・素材の fps が Project と違うのに焼いた物・stills / frames を
+  焼いた物は尺を畳んだ近似で、±1 コマの誤差がありうるので rect の q を approx にする。`__cache__` の生成物は probe せず
+  `_generated_length`。
+- 動く物のキーは区分線形の式の頂点の前後のコマだけ、そうでない式とカメラの動きは 0.2 秒刻み（1 Object 2000 点を
+  超えたら、刻む経路は刻みを広げ、頂点の経路は両端とカメラの動きの端を残して等間隔に間引く。`_cap_frames`）。**全コマを評価しない**（keyframes 128 点・3600 秒・60fps で 1 秒以内。テストが見張る）。
+- レイヤーキャッシュの `cache='make'` のメタの各行に `where`（`wheremap.layer_where`。rect・moving・sound・部品・
+  f0 / f1）を控え、再生した行はそこから出す（コマも実行したときと同じ。控えの無い古いメタは unknown）。メタの `scenes`
+  （`wheremap.layer_scenes`。そのレイヤーの範囲に終わりのマーカー `_ScenePad` がある場面の行）も控え、再生では
+  `Project._layer_cache_scenes` から、そのレイヤーの位置に差し込む。鍵・鮮度には使わない。再生の行の z はレイヤーの
+  動画の z。**layer_where は Object ごとに例外を捕まえて警告し、その行を None（再生では unknown）にする**（時刻表は
+  出力に効かないので、検査の失敗でレイヤーキャッシュの書き出しを止めない）。
+- 重ねる順の元の並び（priority の安定ソート）は `Project._render_order()` の1か所（本レンダ・並列チャンク・
+  `wheremap._z_order` が共有）。`_Inner` は `_fx_scale`・`_fx_outline`・`_fx_drop_shadow` の式と既定値を写している
+  （あちらの docstring に「wheremap._Inner も直す」と書いてある。変えたら両方と画素のテストを）。
+- `wheremap.concat([(接頭辞, 表), …], segments=None)` は dict だけを読み、ID に「接頭辞/」、コマを前の表の総コマ数、
+  z を前の表の映像の Object の数だけずらす。章の終わりちょうどまで映る物は、一体の表では次の章の頭のコマにも入る
+  （章の書き出しにはそのコマが無い）ので、そこだけ一体の表と違う。
+- `segments` は段階的な書き出し（base M4）が入るまでは空、`source.window` は常に None（全編）。当たり判定
+  `wheremap.hit` は review R3 で足す。エラーは `tests/test_errors.py` の `check_timetable_*`。
 
 ### 検査系（viz.py / p.inspect()）は本体の規則を再実装しない
 

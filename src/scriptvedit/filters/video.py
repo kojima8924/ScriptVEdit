@@ -599,15 +599,38 @@ def _build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0):
     背景の setpts とチャンクの枝刈りは呼ぶ側に残す。
     Returns: (filter_parts, out_label)
     """
-    roles = getattr(project, "_cam_roles", None) or {}
     parts = []
     cur = base
+    for step in _overlay_steps(project, objs):
+        if step[0] == "scene":
+            _kind, sc, members, fixed = step
+            p, cur = _scene_branch(project, sc, members, input_map, cur, clip=clip, k0=k0)
+            parts.extend(p)
+            for f in fixed:
+                p, cur = _overlay_one(project, f, input_map, cur, clip)
+                parts.extend(p)
+            continue
+        p, cur = _overlay_one(project, step[1], input_map, cur, clip)
+        parts.extend(p)
+    return parts, cur
+
+
+def _overlay_steps(project, objs):
+    """合成のループ（_build_overlay_chain）が重ねる順の段の列。
+
+    段は ("one", obj)（obj を1つ重ねる）か ("scene", 場面, メンバーの列, 固定の物の列)
+    （場面の画を1枚重ね、その直後に、一番上のメンバーより下に並んでいた画面に固定の物を
+    作った順に重ねる）。カメラつきの場面が無ければ objs の順の ("one", obj) だけ。
+    時刻表（wheremap.py）が重ねる順（z）を読むのもこの関数（並びを再実装しない）。
+    """
+    roles = getattr(project, "_cam_roles", None) or {}
     last_member = {}
     if roles:
         for i, o in enumerate(objs):
             r = roles.get(id(o))
             if r is not None and r[1] == "member":
                 last_member[id(r[0])] = i
+    steps = []
     deferred = {}
     for i, obj in enumerate(objs):
         r = roles.get(id(obj)) if roles else None
@@ -624,15 +647,10 @@ def _build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0):
                 members = [o for o in objs[:li + 1]
                            if roles.get(id(o)) is not None and roles[id(o)][0] is sc
                            and roles[id(o)][1] == "member"]
-                p, cur = _scene_branch(project, sc, members, input_map, cur, clip=clip, k0=k0)
-                parts.extend(p)
-                for f in deferred.pop(id(sc), []):
-                    p, cur = _overlay_one(project, f, input_map, cur, clip)
-                    parts.extend(p)
+                steps.append(("scene", sc, members, deferred.pop(id(sc), [])))
                 continue
-        p, cur = _overlay_one(project, obj, input_map, cur, clip)
-        parts.extend(p)
-    return parts, cur
+        steps.append(("one", obj))
+    return steps
 
 
 # 場面の画を画面へ重ねる前の形式の変換（_scene_branch）
@@ -938,7 +956,10 @@ def _expr_frame_max(expr, start, dur):
 
 
 def _fx_scale(e, eff_idx, ctx):
-    """動的スケール（+ base_dims 既知時は固定サイズpad + SEGVバリア）"""
+    """動的スケール（+ base_dims 既知時は固定サイズpad + SEGVバリア）。
+
+    時刻表の中身の箱（wheremap._Inner）が同じ式・既定値を写して読む。変えたら wheremap._Inner も直すこと（寸法を偶数へ切り捨て・最大の寸法の pad の中央）。
+    """
     scale_expr = e.params.get("value", Const(1))
     u_expr = _u_expr(ctx.start, ctx.dur)
     ffmpeg_str = scale_expr.to_ffmpeg(u_expr)
@@ -1321,7 +1342,10 @@ def _fx_lens(e, eff_idx, ctx):
 
 def _fx_drop_shadow(e, eff_idx, ctx):
     """ドロップシャドウ（split→色付け+ぼかし→本体を影の上にoverlay。
-    キャンバスは影が収まるよう拡張）"""
+    キャンバスは影が収まるよう拡張）。
+
+    時刻表の中身の箱（wheremap._Inner）が同じ式・既定値を写して読む。変えたら wheremap._Inner も直すこと（dx・dy・blur の既定値と広げ方）。
+    """
     dxv = e.params.get("dx", 5)
     dyv = e.params.get("dy", 5)
     bl = e.params.get("blur", 8)
@@ -1390,7 +1414,10 @@ def _fx_tint(e, eff_idx, ctx):
 
 
 def _fx_outline(e, eff_idx, ctx):
-    """縁取り（alpha膨張ベース。色付けした複製のalphaを膨張させ本体をoverlay）"""
+    """縁取り（alpha膨張ベース。色付けした複製のalphaを膨張させ本体をoverlay）。
+
+    時刻表の中身の箱（wheremap._Inner）が同じ式・既定値を写して読む。変えたら wheremap._Inner も直すこと（width の既定値と、縁の幅だけ四方へ広げること）。
+    """
     # alpha膨張（dilationをwidth回連結）ベースの縁取り。
     # 色付けした複製のalphaを膨張させ、本体をその上にoverlayする。
     wd = e.params.get("width", 2)
@@ -1592,11 +1619,13 @@ def _build_effect_filters(obj, start, dur, base_dims=None, label_prefix="fx", ca
 
 
 def _effect_ctx(obj, start, dur, base_dims=None, label_prefix="fx", canvas=None,
-                resized=None):
+                resized=None, trace=None):
     """Effect のビルダーを順に通した _FxCtx（filters・pad_size・current_dims）
 
     resized に list を渡すと、scale 以外で pad_size / current_dims を変えた Effect の名前を
     そこへ足す（カメラの的の矩形を写せるかの判定。フィルタは変えない）。
+    trace に list を渡すと、通した Effect ごとに (Effect, 前の current_dims, 後の current_dims)
+    を足す（時刻表 wheremap.py が絵の中身の箱を追う。フィルタは変えない）。
     """
     ctx = _FxCtx(obj, start, dur, base_dims, label_prefix, canvas)
     for eff_idx, e in enumerate(obj.effects):
@@ -1604,6 +1633,8 @@ def _effect_ctx(obj, start, dur, base_dims=None, label_prefix="fx", canvas=None,
             continue
         before = (ctx.pad_size, ctx.current_dims)
         _apply_effect_builder(e, eff_idx, ctx)
+        if trace is not None:
+            trace.append((e, before[1], ctx.current_dims))
         if resized is not None and e.name != "scale" \
                 and (ctx.pad_size, ctx.current_dims) != before:
             resized.append(e.name)

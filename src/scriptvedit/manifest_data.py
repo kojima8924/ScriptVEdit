@@ -1833,7 +1833,26 @@ _MANIFEST_NOTES = {
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
         "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"
-                        "後に呼ぶ。前に呼ぶとガントチャートではなく p.layer() の登録情報だけの表になる"],
+                        "後に呼ぶ。前に呼ぶとガントチャートではなく p.layer() の登録情報だけの表になる",
+                        "実行後は Object ごとに名札の ID（自動の「文脈/種類#n」も。p.timetable() の"
+                        "行の id と同じ）を添える"],
+    "Project.timetable": [
+        "戻り値は dict（形式 scriptvedit.timetable/1）。path を渡すと JSON（UTF-8・LF）を原子的に書く。"
+        "何も生成せず、どの鍵にも入らない（render_key・dry_run のコマンドは変わらない）",
+        "コマは Project の fps のコマ番号。f0 / f1 は enable の閉区間に入る最初と最後のコマ"
+        "（境目が格子に乗れば、その1枚は前後の両方に入る。終わりは ffmpeg と同じ浮動小数で比べる）。"
+        "time() の無い Object は頭から映り、画像・字は全編、動画（素材も stills・frames・図も）は映像の終わりまで。"
+        "time(d) で素材より長く伸ばした動画も映像（と音声の終わりまでの保持）が尽きたコマまで"
+        "（stills・frames は伸ばした分も最後の絵が映る）",
+        "rect の q: exact（寸法が分かり配置が定数）・approx（move / scale の式・shake（振れ幅で広げる）・"
+        "回転・影・終端フレーム Effect（元の絵の箱）・カメラつきの場面のメンバー・reverse など EOF のコマを"
+        "近似で求めた動画（f1 に ±1 の誤差がありうる））・unknown（drawtext 系と"
+        "寸法の宣言の無い生成物。keys は空）。映像の無い Object は rect・z が None",
+        "部品の rect は Object の元の画素を中身の箱へ線形に写す（resize・scale・move・色・不透明度・時間の"
+        " op だけの Object。ほかは Object の矩形へ落とす。時間系の Effect つきは部品の秒を使わず全区間）",
+        "章ごとに書き出す場合は scriptvedit.wheremap.concat([(接頭辞, 表), …], segments=None) でつなぐ"
+        "（ID に「接頭辞/」、コマと z をずらす）",
+    ],
     "Project.layer": ["priority が同じレイヤーは p.layer() を呼んだ順に重なり、後が上"
                       "（レイヤー内の Object は作った順で、後が上）"],
     "slide": ["HTML レンダリングに web 経路（Playwright 等）を使う"],

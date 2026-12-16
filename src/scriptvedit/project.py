@@ -44,6 +44,7 @@ from scriptvedit.chapters import _chapters_metadata_path, _check_marker_anchors,
 from scriptvedit.preview import storyboard as _storyboard_impl, thumbnail as _thumbnail_impl
 from scriptvedit.parallel import _parallel_chunk_bounds, _parallel_chunk_count, _render_parallel
 from scriptvedit.loudness import _LINEAR_GAIN_PLACEHOLDER, _LOUDNESS_MEASURE_FILTER, _collect_loudness_cmds, _ensure_linear_gain, _format_gain_db, _processing_peak
+from scriptvedit.wheremap import build as _timetable_build
 from scriptvedit.segments import _check_segments_objects, _check_segments_request, _collect_segments_cmds, _render_with_segments
 from scriptvedit.checkpoint import (
     _build_morph_webm_cmd, _collect_checkpoint_cmds, _morph_frame_count,
@@ -134,7 +135,8 @@ class Project:
         # _layer_word_cues はレイヤー → その実行で作った語の Cue（キャッシュのメタへ控える）。
         # _layer_cache_rows / _layer_cache_cues はキャッシュから再生した Object の id → メタに
         # 控えた名札の行 / 語の記録（nametags.object_rows・nametags.cues が読む。p.audit() の
-        # cue-approx は nametags.cues を読む）
+        # cue-approx は nametags.cues を読む）。_layer_cache_scenes は同じ id → メタに控えた場面の行
+        # （wheremap.layer_scenes。時刻表の scenes が読む）
         self._serial_next = 0
         self._layer_tag_sites = {}
         self._tag_defined_in = {}
@@ -142,6 +144,7 @@ class Project:
         self._layer_word_cues = {}
         self._layer_cache_rows = {}
         self._layer_cache_cues = {}
+        self._layer_cache_scenes = {}
         self._layer_specs = []  # [{"filename": str, "priority": int, "cache": str}]
         self._mode = "render"  # "plan" or "render"
         self._current_layer_file = None  # 現在実行中のレイヤーファイル
@@ -497,6 +500,7 @@ class Project:
         self._layer_word_cues = {}
         self._layer_cache_rows = {}
         self._layer_cache_cues = {}
+        self._layer_cache_scenes = {}
         # probe失敗(None)エントリのみ破棄（renderをまたいだ再試行を許す）
         self._probe_cache = {k: v for k, v in self._probe_cache.items()
                              if v is not None}
@@ -631,6 +635,7 @@ class Project:
         self._layer_word_cues = {}
         self._layer_cache_rows = {}
         self._layer_cache_cues = {}
+        self._layer_cache_scenes = {}
         self._mode = "render"
         used_cache_files = set()
         for spec in self._layer_specs:
@@ -724,17 +729,21 @@ class Project:
                     return None
             video_duration = None
             audio_duration = None
+            # 映像の stream のコマの速さ（"10/1" など。時刻表の EOF のコマの数え上げが読む）
+            video_rate = None
             for s in streams:
                 ct = s.get("codec_type")
                 if ct == "video" and video_duration is None:
                     video_duration = _stream_dur(s)
+                    video_rate = s.get("r_frame_rate") or None
                 elif ct == "audio" and audio_duration is None:
                     audio_duration = _stream_dur(s)
             info = {"has_video": has_video, "has_audio": has_audio,
                     "duration": duration,
                     "sample_rate": sample_rate,
                     "video_duration": video_duration,
-                    "audio_duration": audio_duration}
+                    "audio_duration": audio_duration,
+                    "video_rate": video_rate}
             self._probe_cache[cache_key] = info
             return info
         except FileNotFoundError:
@@ -1399,6 +1408,29 @@ class Project:
         return _render_cmds_signature(
             self.render(output_path, dry_run=True, draft=draft))
 
+    def timetable(self, path=None):
+        """時刻表（形式 scriptvedit.timetable/1）の dict を返す。何も生成しない。
+
+        毎回、内部の dry_run（render_key() と同じ入り方）でタイムラインを解いてから、
+        wheremap.build で「どのコマの・どこに・どの名札が映っているか」を計算する。
+        常に全編（source.window は None）。path を渡せば JSON（UTF-8・LF。パスは相対だけ）を
+        原子的に書く。名札・部品・時刻表はどの鍵にも入らず、出力のコマンドも変えない。
+        cold / warm・実レンダの後で同じ表になる（生成物を probe しない。例外は dry_run と同じで、
+        レイヤーキャッシュの cache='auto' / 'use'）。
+
+        最上位: format・source（width・height・fps・frames・window）・objects・scenes・cues・
+        markers・segments（段階的な書き出しが入るまでは空）。objects の行: id・auto・sig・scene・
+        screen・site・info・kind・z（重ねる順。0 が一番下）・f0 / f1（enable の閉区間に入る最初と
+        最後のコマ）・rect（{q: exact / approx / unknown, keys: [[f, x0, y0, x1, y1], …]}。画面の px）・
+        moving・sound（[[f0, f1], …]）・parts（{id, name, f0, f1, rect, text, size, spoken, skim, info}）。
+        scenes の行: id・info・f0・f1・world・zoom（[最小, 最大] の倍率）・moves。
+        """
+        self.render("__timetable__.mp4", dry_run=True)
+        table = _timetable_build(self)
+        if path is not None:
+            _atomic_write_text(str(path), json.dumps(table, ensure_ascii=False, indent=1) + "\n")
+        return table
+
     def _print_render_warnings(self):
         """レンダ中に出た警告を出力末尾へまとめて再掲する（監査 項目8）。
 
@@ -1526,6 +1558,7 @@ class Project:
         self._layer_word_cues = {}
         self._layer_cache_rows = {}
         self._layer_cache_cues = {}
+        self._layer_cache_scenes = {}
         self._mode = "plan"
         for spec in self._layer_specs:
             # Plan passではレイヤーキャッシュを使わず常に実行
@@ -2071,14 +2104,22 @@ class Project:
             print(f"  ffmpeg {' '.join(cmd[1:])}")
         print()
 
+    def _render_order(self):
+        """描く Object の並び（priority の安定ソート。同じ priority は登録順で、後が上）。
+
+        本レンダ（_build_ffmpeg_cmd）・並列チャンク（parallel._build_chunk_cmd）・時刻表の重ねる順
+        （wheremap._z_order）が共有する（並びを再実装しない）。
+        """
+        renderable = [o for o in self.objects if isinstance(o, Object)]
+        return sorted(renderable, key=lambda o: o.priority)
+
     def _render_input_table(self):
         """入力番号 → 素材/開始時刻/エフェクト の対応表（失敗時の診断用）。
 
         フィルタ内のラベルは [fx<入力番号>...] なので、ffmpeg のエラーに
         出たラベルから素材へ辿れる。
         """
-        renderable = [o for o in self.objects if isinstance(o, Object)]
-        sorted_objects = sorted(renderable, key=lambda o: o.priority)
+        sorted_objects = self._render_order()
         lines = ["入力の対応表（[fxN] の N が入力番号）:",
                  "  入力0: 背景キャンバス"]
         for i, obj in enumerate(sorted_objects, start=1):
@@ -2141,8 +2182,7 @@ class Project:
                       f":d={self.duration}:r={self.fps}")
         inputs.extend(["-f", "lavfi", "-i", bg_src])
 
-        renderable = [o for o in self.objects if isinstance(o, Object)]
-        sorted_objects = sorted(renderable, key=lambda o: o.priority)
+        sorted_objects = self._render_order()
 
         # 入力を追加（映像+音声共通）
         input_map = {}  # obj id → input_idx

@@ -8092,6 +8092,53 @@ ALL_TESTS += [
 ]
 
 
+def _timetable_stub(width=320, height=180, fps=10, frames=10, fmt="scriptvedit.timetable/1"):
+    return {"format": fmt, "source": {"width": width, "height": height, "fps": fps,
+                                      "frames": frames, "window": None},
+            "objects": [], "scenes": [], "cues": [], "markers": [], "segments": []}
+
+
+def check_timetable_concat_errors():
+    """wheremap.concat: 表が無い・形式違い・寸法や fps の違う表 → ValueError"""
+    from scriptvedit import wheremap
+    t = _timetable_stub
+    return _expect_each_raises([
+        ("表が無い", lambda: wheremap.concat([]), ValueError, "1つもありません"),
+        ("形式違い", lambda: wheremap.concat([("a", t(fmt="other/1"))]), ValueError, "形式"),
+        ("寸法違い", lambda: wheremap.concat([("a", t()), ("b", t(width=640))]),
+         ValueError, "寸法・fps"),
+        ("fps 違い", lambda: wheremap.concat([("a", t()), ("b", t(fps=30))]),
+         ValueError, "寸法・fps"),
+        # 先頭の表も source を読む前に形を確かめる（KeyError で落ちない）
+        ("先頭に source が無い", lambda: wheremap.concat([("a", {"format": t()["format"]})]),
+         ValueError, "source"),
+        ("先頭が dict でない", lambda: wheremap.concat([("a", [])]), ValueError, "形式"),
+        ("先頭が形式違い", lambda: wheremap.concat([("a", {"objects": []}), ("b", t())]),
+         ValueError, "形式"),
+    ])
+
+
+def check_timetable_needs_layers_resolved():
+    """p.timetable(): レイヤーのエラー（未定義のアンカー）は dry_run と同じ例外で止まる"""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        path = os.path.join(tmpdir, "tt_layer.py")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("from scriptvedit import *\n"
+                    "Object('no_such.png').time(1) @ 'nowhere.end'\n")
+        p = _mk_project()
+        p.layer(path)
+        return _expect_raise(lambda: p.timetable(), RuntimeError, ("nowhere",))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+ALL_TESTS += [
+    ("timetable の concat の引数エラー", check_timetable_concat_errors),
+    ("timetable はレイヤーのエラーで止まる", check_timetable_needs_layers_resolved),
+]
+
+
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):
     """各エラーケースを pytest 経由で検証する（失敗時はメッセージを表示）

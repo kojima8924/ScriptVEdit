@@ -205,8 +205,7 @@ def _build_chunk_ffmpeg_cmd(project, chunk_path, k0, k1, threads,
               f"color=c={project.background_color}"
               f":s={project.width}x{project.height}:d={dur}:r={fps}"]
 
-    renderable = [o for o in project.objects if isinstance(o, Object)]
-    sorted_objects = sorted(renderable, key=lambda o: o.priority)
+    sorted_objects = project._render_order()
     chunk_objs = []
     for o in sorted_objects:
         if not o.has_video:
