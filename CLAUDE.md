@@ -1499,8 +1499,8 @@ increment → segments・parallel の一方向（逆向きにしない。wherema
 
 - **区切り（`_layout`）**: 全レイヤーの場面の頭を `_tpad_first_frame` で最も近いコマへ（キャッシュ再生した
   レイヤーはメタの場面の f0）。30 コマ（`_SEGMENT_MIN_FRAMES`）未満の区間は前へ足す（最初なら次へ。`_merge_short`）。
-  progress_bar・`time()` の無い映像（尺の未確定）・カメラつきの場面があれば全体を1区間（`_whole_reason`。
-  Object はそのまま使い、開始も丸めない）。
+  progress_bar・`time()` の無い映像（尺の未確定）があれば全体を1区間（`_whole_reason`。
+  Object はそのまま使い、開始も丸めない）。カメラつきの場面も場面の頭で切る（scene M4。下の「カメラの区間」）。
 - **映る Object**: enable の閉区間と同じ丸め（`_tpad_first_frame` と `filters/video._enable_last_frame`。時刻表の
   `_last_frame` と共用）で区間のコマに掛かる物を全部（境目の1枚も）。動画の EOF が enable より先でも入れる（害は無い）。
   **場面の終わりまで出る物は境目の1枚で次の区間にも入る**: 中身を直すと次の区間の鍵も変わり、時間に依る物なら
@@ -1546,6 +1546,15 @@ increment → segments・parallel の一方向（逆向きにしない。wherema
   音声は `segments._ensure_audio_leg`、結合は `parallel._write_concat_list`・`_build_concat_mux_cmd`（区間結合と同じ）。
   通しの `stills()` の列そのもの（.mov）はレイヤーの実行で作られるので、項目を直すとその1本も作り直す
   （区間で書き出すのは直した区間だけ）。区間の同時書き出しは後回し（`configure(parallel=)` は鍵に効かない）。
+- **カメラの区間（scene M4）**: カメラの時刻は場面の頭のコマからの数（perspective の `in-1+F`）なので、`_segment_cmd` は
+  Object の開始と同じだけ場面の頭のコマ（`Scene._head_frame`）も原点ぶんずらす（F は変わらない）。区間へ切り詰めた
+  メンバー・固定の物の写しは、元と同じ役を `project._cam_roles` の写しに載せて場面の画に入れる（どちらも呼ぶ間だけで、
+  finally で戻す）。区間の合成は `_build_overlay_chain(…, cam_window=True)` で、`Camera.filters(F, window=(ka, kb))` が
+  隅の式と enable を枝が映すコマの範囲で選ばれる部分だけにする（ka 以前に始まった動きは最後の1つ、kb より後に始まる
+  動きは無し。範囲のコマの値は全部の式と同じ浮動小数の計算で、可逆なら1本レンダと画素まで同じ）。こうしないと、
+  場面の物が境目の1枚で次の区間に入るとき、その場面のどの動きを直しても次の区間が書き出し直しになる。pad・perspective の
+  有無はカメラ全体で決める（範囲で変えると1本レンダと画素が違いうる）。本レンダ・並列チャンク・レイヤーキャッシュは
+  `cam_window=False`（今までと同じ文字列）。
 - **時刻表**: `wheremap.build` の `segments` は `increment._timetable_segments`（`_plan` の区間 `{f0, f1, id}`）。
   点検の `_Timetable` は区間を読まないので `build(segments=False)`。
 - **点検（info）**: `_audit_segments` が `_layout` を読む（場面のある Project だけ）: `segment-whole`・
@@ -1722,7 +1731,7 @@ increment → segments・parallel の一方向（逆向きにしない。wherema
   結果は場面の `_cam`（`camera.Camera`）・`_head_frame` と `project._cam_roles`（id → (場面, "member"/"fixed")）。
 - **`camera.py` は Project を持たない**（import は expr・state・validate だけ。SCC の外）。`Camera(world, screen, fps)` の
   `view_at`・`tilt_at`・`point_to_screen`・`rect_to_screen`・`moves`・`min_zoom` / `max_zoom`・`zoom_at`・`check_depth`・
-  `filters(F)`。式は小数3桁の座標（動く間の係数は6桁、角度はラジアン6桁）、時刻は整数のコマ、進行度は `st(0,…)` を
+  `filters(F, window=None)`（window は段階的な書き出しの区間だけ）。式は小数3桁の座標（動く間の係数は6桁、角度はラジアン6桁）、時刻は整数のコマ、進行度は `st(0,…)` を
   if の条件に置いてイージングが `ld(0)` で読む。
 - **傾き（scene M6）**: 状態は (cx, cy, vw, yaw, pitch)（角度は度。`view_at` は (cx, cy, vw)、`tilt_at` は角度）。
   `zoom(tilt=)` は `camera._require_tilt`（2つの数・|値| ≤ 45。None は前の動きの値のまま）、奥行き（画面の4隅が中心の
@@ -1734,8 +1743,9 @@ increment → segments・parallel の一方向（逆向きにしない。wherema
 - **配置の計画は1つ（T7・T24）**: `filters/video._plan_placement(obj, canvas, start, dur, pad_size, dims)` →
   `_Placement`（`exprs()` は旧 `_build_move_exprs` と同じ文字列、`constant`・`xy_at(t)`・`box_at(t)`）。
   時刻表・点検 M4 もこれを読む（配置を再実装しない）。
-- **合成のループは1つ（T8）**: `filters/video._build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0)`
-  を本レンダ・並列チャンク・レイヤーキャッシュの3経路が通る。カメラつきの場面は一番上のメンバーの位置で
+- **合成のループは1つ（T8）**: `filters/video._build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0,
+  cam_window=False)` を本レンダ・並列チャンク・レイヤーキャッシュ・段階的な書き出しの区間の4経路が通る（`cam_window` は
+  区間だけ True。§5「段階的な書き出し」のカメラの区間）。カメラつきの場面は一番上のメンバーの位置で
   `_scene_branch`（`[scwN]` の world → メンバー → `[scN]` → `[scvN]`）を1枚重ね、その場面の固定の物のうち
   それより下に並ぶものを直後へ回す。背景の setpts とチャンクの枝刈りは呼ぶ側。
 - **重ねる先の寸法 `_canvas_dims(obj)`**（メンバーは world、ほかは画面）を blur_background_fill・プラグインの
@@ -1748,8 +1758,7 @@ increment → segments・parallel の一方向（逆向きにしない。wherema
   （`Scene._camera_sig`。的はレイヤーの中の添字）を入れる。カメラの無い場面でも `screen(on=)` があれば入れる
   （`Scene._has_screen_on`。on・anchor も解くので比べる）。
 - **エラー**（ValueError）: 入れ子・blend_mode のメンバー・場面の外の物がメンバーの重なり順の間・動きの重なり・
-  world の上限（各辺 8192・2000万画素）・world ≠ 画面で compute 済みの `screen()`・カメラつきの場面を含む
-  レイヤーの `cache=`（M4 まで）・箱の決まらない的。`screen(on=)`（scene M3）: move・shake との併用・drawtext 系への on・
+  world の上限（各辺 8192・2000万画素）・world ≠ 画面で compute 済みの `screen()`・箱の決まらない的。`screen(on=)`（scene M3）: move・shake との併用・drawtext 系への on・
   on の無い anchor（center 以外）・on のメンバーがその場面のメンバーでない・メンバーの点を world へ写せない
   （寸法を式で変える Effect など）・寸法の決まらない物。`tests/test_errors.py` の `check_scene_*` / `check_camera_*`。
 - **動きの Cue（scene M2）**: `sc.zoom` の戻り値（`timeline._ZoomSpec`）の `.start` / `.end` は、渡された Cue・アンカー名か
@@ -1773,6 +1782,13 @@ increment → segments・parallel の一方向（逆向きにしない。wherema
   （`Camera.max_zoom_between`。区間の端と動きの端だけを見る）× メンバー自身の定数の scale（焼いた op は
   `_pre_checkpoint_ops`）が 1.5 を超え、倍率 > 1 のとき warning（メンバーごとに1件）。カメラの計算は点検の側に書かない
   （傾いたカメラの `Camera.zoom_at` は手前の隅の倍率。傾きが変わる動きは区間に入るコマを全部見る）。
+- **レイヤーキャッシュ（scene M4）**: カメラつきの場面を含むレイヤーも `cache=` で焼ける。`_build_layer_cache_cmd` は
+  同じ `_build_overlay_chain` で場面の画ごと焼き、再生（`_load_cached_layer`）はレイヤーを実行しないので場面も
+  `_cam_roles` も無く、カメラを掛け直さない。動きの at・land に書いたアンカー名（Cue の名前も）は
+  `_validate_cache_specs` が外部アンカーとして控える（別のレイヤーの時刻が動けば作り直す）。メタの `scenes`
+  （`wheremap.layer_scenes`）は world・zoom・moves（Project のコマ）も控え、行の `where` は `screen`（画面に固定の物か）も
+  控えるので、時刻表は再生でも同じ場面の行・矩形・screen を出す。再生の画は透過の中間ファイルを経るぶん、カメラの無い
+  レイヤーキャッシュと同じだけ色の変換の丸めが乗る（lossless の FFV1 で最大 8〜9・平均 0.3 階調）。
 - **ken_burns は消した（scene M3）**。消した名前をレイヤーで呼ぶと、`Project._exec_layer_body` が `state._REMOVED_NAMES`
   の案内（sc.zoom の書き方）を足した NameError にする（古い名前を受ける口ではない）。
 - 回帰は `tests/test_camera.py`（数値・コマンドの形・鍵・cold / warm・実レンダの画素①〜⑧・VOICEVOX の語への着地の見本）・
@@ -1781,6 +1797,8 @@ increment → segments・parallel の一方向（逆向きにしない。wherema
   4隅・world の外の α・傾いた面の screen(on=)・部分 / 並列 / cold / warm・手前の隅の camera-upscale）・`tests/test_cue.py` の
   `test_camera_move_cue_*`（語を動かす・同じ時刻の書き方・repr）と test141・test145（screen(on=)）・test146（傾き）・
   test47（カメラでのパン&ズーム）のスナップショット。エラーは `check_camera_tilt_*`。
+  scene M4 は `tests/test_camera_cache.py`（レイヤーキャッシュの再生と作り直しのコマ・時刻表の moves と矩形・外部アンカー・
+  段階的な書き出しの区間と1本レンダの画素一致・真ん中の場面の寄りを直すとその区間だけ・cold / warm）。
 
 ### 時刻表（`p.timetable()`。`wheremap.py`。review W）
 

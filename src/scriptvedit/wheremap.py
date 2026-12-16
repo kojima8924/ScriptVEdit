@@ -781,8 +781,8 @@ def layer_scenes(project, start, end):
     """レイヤー1つ（project.objects[start:end]）の場面の行（cache='make' のメタに控える形）。
 
     場面の終わりのマーカー（_ScenePad）がその範囲にある場面を、入った順に返す。再生したレイヤーは
-    実行しないので、時刻表の scenes はこの控えから出す（カメラつきの場面は cache= を拒否するので、
-    world・zoom・moves は常に空）。
+    実行しないので、時刻表の scenes はこの控えから出す（カメラつきの場面の world・zoom・moves も
+    控える。moves は Project のコマ。scene M4）。
     """
     def run():
         total = _total_frames(project)
@@ -838,10 +838,16 @@ def build(project, *, segments=True):
     return _with_project(project, lambda: _build(project, segments))
 
 
+def _screen_fixed(project, obj):
+    """時刻表の行の screen: カメラつきの場面の画面に固定の物か、sc.screen(obj) した物"""
+    roles = getattr(project, "_cam_roles", None) or {}
+    return bool(roles.get(id(obj), (None, None))[1] == "fixed"
+                or getattr(obj, "_on_screen", False))
+
+
 def _build(project, segments=True):
     total = _total_frames(project)
     z = _z_order(project)
-    roles = getattr(project, "_cam_roles", None) or {}
     replay_seen = {}
     objects = []
     for obj, rep, row in object_rows(project):
@@ -851,8 +857,7 @@ def _build(project, segments=True):
             f0, f1, sure = _obj_frames(project, obj, row["start"], row["duration"], total)
             where = _approx_end(object_where(project, obj, row["start"], row["duration"], f0, f1,
                                              row["parts"]), sure)
-            screen = bool(roles.get(id(obj), (None, None))[1] == "fixed"
-                          or getattr(obj, "_on_screen", False))
+            screen = _screen_fixed(project, obj)
         else:
             i = replay_seen[id(rep)] = replay_seen.get(id(rep), -1) + 1
             stored = (getattr(project, "_layer_cache_rows", None) or {}).get(id(rep)) or []
@@ -869,7 +874,8 @@ def _build(project, segments=True):
                                    for p in row["parts"]]}
                 for pr in where["parts"]:
                     pr["rect"] = _unknown()
-            screen = False
+            # 再生した行は控えの screen（控えの無い古いメタは False）
+            screen = bool(where.get("screen", False))
         parts = []
         for p, pw in zip(row["parts"], where["parts"]):
             parts.append({"id": p["id"], "name": p["name"], "f0": pw["f0"], "f1": pw["f1"],
@@ -912,6 +918,8 @@ def layer_where(project, objs):
                 f0, f1, sure = _obj_frames(project, o, o.start_time, dur, total)
                 w = _approx_end(object_where(project, o, o.start_time, dur, f0, f1, o._parts), sure)
                 w["f0"], w["f1"] = f0, f1
+                # カメラつきの場面の画面に固定の物か（再生した行の screen。scene M4）
+                w["screen"] = _screen_fixed(project, o)
                 out.append(_json.loads(_json.dumps(w, ensure_ascii=False)))
             except Exception as e:   # 検査の失敗でレンダを止めない
                 _warn(project, f"時刻表: レイヤーキャッシュに控える矩形を求められません"

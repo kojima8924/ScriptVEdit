@@ -37,7 +37,7 @@ with scene("年表", 20, size=(5760, 1080)) as sc:  # 横長の world を流す
   - 画角は横30°で固定。上限は |yaw|・|pitch| ≤ 45°、かつ画面の4隅の奥行きが中心の3倍以下。超えたら ValueError。
   - 動く間の yaw・pitch は進行度に線形。world の外は透明。固定の物は傾かない。`screen(on=)` は傾いた面の点を射影変換で写す。奥の側は縮んで細かい字がちらつく（文書に「実用は30°まで」）。
 - 数秒を超える流しはカメラで書く（annotate の zoom は中間ファイルが大きい）。
-- エラー: blend_mode のメンバー、カメラつき scene の入れ子、world の上限、world ≠ 画面で compute 済みの物の `screen()`、（M4 まで）カメラつきの場面を含むレイヤーの `cache=`。
+- エラー: blend_mode のメンバー、カメラつき scene の入れ子、world の上限、world ≠ 画面で compute 済みの物の `screen()`。
 - audit: 足すのは `camera-upscale`（warning: メンバーの画素が画面で 1.5 倍を超えて引き伸ばされる。カメラの倍率（world 1px が画面の何 px か）× メンバー自身の定数の scale が 1.5 を超え、かつカメラが寄っている（倍率 > 1）とき。world の px で描いた図なら「world 1px が画面 1.5px を超える」と同じ。傾きがあれば手前の隅。M3 で細かくした定義は §14）だけ。
 - 時刻表（T23）: `scenes[]` に world・`zoom: [最小, 最大]`（倍率）・`moves: [[f0, f1], …]`（Project のコマ。カットは f0 = f1）。画面に固定の物は objects の行の `screen` が true。
 
@@ -91,7 +91,7 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 - M2（小。P2） 戻り値の `.start` / `.end`（Cue）と、語への着地の見本。
 - M3（中。P3） `screen(on=)`・`camera-upscale`・ken_burns を消す。**実装済み**（細部は §14）。
 - M6 tilt（中。P3、M3 の後） `tilt=`・射影の `point_to_screen`・pad と crop。**実装済み**（細部は §14 の M6）。
-- M4（中。P4） レイヤーキャッシュ（場面の枝ごと焼き、再生では掛け直さない。メタに moves を控える）、時刻表へ出す口、段階的な書き出しとのつなぎ。
+- M4（中。P4） レイヤーキャッシュ（場面の枝ごと焼き、再生では掛け直さない。メタに moves を控える）、時刻表へ出す口、段階的な書き出しとのつなぎ。**実装済み**（細部は §14 の M4）。
 - M5（中。P5） `sc.follow(member, fn, at=None, *, until=None)`: 中心が fn（メンバーの頭からの秒 → メンバーの px の (x, y)。chart の `figure.head(t)`・timeline の `figure.cursor(t)`）を追う（T29）。折れ線の式の部品（effects/paths.py）を葉へ出すのもこの段。
 
 ## 9. やらないこと・後回し・決めてもらうこと
@@ -128,7 +128,7 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 - 循環（`lab @ mv.end` の mv が `at=lab.start`、`anchor('k', at=mv.end)` の mv が `cue('k')` から）は、`_start_dependency` が普通の Cue と同じにたどって RuntimeError（`check_camera_move_cue_cycle*`）。
 - テスト: 偽のエンジンで語を動かすもの・同じ時刻の書き方・repr は `tests/test_cue.py` の `test_camera_move_cue_*`。実エンジンの見本（語の 0.7 秒前に寄り終える）は `tests/test_camera.py` の `test_zoom_lands_before_word_with_voicevox`（`__cache__/tts` の控えがあればエンジン停止でも通り、どちらも無ければ「VOICEVOX が無い環境」で skip）。api_surface.txt は変わらない（`Scene.zoom` のシグネチャは同じで、戻り値のクラスは表面に載せない）。
 
-## 14. M3・M6 で決めた細部（実装の記録）
+## 14. M3・M6・M4 で決めた細部（実装の記録）
 - `screen(obj, on=None, anchor="center")` は `Object._screen_on = (on, anchor)`（`_init_fields`）に控え、`_resolve_camera_scenes` の `_place_screen_on` が解いて `Object._screen_xy`（画面の整数の左上）に置く。点は world の点か `(メンバー, その px の点)`（`_member_box` の箱と倍率で world へ。倍率の決まらないメンバー（scale 以外で寸法を変える Effect）は ValueError）。写すのは obj の最初のコマ（`_tpad_first_frame`。enable と同じ丸め）の `Camera.point_to_screen`。
 - 「位置（整数）」は anchor の点が写した点に最も近く来る整数の左上（`floor(点 − 距離 + 0.5)`。anchor の点は各軸 0.5px 以内）。寸法は `filters/video._anchored_xy` が `_placed_base_dims` と Effect の pad_size / current_dims から求める（probe は素材だけ、焼く前。cold / warm で同じ）。
 - 画面の overlay（yuv420）は位置を偶数へ丸める。奇数の軸は `_Placement.pre_filters()` が `format=rgba,pad=iw+1:…` で透明な 1px を左・上へ足し、1 小さい偶数の位置へ重ねる（絵の画素はちょうど左上に来る）。on の無い Object は空なので、on を使わない Project のコマンドは変わらない。
@@ -151,3 +151,11 @@ color=black@0:s=world:r=fps:d=n/fps,format=gbrap,setpts=PTS+K/fps/TB[scwN]
 - `screen(on=)` は同じ口のまま（`point_to_screen` が射影になるだけ）。札は出た最初のコマの傾いた面の点に合い、動きには付いて行かない。
 - 見本（1280×720・world 2560×1440。原文の紙面に annotate で下線 → 寄ったまま yaw −20 / −30 / −45・pitch 8 へ傾ける → 訳の text_image を傾いた面の点へ `screen(on=)`）の所見: 画角 30° は望遠寄りで線の収束が穏やかなので、20° は控えめでも立体に見え、30° ははっきり傾いていて原文も読める。45° は奥の側の字が横に約 0.7 倍（20° の見本と比べて）に詰まり読みにくくなるが、破綻はしない。上限 45°・既定の画角 30° のままでよく、文書の「実用は 30° まで」が妥当（§9 でこのままと決めた）。
 - テスト: `tests/test_camera_tilt.py`（§7 の M6 の ①〜⑩。⑧のエラーは `tests/test_errors.py` の `check_camera_tilt_errors`・`check_camera_tilt_depth_errors`）、スナップショット test146（正面の寄り → 寄ったまま傾ける → 傾けたまま流す → 正面へ戻しながら引く・傾いた面の screen(on=)）。api_surface.txt は `Scene.zoom` の `tilt=None` だけが増えた。
+
+### M4（レイヤーキャッシュ・時刻表・段階的な書き出し）
+- レイヤーキャッシュ: `_resolve_camera_scenes` の `cache=` の拒否を外しただけで、焼くコマンドは前から `_build_overlay_chain` を通っていた（場面の画ごと焼く）。再生（`_load_cached_layer`）ではレイヤーを実行しないので場面も `_cam_roles` も無く、カメラは掛け直さない。焼いた webm に入る動きのコマは別のレイヤーの時刻で動きうるので、`_validate_cache_specs` が動きの at・land に書いたアンカー名（Cue の名前も。`_anchor_refs`）を外部アンカーに控える（数値の at・land は場面の頭からの秒で、場面の頭は前から控えている）。
+- 時刻表: メタの `scenes`（`wheremap.layer_scenes`）は前から `_scene_row` で world・zoom・moves を書いていた（カメラつきの場面が無かったので空だった）。足したのは行の `where` の `screen`（`wheremap._screen_fixed`。画面に固定の物か）で、再生した行はそれを読む（控えの無い古いメタは False）。再生でも場面の行・メンバーの矩形（approx）・screen が作り直しと同じ（z は再生の Object の位置）。
+- 画の一致: lossless（FFV1 bgra）のレイヤーキャッシュの再生と作り直しの差は、カメラの無いレイヤーキャッシュと同じ色の変換の丸め（同じ物で、カメラなし最大 8・平均 0.30 階調、カメラつき最大 9・平均 0.34 階調。鮮やかな赤の縁の色差）。画面へ重ねる yuva420p → bgra → yuv420p の往復で、カメラ固有の差ではない。
+- 段階的な書き出し: `_whole_reason` からカメラつきの場面を外した（`_SEGMENT_VER` は据え置き。カメラの無い Project の鍵は変わらない）。カメラの時刻は場面の頭のコマからの数なので、`_segment_cmd` は呼ぶ間だけ `Scene._head_frame` を原点ぶんずらし（F = K − 頭は変わらない）、区間へ切り詰めた写しを `_cam_roles` の写しに元と同じ役で載せる（finally で戻す）。
+- 区間のカメラの式（`Camera.filters(F, window=(ka, kb))`。`_build_overlay_chain(cam_window=True)` は区間だけ）: 場面のメンバーは場面の終わりの境目の1枚で次の区間に入るので、全部の動きの式を入れると、その場面のどの動きを直しても次の区間が書き出し直しになった。window を渡すと、隅の式は ka 以前に始まった最後の動きから（それより前の動きと最初の止めの値は省く）、kb より後に始まる動きは無し、enable の恒等の区間は [ka, kb] へ切る。範囲のコマで選ばれる枝の式は同じ文字列なので値は同じ浮動小数（可逆なら1本レンダと画素まで同じ）。pad と perspective の有無はカメラ全体で決める（範囲で決めると1本レンダと画素が違いうる。world を出る動きを足すと次の区間も変わるのは残る）。本レンダ・並列チャンク・レイヤーキャッシュは window なし（既存のスナップショット・並列レンダの控えは1バイトも変わらない）。
+- テスト: `tests/test_camera_cache.py`（再生と作り直しのコマ・時刻表の moves と矩形と screen・外部アンカー・cold / warm、段階的な書き出しの区間ごとの可逆の画素一致（境目の1枚・静止画の切り詰め・動画のメンバー）・真ん中の場面の寄りを直すと書き出すのはその区間だけ・前の場面の尺で後ろの鍵が変わらない・cold / warm）。エラーの `check_camera_layer_cache_rejected` は消した。

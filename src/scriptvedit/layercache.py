@@ -65,6 +65,12 @@ def _validate_cache_specs(project):
                 refs |= _anchor_refs(getattr(item, "_fixed_start", None))
                 if isinstance(item, _AnchorMarker):
                     refs |= _anchor_refs(item.at)
+            # このレイヤーのカメラつきの場面の動きの at・land（アンカー名・Cue。scene M4）。
+            # 焼いた webm には動きのコマが入るので、別のレイヤーの時刻が動けば作り直す
+            for sc in getattr(project, "_scenes", None) or []:
+                if sc._layer_file == spec["filename"]:
+                    for z in sc._zooms:
+                        refs |= _anchor_refs(z.at) | _anchor_refs(z.land)
             # 正規リゾルバの結果だけを控える。Render pass で Object を
             # キャッシュへ置き換えても Plan の依存が失われないようにする。
             project._layer_external_anchors[spec["filename"]] = {

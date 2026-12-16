@@ -779,6 +779,10 @@ p.layer("maku.py", cache="off")    # キャッシュしない（デフォルト�
 - `cache="make"` は anchors.json に名札の行（開始秒と尺つき）と `say.at("語")` の語を控え、再生のときは
   そこから名札の行（`scriptvedit.nametags.rows`）と `p.audit()` の `cue-approx` を出す。控えの無い古い
   anchors.json は鮮度には影響せず、そのレイヤーの行・語を出さないだけ
+- カメラつきの場面（`scene(size=)`・`sc.zoom`）を含むレイヤーも焼ける。場面の画ごと焼き、再生ではカメラを
+  掛け直さない。動きの `at`・`land` に書いた別のレイヤーのアンカー名も外部アンカーとして鮮度に入る。
+  時刻表（`p.timetable()`）の場面の `world`・`zoom`・`moves` とメンバーの矩形・画面に固定の物の `screen` は、
+  anchors.json の控えから再生でも同じに出る
 
 #### 中間ファイルの品質（cache_quality）
 
@@ -2259,7 +2263,7 @@ with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world �
 - 重なり: 場面の画は一番上のメンバーの重なり順に1枚で入る。drawtext 系と `sc.screen(obj)` した物はその上に作った順。
   場面の外の物がメンバーの重なり順の間に入ると ValueError
 - 使えないもの（ValueError）: カメラつきの場面の入れ子・`blend_mode` のメンバー・world ≠ 画面で `compute()` 済みの
-  物の `screen()`・カメラつきの場面を含むレイヤーの `cache=`。`screen(on=)` では、`move`・`shake` との併用・
+  物の `screen()`。`screen(on=)` では、`move`・`shake` との併用・
   drawtext 系への `on`・`on` の無い `anchor`（center 以外）・`on` のメンバーがその場面のメンバーでない・
   メンバーの点を world へ写せない（寸法を式で変える Effect など）・寸法の決まらない物
 - 位置: world の中でも画面と同じく overlay の位置を偶数へ丸める（場面へ入れても 1px ずれない）。world ＝ 画面で全体を
@@ -2768,8 +2772,11 @@ p.render("out.mp4", incremental=True)   # 2回目からは直した場面の区�
 - **区間へ切り詰める物**: 値が定数の Transform と `move`・`blend_mode` だけの静止画、`stills()` の列
   （区間に出る項目だけの列に作り直す。章を通した列でも、直した項目の区間しか鍵が変わらない）、
   最後のコマを保持している間の `frames()`・図。これらは区間をまたいでも原点を引き戻さない
-- **全体を1区間にする**: `progress_bar`（総尺が式に入る）・`time()` の無い映像・カメラつきの場面が
+- **全体を1区間にする**: `progress_bar`（総尺が式に入る）・`time()` の無い映像が
   あるとき（`p.audit()` の info `segment-whole`）
+- **カメラつきの場面**も場面の頭で区間に切る。区間のカメラはその区間に映るコマで選ばれる動きだけで組むので、
+  場面の物が境目の1枚で次の区間に入っていても、その場面の寄りを直して書き出し直すのは直した場面の区間だけ
+  （境目の1枚で映る止めの範囲が変わる直し方なら次の区間も書き出し直す）
 - **後ろの区間を書き出し直さない条件**: 場面の頭がコマの格子に乗っていること（`scene` の duration を
   省くと格子へ詰まる。外れると info `scene-off-grid`）と、区間の頭をまたいで映る時間に依る Object
   （動画・Effect つき・字）が無いこと（info `segment-straddler`。その区間の鍵は、その Object の開始からの

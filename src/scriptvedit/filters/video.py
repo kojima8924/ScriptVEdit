@@ -605,12 +605,15 @@ def _overlay_one(project, obj, input_map, base, clip=None, overlay_format=None):
         overlay_format=overlay_format)
 
 
-def _build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0):
+def _build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0, cam_window=False):
     """映像の Object の列 objs を base へ順に重ねる（T8）。
 
-    本レンダ・時間分割並列レンダのチャンク・レイヤーキャッシュの3経路が通る合成のループ。
+    本レンダ・時間分割並列レンダのチャンク・レイヤーキャッシュ・段階的な書き出しの区間の4経路が通る
+    合成のループ。
     clip: 並列チャンクの区間 (秒の始まり, 秒の終わり)（可視区間との積を取る）。None は全編。
     k0: 並列チャンクの最初のコマ（カメラの枝の最初のコマの下限）。
+    cam_window: True はカメラの式を枝が映すコマの範囲で選ばれる部分だけにする（段階的な書き出しの
+      区間だけ。区間に映らない動きの書き方で区間の鍵を変えない。scene M4）。
     カメラつきの場面（project._cam_roles。timeline._resolve_camera_scenes）のメンバーは飛ばし、
     一番上のメンバーの位置で場面の画（_scene_branch）を1枚重ねる。その場面の画面に固定の物の
     うち、一番上のメンバーより下に並ぶものは場面の画の直後へ回す（固定の物は場面の画の上に
@@ -623,7 +626,8 @@ def _build_overlay_chain(project, objs, input_map, base, *, clip=None, k0=0):
     for step in _overlay_steps(project, objs):
         if step[0] == "scene":
             _kind, sc, members, fixed = step
-            p, cur = _scene_branch(project, sc, members, input_map, cur, clip=clip, k0=k0)
+            p, cur = _scene_branch(project, sc, members, input_map, cur, clip=clip, k0=k0,
+                                   cam_window=cam_window)
             parts.extend(p)
             for f in fixed:
                 p, cur = _overlay_one(project, f, input_map, cur, clip)
@@ -676,7 +680,7 @@ def _overlay_steps(project, objs):
 _SCENE_TO_YUVA = "scale=flags=area,format=yuva420p"
 
 
-def _scene_branch(project, sc, members, input_map, base, *, clip=None, k0=0):
+def _scene_branch(project, sc, members, input_map, base, *, clip=None, k0=0, cam_window=False):
     """カメラつきの場面の画を base へ重ねる部分（CLAUDE.md「カメラ」の節）。
 
     透明な world（color → gbrap。setpts で枝の最初のコマ K へ送る）へメンバーを
@@ -727,7 +731,7 @@ def _scene_branch(project, sc, members, input_map, base, *, clip=None, k0=0):
     # 画面へ重ねる前に yuva420p へ自分で揃える（色差は 2x2 の面積平均）。overlay の自動の変換
     # （bicubic）に任せると、色差の間引きが透明な world の黒を縁へ混ぜ、メンバーの縁の色が
     # 場面なしより最大 8 階調ずれる（FFmpeg 8 実測。面積平均では 2x2 に揃った縁は混ざらない）
-    flt = cam.filters(F) + [_SCENE_TO_YUVA]
+    flt = cam.filters(F, window=(F, F + n - 1) if cam_window else None) + [_SCENE_TO_YUVA]
     out = f"[sc{N}]"
     parts.append(f"{cur}{','.join(flt)}{out}")
     cur = out

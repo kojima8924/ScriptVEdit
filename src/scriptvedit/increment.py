@@ -24,7 +24,14 @@ concat（-c copy）でつなぎ、音声は全編1本の音声レグ（parallel.
          puppet_clip の生成物（"hold"）。最後のコマだけの .mov（frames/ の下。保持の対象）を
          作り、静止画と同じに区間へ切り詰める。
   - 全体を1区間にする（_whole_reason。点検の info segment-whole）: 尺の未確定の映像（time() の
-    無い映像・progress_bar。総尺が式に入る）、カメラつきの場面。
+    無い映像・progress_bar。総尺が式に入る）。
+  - カメラつきの場面（scene M4）も場面の頭で切る。カメラの時刻は場面の頭のコマからの数
+    （perspective の in-1+F の F = 枝の最初のコマ − 場面の頭のコマ）なので、区間を組む間は場面の頭の
+    コマ（Scene._head_frame）も Object の開始と同じだけ原点ぶんずらす（F は変わらず、前の場面の尺で
+    区間の鍵が動かない）。区間へ切り詰めたメンバー・固定の物の写しは、元の Object と同じ合成の役
+    （project._cam_roles）で場面の画に入れる。どちらも呼ぶ間だけで、finally で戻す。カメラの式は
+    枝が映すコマの範囲で選ばれる部分だけにする（Camera.filters の window。区間に映らない動きの
+    書き方で鍵が変わらない。境目の1枚で次の区間に入る場面も、その1枚で選ばれる動きだけが入る）。
   - 上流の尺で後ろの区間の鍵が変わらない条件は、場面の頭が格子に乗り（点検の info
     scene-off-grid）、区間の頭をまたぐ時間に依る Object が無いこと（segment-straddler）。
 
@@ -190,9 +197,6 @@ def _whole_reason(project, objs):
             return "progress_bar があります（総尺が式に入る）"
         if o.duration is None:
             return f"尺の決まっていない映像（time() の無い {os.path.basename(str(o.source))}）があります"
-    for sc in getattr(project, "_scenes", None) or []:
-        if sc._has_camera():
-            return f"カメラつきの場面 '{sc.id}' があります（場面の領域の M4 まで）"
     return None
 
 
@@ -417,7 +421,18 @@ def _segment_cmd(project, seg, out_path, *, lossless=False):
     arts = {}
     saved = []
     use = []
+    roles = getattr(project, "_cam_roles", None) or {}
+    saved_heads = []
     try:
+        if roles:
+            # 切り詰めた写しを元と同じ合成の役で場面の画に入れる（呼ぶ間だけの写しの表）
+            project._cam_roles = dict(roles)
+        if seg.split:
+            # カメラの時刻は場面の頭のコマからの数。場面の頭も原点ぶんずらす（F は変わらない）
+            for sc in getattr(project, "_scenes", None) or []:
+                if getattr(sc, "_cam", None) is not None and sc._head_frame is not None:
+                    saved_heads.append((sc, sc._head_frame))
+                    sc._head_frame = sc._head_frame - seg.ko
         for m in seg.members:
             if m.kind == "shift":
                 if seg.split:
@@ -427,7 +442,10 @@ def _segment_cmd(project, seg, out_path, *, lossless=False):
                         float(m.obj.start_time) - float(Fraction(seg.ko) / fr))
                 use.append(m.obj)
             else:
-                use.append(_cut_copy(m, seg, fr, arts))
+                c = _cut_copy(m, seg, fr, arts)
+                if id(m.obj) in roles:
+                    project._cam_roles[id(c)] = roles[id(m.obj)]
+                use.append(c)
         inputs = ["-f", "lavfi", "-i",
                   f"color=c={project.background_color}"
                   f":s={project.width}x{project.height}:d={dur}:r={fps}"]
@@ -442,7 +460,8 @@ def _segment_cmd(project, seg, out_path, *, lossless=False):
             base = "[chbase]"
         margin = 2.0 / fps
         clip = (max(0.0, t0 - margin), (seg.k1 - seg.ko) / fps + margin)
-        parts, base = _build_overlay_chain(project, use, input_map, base, clip=clip, k0=off)
+        parts, base = _build_overlay_chain(project, use, input_map, base, clip=clip, k0=off,
+                                           cam_window=seg.split)
         filter_parts.extend(parts)
         vmap = base
         if off > 0:
@@ -454,6 +473,10 @@ def _segment_cmd(project, seg, out_path, *, lossless=False):
     finally:
         for o, st in saved:
             o.start_time = st
+        for sc, head in saved_heads:
+            sc._head_frame = head
+        if roles:
+            project._cam_roles = roles
     cmd = ["ffmpeg", "-y"]
     cmd.extend(inputs)
     if filter_parts:

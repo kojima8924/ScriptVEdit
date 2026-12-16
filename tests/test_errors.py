@@ -7489,13 +7489,13 @@ ALL_TESTS += [
 _CAM_IMG = "asset('images/shape_badge.png')"
 
 
-def _expect_camera_render_raise(name, body, exc, must_contain, *, cache="off"):
+def _expect_camera_render_raise(name, body, exc, must_contain):
     """本文のレイヤー1つの Project を dry_run して exc を期待する（レイヤーは消す）"""
     tmp = _tmp_file(name)
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("from scriptvedit import *\n" + body)
     p = _mk_project()
-    p.layer(tmp, priority=0, cache=cache)
+    p.layer(tmp, priority=0)
     try:
         return _expect_raise(lambda: p.render("_tmp.mp4", dry_run=True), exc, must_contain)
     finally:
@@ -7651,16 +7651,6 @@ def check_camera_outside_object_between_members():
         for t in (tmp_a, tmp_b):
             if os.path.exists(t):
                 os.unlink(t)
-
-
-def check_camera_layer_cache_rejected():
-    """カメラつきの場面を含むレイヤーの cache= → ValueError（M4 まで）"""
-    return _expect_camera_render_raise(
-        "_tmp_cam_cache.py",
-        "with scene('s', 4) as sc:\n"
-        f"    a = Object({_CAM_IMG}).show(4)\n"
-        "    sc.zoom((0, 0, 320, 180), 1)\n",
-        ValueError, ("cache=",), cache="make")
 
 
 def check_camera_screen_errors():
@@ -7858,7 +7848,6 @@ ALL_TESTS += [
     ("camera 場面の入れ子", check_camera_nested_scenes),
     ("camera blend_mode のメンバー", check_camera_blend_mode_member),
     ("camera 場面の外の物がメンバーの間", check_camera_outside_object_between_members),
-    ("camera レイヤーの cache= の拒否", check_camera_layer_cache_rejected),
     ("camera screen の引数エラー", check_camera_screen_errors),
     ("camera 動きの Cue の循環", check_camera_move_cue_cycle),
     ("camera 動きの Cue の循環（名前を通る）", check_camera_move_cue_cycle_via_anchor),

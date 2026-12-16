@@ -821,7 +821,7 @@ class Scene:
         # カメラの指定（zoom を呼んだ順の _ZoomSpec）と、画面に固定した Object（screen を呼んだ順）
         self._zooms = []
         self._screen = []
-        # 作ったときの文脈（カメラつきの場面の入れ子の検査）とレイヤー（cache= の検査）
+        # 作ったときの文脈（カメラつきの場面の入れ子の検査）とレイヤー（レイヤーキャッシュの外部アンカーの控え）
         self._outer_scope = current_scope()
         self._layer_file = getattr(project, "_current_layer_file", None)
         # _resolve_camera_scenes が置く（Camera・場面の頭のコマ）
@@ -1506,12 +1506,6 @@ def _resolve_camera_scenes(project):
             raise ValueError(
                 f"{fn}: カメラつきの場面（size か zoom のある scene）は入れ子にできません。"
                 f"外側か内側のどちらかだけにカメラを付けてください")
-        spec = next((s for s in getattr(project, "_layer_specs", ())
-                     if s["filename"] == sc._layer_file), None)
-        if spec is not None and spec.get("cache", "off") != "off":
-            raise ValueError(
-                f"{fn}: カメラつきの場面を含むレイヤーに cache= は使えません"
-                f"（{os.path.basename(str(sc._layer_file))} の cache='{spec['cache']}'）")
         members = [o for o in vids if _camera_scene_of(o) is sc and not _is_screen_fixed(o)]
         fixed = [o for o in vids
                  if _is_screen_fixed(o) and any(e is sc for e in (o._scope or ()))]

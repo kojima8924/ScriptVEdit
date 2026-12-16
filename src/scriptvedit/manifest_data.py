@@ -1024,8 +1024,9 @@ _MANIFEST_PARAM_META = {
         "type": "bool", "default": False,
         "desc": "段階的な書き出し。場面の頭（最も近いコマ。30 コマ未満の区間は前へ足す）で区間に切り、"
                 "区間ごとの内容鍵（原点からの時刻で組んだコマンド）が同じ区間は書き出し直さない。"
-                "静止画・stills() の列・保持中の図は区間へ切り詰める。progress_bar・time() の無い映像・"
-                "カメラつきの場面があれば全体を1区間（点検の info segment-whole）。"
+                "静止画・stills() の列・保持中の図は区間へ切り詰める。カメラつきの場面も場面の頭で切り、"
+                "区間のカメラの式はその区間に映るコマで選ばれる動きだけ（ほかの場面の寄りを直しても鍵が変わらない）。"
+                "progress_bar・time() の無い映像があれば全体を1区間（点検の info segment-whole）。"
                 "出力は h264 の .mp4 だけで、start/end・parallel・video_segments・alpha と併用不可。"
                 "場面の終わりまで出る物は境目の1枚で次の区間にも入るので、その場面を直すと"
                 "次の区間も書き出し直しになりうる（時間に依る物なら点検の info segment-straddler）。"
@@ -1266,8 +1267,10 @@ _MANIFEST_NOTES = {
         "obj の出る時刻（最初のコマ）にその点が映る画面の位置へ obj の anchor（move と同じ語彙）を合わせる"
         "（左上は整数の画素。動きには付いて行かない）。move・shake と併用不可、drawtext 系には使えない"
         "（text_image で作る）。カメラの無い場面でも使える（world＝画面）",
-        "カメラつきの場面の入れ子・blend_mode のメンバー・with の外の物がメンバーの重なり順の間に入る・"
-        "カメラつきの場面を含むレイヤーの cache= は ValueError",
+        "カメラつきの場面の入れ子・blend_mode のメンバー・with の外の物がメンバーの重なり順の間に入るのは ValueError",
+        "カメラつきの場面を含むレイヤーも cache= で焼ける（場面の画ごと焼き、再生ではカメラを掛け直さない。"
+        "動きの at・land に書いた別のレイヤーのアンカー名は外部アンカーとして鮮度に入る）。"
+        "時刻表の場面の world・zoom・moves とメンバーの矩形・画面に固定の物の screen は再生でも出る（メタの控え）",
     ],
     "tag": [
         "with tag('名前', **info): は名札の文脈。中で作った Object の名札の ID は「名前/葉」"
@@ -1854,7 +1857,7 @@ _MANIFEST_NOTES = {
         "動きの区間と出た秒）。画面に固定の物にカメラの動きは当てず、図の中だけの動きは見ない",
         "segment-whole / scene-off-grid / segment-straddler: 段階的な書き出し（render(incremental=True)）の"
         "区切りの注意（場面のある Project だけ）。segment-whole は全体を1区間にする（progress_bar・time() の"
-        "無い映像・カメラつきの場面）、scene-off-grid は場面の頭がコマの格子に乗っていない（前の場面の尺を"
+        "無い映像）、scene-off-grid は場面の頭がコマの格子に乗っていない（前の場面の尺を"
         "変えると後ろの区間も書き出し直しになる）、segment-straddler は区間の頭をまたいで映る時間に依る"
         "Object（その区間の原点を開始まで引き戻す。静止画・stills()・保持中の図は区間へ切り詰めるので当たらない）",
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
@@ -2371,7 +2374,8 @@ _MANIFEST_CONSTRAINTS = [
                 "（scene の duration を省くと格子へ詰まる）、区間の頭をまたいで映る時間に依る Object"
                 "（動画・Effect つき・字など。静止画・stills()・保持中の図は切り詰めるので除く）が無いとき。"
                 "外れると p.audit() の info（scene-off-grid・segment-straddler）で分かる。"
-                "progress_bar・time() の無い映像・カメラつきの場面があれば全体を1区間にする（segment-whole）。",
+                "progress_bar・time() の無い映像があれば全体を1区間にする（segment-whole）。"
+                "カメラつきの場面も場面の頭で区間に切る。",
     },
     {
         "id": "web_preview_optimized",

@@ -1670,7 +1670,7 @@ def _audit_segments(project, findings):
     場面（scene）のある Project だけ見る（場面が無ければ区切りも無い）。区切り・原点の決まりは
     increment._layout をそのまま読む（ここで再実装しない）。
 
-    segment-whole: 全体を1区間にする（progress_bar・尺の未確定の映像・カメラつきの場面）。
+    segment-whole: 全体を1区間にする（progress_bar・尺の未確定の映像）。
     scene-off-grid: 場面の頭がコマの格子に乗っていない（場面ごとに1件）。
     segment-straddler: 区間の頭をまたいで時間に依る Object が映り、原点を引き戻す（Object ごとに1件）。
     """

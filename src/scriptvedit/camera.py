@@ -544,9 +544,23 @@ class Camera:
                 f"if(isnan(st(2,{wexpr})+st(3,{yexpr})+st(4,{pexpr})),0,"
                 f"if(isnan(st(5,{texpr})),0,{body}))),0)")
 
-    def _corner_expr(self, kexpr, axis, su, sv, b):
+    def _corner_expr(self, kexpr, axis, su, sv, b, window=None):
+        """隅の式。window=(ka, kb)（場面の頭からのコマ。枝が映すコマの範囲）を渡すと、その範囲で
+        選ばれない枝を省く（範囲のコマの値は省かない式と同じ浮動小数の計算）: ka 以前に始まった
+        動きは最後の1つだけ（ka 以降のコマはいつもその動きか後の動きを選ぶ）、kb より後に始まる
+        動きは無し。段階的な書き出しの区間の鍵が、区間に映らない動きの書き方で変わらないように
+        （scene M4）"""
+        moves = self._moves
         expr = _fnum(self._corner(self._init, axis, su, sv, b))
-        for m in self._moves:
+        if window is not None:
+            ka, kb = window
+            moves = [m for m in moves if m.k0 <= kb]
+            started = [i for i, m in enumerate(moves) if m.k0 <= ka]
+            if started:
+                i = started[-1]
+                expr = self._move_expr(moves[i], kexpr, axis, su, sv, b)
+                moves = moves[i + 1:]
+        for m in moves:
             expr = f"if(gte({kexpr},{m.k0}),{self._move_expr(m, kexpr, axis, su, sv, b)},{expr})"
         return expr
 
@@ -573,10 +587,13 @@ class Camera:
         ident = self._identity_values(pad)
         return any(self._static_values(s, pad) != ident for s in self._states())
 
-    def filters(self, F):
+    def filters(self, F, window=None):
         """メンバーを重ねた world（gbrap・まっすぐなα）を画面の絵にするフィルタの列。
 
         F: 枝の最初のコマ − 場面の頭のコマ（perspective の in は枝の頭で 1）。
+        window: 枝が映すコマの範囲 (ka, kb)（場面の頭からのコマ）。渡すと隅の式と enable を
+          その範囲で選ばれる部分だけにする（範囲のコマの絵は同じ。段階的な書き出しの区間だけが
+          使う。pad・perspective の有無はカメラ全体で決める）。None は全部（今までと同じ文字列）。
         """
         Ww, Hw = self.world
         W, H = self.screen
@@ -591,10 +608,20 @@ class Camera:
         if persp:
             kexpr = "in" if F == 1 else f"(in{F - 1:+d})"
             names = ("x0", "y0", "x1", "y1", "x2", "y2", "x3", "y3")
-            opts = [f"{n}='{self._corner_expr(kexpr, *c)}'"
+            opts = [f"{n}='{self._corner_expr(kexpr, *c, window=window)}'"
                     for n, c in zip(names, self._coefs(pad))]
             p = f"perspective={':'.join(opts)}:sense=source:interpolation=cubic:eval=frame"
             runs = self._identity_runs(pad) if _ENABLE_CUT else []
+            if window is not None:
+                # 恒等の区間を範囲 [ka, kb] へ切る（範囲の外の n の真偽は使われない）
+                ka, kb = window
+                clipped = []
+                for a, b2 in runs:
+                    lo = max(a, ka)
+                    hi = kb + 1 if b2 is None else min(b2, kb + 1)
+                    if lo < hi:
+                        clipped.append((lo, hi))
+                runs = clipped
             if runs:
                 p += f":enable='{self._enable_expr(runs, F)}'"
             out.append(p)
