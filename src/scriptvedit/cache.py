@@ -898,6 +898,20 @@ def cache_gc(keep_days, cache_dir=_CACHE_DIR, *, force=False):
     return removed_n
 
 
+def _touch_hit(*paths):
+    """命中したキャッシュの mtime を今にする（cache --gc は mtime の古い順に消すので、
+    使い続けている生成物を消さないため）。
+
+    段階的な書き出し（increment.py）の区間のように、命中ガードで再利用する生成物に呼ぶ。
+    無いファイル・触れないファイルは黙って飛ばす（mtime は鍵にも出力にも効かない）。
+    """
+    for path in paths:
+        try:
+            os.utime(path, None)
+        except OSError:
+            pass
+
+
 def _prune_empty_dirs(root):
     """空ディレクトリを再帰的に削除する（bottom-up）"""
     if not os.path.isdir(root):

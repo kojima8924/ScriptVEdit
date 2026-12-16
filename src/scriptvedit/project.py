@@ -46,11 +46,13 @@ from scriptvedit.parallel import _parallel_chunk_bounds, _parallel_chunk_count, 
 from scriptvedit.loudness import _LINEAR_GAIN_PLACEHOLDER, _LOUDNESS_MEASURE_FILTER, _collect_loudness_cmds, _ensure_linear_gain, _format_gain_db, _processing_peak
 from scriptvedit.wheremap import build as _timetable_build
 from scriptvedit.segments import _check_segments_objects, _check_segments_request, _collect_segments_cmds, _render_with_segments
+from scriptvedit.increment import _check_increment_request, _collect_increment_cmds, _render_incremental
 from scriptvedit.checkpoint import (
     _build_morph_webm_cmd, _collect_checkpoint_cmds, _morph_frame_count,
     _step_context, _terminal_frame_plan,
     _apply_checkpoint_final_state as _apply_checkpoint_final_state_impl,
     _ensure_checkpoints as _ensure_checkpoints_impl,
+    _plan_checkpoints as _plan_checkpoints_impl,
     _plan_object_checkpoints as _plan_object_checkpoints_impl,
     _process_checkpoints as _process_checkpoints_impl)
 from scriptvedit.layercache import (
@@ -1184,7 +1186,7 @@ class Project:
 
     def render(self, output_path, *, dry_run=False, timeout=None,
                start=None, end=None, draft=False, alpha=False, strict=False,
-               parallel=None, video_segments=None):
+               parallel=None, video_segments=None, incremental=False):
         # 以前はここに _ACTIVE_QUALITY の退避/復元だけを行う薄いラッパがあったが、
         # そのグローバルは書き込み専用（読み出しが存在しない＝効かないつまみ）
         # だったため撤去し、実装をこのメソッドへ統合した（監査 項目15a）。
@@ -1195,7 +1197,15 @@ class Project:
                 or parallel < 1):
             raise ValueError(
                 f"render: parallel は1以上の整数で指定してください: {parallel!r}")
+        if not isinstance(incremental, bool):
+            raise TypeError(
+                f"render: incremental は True / False で指定してください: {incremental!r}")
         output_path = os.fsdecode(output_path)
+        if incremental:
+            # 段階的な書き出し（increment.py）。出力形式・併用できない引数はレイヤーを実行する前に検査する
+            _check_increment_request(
+                self, output_path, start=start, end=end, video_segments=video_segments,
+                parallel=parallel, alpha=alpha)
         self._begin_render_pass(dry_run=dry_run, draft=draft, alpha=alpha)
         # video_segments: 書き出し済みの映像区間を結合して本レンダにする（segments.py）。
         # 出力形式・併用不可のオプション・区間の実在はレイヤーを実行する前に検査する
@@ -1282,6 +1292,26 @@ class Project:
             self._print_render_warnings()
             return None
 
+        if incremental and dry_run:
+            # 段階的な書き出し: main は区間の結合と mux、cache に全区間・切り出した列・音声レグ・測定
+            res = _collect_increment_cmds(self, output_path)
+            return {"main": _normalize_ffmpeg_cmd(res["main"]),
+                    "cache": _normalize_extra_cmds(res["cache"])}
+        if incremental:
+            n_seg, n_written = _render_incremental(self, output_path, timeout)
+            _generate_pending_caches(self)
+            generated = _GEN_COUNTER[0] - self._generated
+            cache_hits = sum(1 for existed in self._render_planned.values() if existed)
+            cache_misses = len(self._render_planned) - cache_hits
+            self._print_audit_summary(output_path)
+            print(f"\n完了: {output_path}")
+            print(f"[統計] 段階的な書き出し / 総時間 {_time.perf_counter() - _t0:.2f}s / "
+                  f"区間 {n_seg}（書き出し {n_written}） / "
+                  f"キャッシュ ヒット{cache_hits} ミス{cache_misses} / "
+                  f"生成した中間ファイル {generated}件")
+            self._print_render_warnings()
+            return None
+
         if dry_run:
             all_extra = self._collect_all_extra_cmds(output_path)
             # normalize_audio(mode="linear") の増幅量は測定して初めて決まる。
@@ -1348,10 +1378,23 @@ class Project:
         generated = _GEN_COUNTER[0] - self._generated
         cache_hits = sum(1 for existed in self._render_planned.values() if existed)
         cache_misses = len(self._render_planned) - cache_hits
-        # strict でなくても audit を回して1行サマリを出す（既定の render が
-        # 品質lintを一切実行しないと、出力末尾しか読まない利用者・AIに
-        # 「文字が画面外」「尺外に配置」等の沈黙する失敗が届かないため）。
-        # サマリは補助機能なので、audit 自体の失敗で本レンダを失敗させない。
+        self._print_audit_summary(output_path)
+        print(f"\n完了: {output_path}")
+        mode = "ドラフト" if draft else "本番"
+        if n_chunks >= 2:
+            mode += f"・並列{n_chunks}"
+        print(f"[統計] {mode} / 総時間 {elapsed:.2f}s / "
+              f"キャッシュ ヒット{cache_hits} ミス{cache_misses} / "
+              f"生成した中間ファイル {generated}件")
+        self._print_render_warnings()
+
+    def _print_audit_summary(self, output_path):
+        """strict でなくても audit を回して1行サマリを出す（既定の render が
+        品質lintを一切実行しないと、出力末尾しか読まない利用者・AIに
+        「文字が画面外」「尺外に配置」等の沈黙する失敗が届かないため）。
+        サマリは補助機能なので、audit 自体の失敗で本レンダを失敗させない。
+        通常のレンダと段階的な書き出し（render(incremental=True)）が呼ぶ。
+        """
         audit_line = None
         try:
             from importlib import import_module as _import_module
@@ -1366,14 +1409,6 @@ class Project:
             audit_line = None  # 品質lintの失敗はレンダ結果に影響しない
         if audit_line:
             print(audit_line)
-        print(f"\n完了: {output_path}")
-        mode = "ドラフト" if draft else "本番"
-        if n_chunks >= 2:
-            mode += f"・並列{n_chunks}"
-        print(f"[統計] {mode} / 総時間 {elapsed:.2f}s / "
-              f"キャッシュ ヒット{cache_hits} ミス{cache_misses} / "
-              f"生成した中間ファイル {generated}件")
-        self._print_render_warnings()
 
     def render_key(self, output_path, *, draft=False):
         """このレンダの内容鍵（16桁）。出力が同じになるレンダは同じ鍵になる。
@@ -1419,9 +1454,9 @@ class Project:
         レイヤーキャッシュの cache='auto' / 'use'）。
 
         最上位: format・source（width・height・fps・frames・window）・objects・scenes・cues・
-        markers・segments（段階的な書き出しが入るまでは空）。objects の行: id・auto・sig・scene・
-        screen・site・info・kind・z（重ねる順。0 が一番下）・f0 / f1（enable の閉区間に入る最初と
-        最後のコマ）・rect（{q: exact / approx / unknown, keys: [[f, x0, y0, x1, y1], …]}。画面の px）・
+        markers・segments（段階的な書き出し render(incremental=True) の区間 {f0, f1, id}。id は区間の鍵）。
+        objects の行: id・auto・sig・scene・screen・site・info・kind・z（重ねる順。0 が一番下）・
+        f0 / f1（enable の閉区間に入る最初と最後のコマ）・rect（{q: exact / approx / unknown, keys: [[f, x0, y0, x1, y1], …]}。画面の px）・
         moving・sound（[[f0, f1], …]）・parts（{id, name, f0, f1, rect, text, size, spoken, skim, info}）。
         scenes の行: id・info・f0・f1・world・zoom（[最小, 最大] の倍率）・moves。
         """
@@ -1658,6 +1693,7 @@ class Project:
     _apply_checkpoint_final_state = _apply_checkpoint_final_state_impl
     _process_checkpoints = _process_checkpoints_impl
     _ensure_checkpoints = _ensure_checkpoints_impl
+    _plan_checkpoints = _plan_checkpoints_impl
 
     # ffmpeg を実際に起動する段だけは project.py に残す。テストが
     # scriptvedit.project._run_ffmpeg_to_cache を差し替えて生成を偽装するため、

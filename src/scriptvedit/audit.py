@@ -90,6 +90,7 @@ from scriptvedit.nametags import _shown_duration, object_ids as _object_ids
 from scriptvedit.nametags import cues as _nametag_cues
 from scriptvedit.expr import Const
 from scriptvedit.filters.video import _fps_fraction, _tpad_first_frame
+from scriptvedit.increment import _layout as _increment_layout
 from scriptvedit.timeline import _camera_scene_of, _is_screen_fixed
 from scriptvedit.validate import _parse_color_rgb
 from scriptvedit.wheremap import build as _timetable_build
@@ -1479,7 +1480,7 @@ class _Timetable:
         if self._rows is not None:
             return
         try:
-            table = _timetable_build(self.project)
+            table = _timetable_build(self.project, segments=False)
         except Exception as e:   # 検査の失敗で点検・レンダを止めない
             _warn(self.project, f"点検: 時刻表を作れないので、字の矩形・動き・カメラの倍率の規則を"
                                 f"飛ばします（{type(e).__name__}: {e}）")
@@ -1664,6 +1665,52 @@ def _audit_cache_replay(objects, findings):
             obj=obj, data={"layer": name}))
 
 
+def _audit_segments(project, findings):
+    """段階的な書き出し（render(incremental=True)。increment._layout）の区切りの注意（どれも info）。
+    場面（scene）のある Project だけ見る（場面が無ければ区切りも無い）。区切り・原点の決まりは
+    increment._layout をそのまま読む（ここで再実装しない）。
+
+    segment-whole: 全体を1区間にする（progress_bar・尺の未確定の映像・カメラつきの場面）。
+    scene-off-grid: 場面の頭がコマの格子に乗っていない（場面ごとに1件）。
+    segment-straddler: 区間の頭をまたいで時間に依る Object が映り、原点を引き戻す（Object ごとに1件）。
+    """
+    lay = _increment_layout(project)
+    if not lay.has_scenes or lay.total <= 0:
+        return
+    fps = float(_fps_fraction(project.fps))
+    if lay.whole is not None:
+        findings.append(_finding(
+            "info", "segment-whole",
+            f"段階的な書き出し（render(incremental=True)）は全体を1区間にします: {lay.whole}。"
+            f"場面を1つ直しても全編を書き出し直します",
+            data={"reason": lay.whole}))
+    for sid, t, b in lay.off_grid:
+        findings.append(_finding(
+            "info", "scene-off-grid",
+            f"場面 '{sid}' の頭（{t:.6f} 秒）がコマの格子に乗っていません（区切りは最も近いコマ {b}）。"
+            f"前の場面の尺を変えると、後ろの区間の中身の位置がコマの端数ぶん動いて書き出し直しになります"
+            f"（scene の duration を省くと格子へ詰まる）",
+            start=t, data={"scene": sid, "frame": b}))
+    if lay.whole is not None:
+        return
+    seen = {}
+    for seg in lay.segments:
+        for obj in seg.straddlers:
+            seen.setdefault(id(obj), (obj, []))[1].append([seg.k0, seg.k1])
+    for obj, spans in seen.values():
+        heads = "・".join(f"{k0 / fps:.3f}秒" for k0, _k1 in spans)
+        label = _obj_label(obj)
+        origin = getattr(obj, "_audio_source", None)
+        if origin and not getattr(obj, "_tag", None) and getattr(obj, "_text_spec", None) is None:
+            label = os.path.basename(str(origin))   # 焼いた後は元の素材の名前で示す
+        findings.append(_finding(
+            "info", "segment-straddler",
+            f"{label}: 区間の頭（{heads}）をまたいで映る、時間に依る Object です。"
+            f"その区間の原点がこの Object の開始まで戻るので、前の場面でこの Object の位置や尺が変わると"
+            f"その区間も書き出し直しになります（静止画・stills()・保持中の図は区間へ切り詰めるので当たらない）",
+            obj=obj, data={"segments": spans}))
+
+
 # camera-upscale: メンバーの画素が画面の何倍まで引き伸ばされてよいか（これを超えると warning）
 _CAMERA_UPSCALE_MAX = 1.5
 
@@ -1821,6 +1868,9 @@ _CODES = {
     "layer-cache-uninspected": "info",
     "camera-upscale": "warning",
     "label-during-move": "info",
+    "segment-whole": "info",
+    "scene-off-grid": "info",
+    "segment-straddler": "info",
 }
 
 # 規則の数の既定（configure(audit=) のキー。levels のほかに、その規則を入れた段が足す）
@@ -1961,6 +2011,7 @@ def audit_project(project, *, transparent=False):
     _audit_moves(project, items, merged, tt, findings)
     _audit_cache_replay(objects, findings)
     _audit_camera(project, findings)
+    _audit_segments(project, findings)
     return _finish(project, findings, rules, tt.refs)
 
 

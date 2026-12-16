@@ -325,6 +325,11 @@ def test_concat_matches_the_whole(work):
         o["site"] = None
     for o in joined["objects"]:
         o["site"] = None
+    # segments（段階的な書き出しの区間）は Project ごとの区切りなので比べない（一体の表は場面の頭で切り、
+    # 30 コマ未満の区間を前へ足す。ここは 10fps で 2 秒ずつなので一体の表は1区間）
+    assert [(g["f0"], g["f1"]) for g in t_whole["segments"]] == [(0, 39)]
+    assert [(g["f0"], g["f1"]) for g in joined["segments"]] == [(0, 19), (20, 39)]
+    joined["segments"] = t_whole["segments"] = []
     assert json.dumps(joined, sort_keys=True) == json.dumps(t_whole, sort_keys=True)
     seg = wheremap.concat([("c1", t1), ("c2", t2)], segments=[{"f0": 0, "f1": 9, "id": "x"}])
     assert seg["segments"] == [{"f0": 0, "f1": 9, "id": "x"}]

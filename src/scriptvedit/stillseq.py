@@ -379,6 +379,8 @@ def _finalize_hold_object(cache_path, cmd, origin_sources, n_frames, fps_frac, g
     obj._generated_length = total
     obj._generated_dims = None if dims is None else (int(dims[0]), int(dims[1]))
     obj._has_audio = False
+    # コマの速さとコマ数（段階的な書き出しが「最後のコマの保持中」を数える。increment.py）
+    obj._hold_seq = {"fps": Fraction(fps_frac), "frames": int(n_frames)}
     return obj
 
 
@@ -429,6 +431,24 @@ def stills(items, *, total=None, size=None, fps=None):
     src_size = _check_same_size(paths)
     if src_size == size:
         size = None     # 画像と同じ寸法の size は何もしない（同一出力なら同一鍵）
+    counts = [b - a for a, b in zip(starts_f, starts_f[1:] + [n_total])]
+    cache_path, cmd, generate = _stills_artifact(paths, starts_f, n_total, fps_frac, size)
+    obj = _finalize_hold_object(cache_path, cmd, paths, n_total, fps_frac, generate,
+                                dims=size or src_size)
+    obj.starts = [_grid_seconds(f, fps_frac) for f in starts_f]
+    obj.frame_counts = counts
+    # 列の中身（段階的な書き出しが区間の列を作り直すのに読む。increment.py）
+    obj._hold_seq.update({"paths": list(paths), "starts": list(starts_f), "size": size})
+    return obj
+
+
+def _stills_artifact(paths, starts_f, n_total, fps_frac, size):
+    """絵の列（パス・各絵の開始コマ・総コマ数）の .mov の (パス, 生成コマンド, 生成する関数)。
+
+    stills() と段階的な書き出し（increment.py が区間で切り出した列）が共用する。
+    size は画像と同じ寸法なら None にしてから渡す（同一出力なら同一鍵）。
+    鍵・コマンドの決まりは stills() の docstring。Object は作らない（登録しない）。
+    """
     counts = [b - a for a, b in zip(starts_f, starts_f[1:] + [n_total])]
     fps_text = _fps_text(fps_frac)
 
@@ -489,11 +509,7 @@ def stills(items, *, total=None, size=None, fps=None):
             except OSError:
                 pass
 
-    obj = _finalize_hold_object(cache_path, cmd, paths, n_total, fps_frac, generate,
-                                dims=size or src_size)
-    obj.starts = [_grid_seconds(f, fps_frac) for f in starts_f]
-    obj.frame_counts = counts
-    return obj
+    return cache_path, cmd, generate
 
 
 def _frame_bytes(img, w, h, i):

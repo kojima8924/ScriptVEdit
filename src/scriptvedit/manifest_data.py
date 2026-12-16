@@ -133,6 +133,10 @@ _MANIFEST_DETAILS = {
         "video_segments=[...] は書き出し済みの映像区間（h264 .mp4）を -c copy で結合し、"
         "音声は Project のグラフで全編1本にして mux する（出力は .mp4 だけ。"
         "映像 Object があれば ValueError。コマ数の合計は ceil(総尺×fps) に合わせる）。\n"
+        "incremental=True は段階的な書き出し: 場面の頭で全編を区間に切り、区間ごとの内容鍵で "
+        "__cache__/artifacts/vseg/<鍵>.mp4 を作って -c copy でつなぐ（音声は全編1本）。"
+        "鍵が同じ区間は書き出さないので、場面を1つ直すと書き出すのはその区間だけ"
+        "（出力は h264 の .mp4 だけ。start/end・parallel・video_segments・alpha と併用不可）。\n"
         "レンダの内容鍵は render_key()（dry_run のコマンド列から。cold / warm で同じ）。"),
 }
 
@@ -1016,6 +1020,17 @@ _MANIFEST_PARAM_META = {
         "desc": "書き出し済みの映像区間（h264 .mp4 のパスの列）。-c copy で結合し、"
                 "音声は Project のグラフで1本にして mux する。音声 Object と marker だけの"
                 " Project で使う（映像 Object があれば ValueError）"},
+    ("Project.render", "incremental"): {
+        "type": "bool", "default": False,
+        "desc": "段階的な書き出し。場面の頭（最も近いコマ。30 コマ未満の区間は前へ足す）で区間に切り、"
+                "区間ごとの内容鍵（原点からの時刻で組んだコマンド）が同じ区間は書き出し直さない。"
+                "静止画・stills() の列・保持中の図は区間へ切り詰める。progress_bar・time() の無い映像・"
+                "カメラつきの場面があれば全体を1区間（点検の info segment-whole）。"
+                "出力は h264 の .mp4 だけで、start/end・parallel・video_segments・alpha と併用不可。"
+                "場面の終わりまで出る物は境目の1枚で次の区間にも入るので、その場面を直すと"
+                "次の区間も書き出し直しになりうる（時間に依る物なら点検の info segment-straddler）。"
+                "1本レンダとのコマ・コマ数・pts・音声は同じ（映像は可逆の符号化なら画素まで同じで、"
+                "既定の非可逆では区間ごとの符号化の誤差だけ違う）"},
     ("Project.marker", "time"): {
         "type": "any", "required": True,
         "desc": "秒（数値）・アンカー名の文字列（例 'q2.start'）・Cue（例 cue('答え') - 1.0）。"
@@ -1805,7 +1820,7 @@ _MANIFEST_NOTES = {
         "web-content-uninspected（info）・morph-sdf-crossfade（warning）・cue-approx（info）・"
         "text-too-brief（info）・unread-too-fast（warning / info）・text-outside-safe（warning / info）・"
         "text-crowded（warning / info）・layer-cache-uninspected（info）・camera-upscale（warning）・"
-        "label-during-move（info）",
+        "label-during-move（info）・segment-whole（info）・scene-off-grid（info）・segment-straddler（info）",
         "text-too-small は obj.part(size=) の字にも効く（Object の resize / scale の縦の倍率を掛けた"
         "画面上の大きさ。装飾の規則は当てない。字の申告を持つ text_image・図では、申告の一番小さい字以上の"
         "part は出さない＝同じ字を二重に知らせない）。カメラつきの場面のメンバー（画面に固定の物を除く）の"
@@ -1837,6 +1852,11 @@ _MANIFEST_NOTES = {
         "持ち主の Object の動き（時刻表の行の moving）か、持ち主がカメラつきの場面のメンバーならその場面の"
         "カメラの動き（scenes[].moves）の内側（両端から 0.1 秒以上）にある（項目ごとに1件。data に"
         "動きの区間と出た秒）。画面に固定の物にカメラの動きは当てず、図の中だけの動きは見ない",
+        "segment-whole / scene-off-grid / segment-straddler: 段階的な書き出し（render(incremental=True)）の"
+        "区切りの注意（場面のある Project だけ）。segment-whole は全体を1区間にする（progress_bar・time() の"
+        "無い映像・カメラつきの場面）、scene-off-grid は場面の頭がコマの格子に乗っていない（前の場面の尺を"
+        "変えると後ろの区間も書き出し直しになる）、segment-straddler は区間の頭をまたいで映る時間に依る"
+        "Object（その区間の原点を開始まで引き戻す。静止画・stills()・保持中の図は区間へ切り詰めるので当たらない）",
         "configure(audit={'levels': {code: 'off'}}) で code を消し、'warning' / 'info' で重さを変える"
         "（strict・render の要約にも効く）"],
     "Project.inspect": ["レイヤーを実行しない。render()（dry_run=True でよい）か audit() の"
@@ -2340,6 +2360,18 @@ _MANIFEST_CONSTRAINTS = [
                 "codec が揃い、fps が Project と同じで、コマ数の合計が ceil(総尺×fps)"
                 "（総尺は音声側の尺）でなければ ValueError（実レンダ時に probe。"
                 "dry_run は区間の実在だけ見る）。",
+    },
+    {
+        "id": "incremental_segments",
+        "topic": "出力",
+        "severity": "info",
+        "applies_to": ["Project.render"],
+        "text": "render(incremental=True) は場面の頭で区間に切り、区間ごとの内容鍵で書き出しを使い回す。"
+                "上流の場面の尺を変えても後ろの区間を書き出し直さないのは、場面の頭がコマの格子に乗り"
+                "（scene の duration を省くと格子へ詰まる）、区間の頭をまたいで映る時間に依る Object"
+                "（動画・Effect つき・字など。静止画・stills()・保持中の図は切り詰めるので除く）が無いとき。"
+                "外れると p.audit() の info（scene-off-grid・segment-straddler）で分かる。"
+                "progress_bar・time() の無い映像・カメラつきの場面があれば全体を1区間にする（segment-whole）。",
     },
     {
         "id": "web_preview_optimized",

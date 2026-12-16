@@ -8139,6 +8139,76 @@ ALL_TESTS += [
 ]
 
 
+# --- base M4: 段階的な書き出し render(incremental=True)（increment.py） ---
+
+def _increment_project(tmpdir):
+    """画像1枚の Project（dry_run だけで使う。160x90・10fps）"""
+    path = os.path.join(tmpdir, "inc_layer.py")
+    with open(path, "w", encoding="utf-8", newline="\r\n") as f:
+        f.write("from scriptvedit import *\n"
+                "with scene('a'):\n"
+                "    Object('assets/images/shape_dots.png').time(2)\n")
+    p = Project()
+    p.configure(width=160, height=90, fps=10)
+    p.layer(path)
+    return p
+
+
+def check_increment_rejects_options():
+    """render(incremental=True): start / end・parallel・video_segments・alpha・.mp4 以外の出力 → ValueError
+    （レイヤーを実行する前に止める）"""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        seg = os.path.join(tmpdir, "seg.mp4")
+        with open(seg, "wb"):
+            pass
+        out = os.path.join(tmpdir, "o.mp4")
+        cases = [
+            (dict(start=0, end=1), out, ("start / end",)),
+            (dict(end=1), out, ("start / end",)),
+            (dict(parallel=2), out, ("parallel",)),
+            (dict(video_segments=[seg]), out, ("video_segments",)),
+            (dict(alpha=True), out, ("alpha",)),
+            (dict(), os.path.join(tmpdir, "o.webm"), ("h264", ".mp4")),
+            (dict(), os.path.join(tmpdir, "o.mov"), ("h264", ".mp4")),
+            (dict(), os.path.join(tmpdir, "o.gif"), ("h264", ".mp4")),
+        ]
+        for kwargs, path, words in cases:
+            p = _increment_project(tmpdir)
+            ok, msg = _expect_raise(
+                lambda: p.render(path, dry_run=True, incremental=True, **kwargs),
+                ValueError, ("incremental",) + words)
+            if not ok:
+                return False, f"{kwargs} {path}: {msg}"
+        return True, "併用できない引数と .mp4 以外の出力を全部拒否"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        activate(None)
+
+
+def check_increment_requires_bool():
+    """render(incremental=…) は True / False だけ（1・'yes' は TypeError）"""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        for bad in (1, "yes", None):
+            p = _increment_project(tmpdir)
+            ok, msg = _expect_raise(
+                lambda: p.render(os.path.join(tmpdir, "o.mp4"), dry_run=True, incremental=bad),
+                TypeError, ("incremental",))
+            if not ok:
+                return False, f"{bad!r}: {msg}"
+        return True, "True / False 以外を拒否"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        activate(None)
+
+
+ALL_TESTS += [
+    ("incremental 併用できない引数・出力の拒否", check_increment_rejects_options),
+    ("incremental は bool だけ", check_increment_requires_bool),
+]
+
+
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):
     """各エラーケースを pytest 経由で検証する（失敗時はメッセージを表示）

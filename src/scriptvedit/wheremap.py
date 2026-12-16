@@ -28,7 +28,8 @@ audit.py（点検 M4 が矩形と動きの区間を読む）だけなので SCC�
   scenes   {id, info, f0, f1, world, zoom, moves}
   cues     {ref, word, nth, f, precision}
   markers  {f, label}
-  segments 段階的な書き出し（base M4）が入るまでは空のリスト
+  segments 段階的な書き出し（render(incremental=True)。increment._plan）の区間 {f0, f1, id}。
+           id は区間の鍵（同じなら同じ画）。全編を書き出すかどうかに依らず、いつも計画から埋める
 
 コマ: f0・f1 は enable の閉区間に入る最初と最後のコマ（終わりは ffmpeg と同じ浮動小数で比べる。
 境目の1枚は、境目が double で格子に乗るときだけ前後の両方に入る）。尺の未確定（duration=None）は
@@ -54,9 +55,11 @@ from scriptvedit.expr import Const, Expr
 from scriptvedit.expr_scan import _compile_u_eval, _pl_ends, _pl_pieces
 from scriptvedit.filters.audio import _sounding_intervals
 from scriptvedit.filters.video import (
-    _canvas_dims, _drop_shadow_extent, _effect_ctx, _fps_fraction, _outline_width,
+    _canvas_dims, _drop_shadow_extent, _effect_ctx, _enable_last_frame, _fps_fraction,
+    _outline_width,
     _output_frame_count, _overlay_steps, _placed_base_dims, _plan_placement, _scale_value,
     _t_ceil, _t_floor, _tpad_first_frame, _video_tail_hold)
+from scriptvedit.increment import _timetable_segments
 from scriptvedit.nametags import object_rows
 from scriptvedit.nametags import cues as _word_cues
 from scriptvedit.state import _TERMINAL_FRAME_EFFECTS, _TIME_SHIFT_EFFECTS
@@ -114,17 +117,10 @@ def _last_frame(t, fps):
 
     ffmpeg の enable の t は「pts × タイムベースの double 値」（タイムベースは背景の 1/fps）なので、
     同じ浮動小数の掛け算で比べる（有理数で数えると、10fps の 0.7 秒の終わりは 7 × 0.1 =
-    0.7000000000000001 > 0.7 で窓の外なのに、コマ 7 を入れてしまう）。
+    0.7000000000000001 > 0.7 で窓の外なのに、コマ 7 を入れてしまう）。本体は
+    filters/video._enable_last_frame（段階的な書き出しと共用）。
     """
-    end = float(_t_ceil(t))
-    fr = _fps_fraction(fps)
-    q = fr.denominator / fr.numerator   # av_q2d(1/fps)
-    f = int(end // q)
-    while f > 0 and f * q > end:
-        f -= 1
-    while (f + 1) * q <= end:
-        f += 1
-    return f
+    return _enable_last_frame(t, fps)
 
 
 def _clamp_frame(f, total):
@@ -833,15 +829,16 @@ def _with_project(project, fn):
             activate(prev)
 
 
-def build(project):
+def build(project, *, segments=True):
     """時刻表の dict（形式 scriptvedit.timetable/1）。タイムラインを解いた Project に呼ぶ。
 
     何も生成しない（生成物を probe しない）。p.timetable() は自分の dry_run の後にこれを呼ぶ。
+    segments=False は segments を空にする（区間の鍵はコマンドを組んで取るので、読まない点検は省く）。
     """
-    return _with_project(project, lambda: _build(project))
+    return _with_project(project, lambda: _build(project, segments))
 
 
-def _build(project):
+def _build(project, segments=True):
     total = _total_frames(project)
     z = _z_order(project)
     roles = getattr(project, "_cam_roles", None) or {}
@@ -894,7 +891,8 @@ def _build(project):
         "scenes": _scenes(project, total),
         "cues": _cues(project, total),
         "markers": _markers(project, total),
-        "segments": [],
+        # 段階的な書き出し（increment.py）の区間。id は区間の鍵（同じなら同じ画）
+        "segments": _timetable_segments(project) if segments else [],
     }
 
 

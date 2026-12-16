@@ -48,7 +48,7 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   （または `narrate()`）。describe の constraints（`object_registered_at_creation`）にも載せてある。
 - **priority が同じ Object は登録順に重なる**（`sorted(key=priority)` が安定ソートなので、
   `p.layer()` を呼んだ順・レイヤー内は作った順で、後が上）。
-- パッケージ本体は `src/scriptvedit/`（67モジュール）。`pip install -e .` で
+- パッケージ本体は `src/scriptvedit/`（68モジュール）。`pip install -e .` で
   どのディレクトリからでも `from scriptvedit import *`。
 
 ## 2. 最初に読むもの（最重要）
@@ -229,7 +229,7 @@ pad（SEGVバリア, §4.1）が付かないコマンドになる。**formula + 
 「いま何が未生成か」ではない。だから `__cache__` に何があっても出力コマンドは同じで、
 **実レンダの後にキャッシュを消さずスナップショットを回してよい**。
 
-この契約を守っているのは次の7つの収集経路。**新しい中間生成物を足すときも必ず揃えること**
+この契約を守っているのは次の8つの収集経路。**新しい中間生成物を足すときも必ず揃えること**
 （1つでも「存在すればコマンドを出さない」を入れると、実レンダの有無でスナップショットが落ちる）:
 
 | 経路 | 場所 |
@@ -241,6 +241,7 @@ pad（SEGVバリア, §4.1）が付かないコマンドになる。**formula + 
 | ラウドネス測定（`normalize_audio(mode="linear")`） | `loudness.py` の `_collect_loudness_cmds`（測定結果 JSON の有無は見ない） |
 | `stills()` / `frames()` の動画（図解アニメの `framekit.build`・Blender の切り絵 `puppet_clip()` も） | `stillseq.py` の `_finalize_hold_object`（dry_run 分岐が存在チェックより前。`frames()` の `draw` は dry_run では呼ばない。`puppet_clip()` は dry_run で Blender を起動せず、連番 PNG を書く Blender のコマンドも cache 側に載せる） |
 | 区間結合（`render(video_segments=)`）の音声レグ | `segments.py` の `_collect_segments_cmds`（音声レグは `__cache__/artifacts/audio_leg/<鍵>.m4a`、concat リストは `__cache__/work/segments_<鍵>/` の決定的な名前。音声レグのキャッシュ・作業ディレクトリの有無は見ない） |
+| 段階的な書き出しの区間（`render(incremental=True)`） | `increment.py` の `_collect_increment_cmds`（ほかの経路の収集の後に、全区間 `__cache__/artifacts/vseg/<鍵>.mp4`・区間で切り出した列（`stills/`）・最後のコマの .mov（`frames/`）・音声レグを載せ、main は結合と mux。concat リストは `__cache__/work/increment_<鍵>/`。区間・生成物の有無は見ない） |
 
 compute / from_project / xfade の経路だけが存在チェックを dry_run 分岐より**前**に置いており、それが
 「実レンダ後に test18 / test24 / test57 / test74 が落ちる」罠の正体だった
@@ -1490,6 +1491,69 @@ segments → parallel の一方向で、逆向きにしない）。
 書き換えない**（エスケープ規則がフィルタごとに違い安全に取り出せない）ので、フォントや
 リポジトリの置き場所が違う別マシンでは同じ Project でも鍵が変わる（docstring に明記）。
 
+### 段階的な書き出し（`render(incremental=True)`。`increment.py`）
+
+場面の頭で全編を区間に切り、区間ごとの内容鍵が同じなら書き出し直さない（base M4。既定ではない）。
+`increment.py` は parallel.py・segments.py と同じ「project を第1引数に取る自由関数」で、import は
+increment → segments・parallel の一方向（逆向きにしない。wheremap・audit・project が increment を読む）。
+
+- **区切り（`_layout`）**: 全レイヤーの場面の頭を `_tpad_first_frame` で最も近いコマへ（キャッシュ再生した
+  レイヤーはメタの場面の f0）。30 コマ（`_SEGMENT_MIN_FRAMES`）未満の区間は前へ足す（最初なら次へ。`_merge_short`）。
+  progress_bar・`time()` の無い映像（尺の未確定）・カメラつきの場面があれば全体を1区間（`_whole_reason`。
+  Object はそのまま使い、開始も丸めない）。
+- **映る Object**: enable の閉区間と同じ丸め（`_tpad_first_frame` と `filters/video._enable_last_frame`。時刻表の
+  `_last_frame` と共用）で区間のコマに掛かる物を全部（境目の1枚も）。動画の EOF が enable より先でも入れる（害は無い）。
+  **場面の終わりまで出る物は境目の1枚で次の区間にも入る**: 中身を直すと次の区間の鍵も変わり、時間に依る物なら
+  次の区間の原点を自分の開始まで引き戻す（前の場面の尺でも次の区間が変わる。info `segment-straddler`）。
+  境目の1枚だけを静止画に焼いても、その生成物の鍵（パス署名）が元の Object の指定で変わるので直らない。
+  覆われているかは見ない。README・describe に書いてある（場面の物を1コマ短くすれば避けられる）。
+- **原点 ko**: 区間の頭と、時間に依る Object（"shift"）の開始の早い方をコマへ切り下げた所（`_origin_frame`。
+  格子から 1µs 以内はそのコマ。`time()` の足し算の端数 2.0333333333333 を 60 コマへ切り下げない）。
+  subtitles / karaoke は字幕ファイルの時刻を入力の pts と比べるので開始を 0 とみなす（原点 0）。
+  "shift" の開始は呼ぶ間だけ `round(開始 − ko/fps, 7)`（0.1µs）にし、finally で戻す。
+- **切り詰め（原点を引き戻さない）**: `_static_ops`（Transform の値が定数、Effect は `move`・`blend_mode` の定数
+  だけ。焼ける Effect はチェックポイントで動画になるので、焼く前の点検と焼いた後の書き出しで結論が変わらない）の
+  ① 静止画（"still"）、② `stills()` の列（"stills"。`Object._hold_seq` の paths・starts から区間のコマの項目を
+  切り出し、`stillseq._stills_artifact` で作り直す。保持中のコマは最後の項目）、③ 最後のコマを保持中の
+  frames・図・puppet_clip（"hold"。`_last_frame_artifact` が最後のコマだけの .mov を `frames/` に作る）。
+  写しは `copy.copy`（元の Object は変えない）で、開始は区間に映る最初のコマちょうど、尺は最後のコマの
+  半コマ先まで（閉区間の enable が最後のコマを必ず含み次を含まない。保持の tpad も足りる）。②③は
+  生成物の fps が Project の fps と同じときだけ（`_hold_seq["fps"]`）。コマの対応は「映る最初のコマ f0 + j」
+  （tpad が f0 枚を複製するので、開始が格子から外れていても同じ）。
+- **コマンド（`_segment_cmd`）**: 並列チャンクと同じ形（背景 `d=コマ数/fps` を setpts で区間の頭へ送り、
+  `_build_overlay_chain` を clip・k0 つきで呼び、戻す）。T8 の合成のループの4つ目の経路。符号化は
+  `project._encode_args` の h264（`lossless=True` はテスト用の `-qp 0`）。
+- **鍵（`_segment_key`）**: コマンドの `-i` の直後を `_src_signature`、出力パスと `-threads` を除き、コマ数・
+  `_SEGMENT_VER` を足す。**区切り・原点・切り詰めの決まりを変えたら `_SEGMENT_VER` を上げる。**
+  切り出した列は stills と同じ鍵（項目の内容指紋とコマ数）なので、直した項目の区間だけ鍵が変わる。
+- **blend_mode の透明キャンバスの尺は窓の終わり**（`_build_blend_mode_overlay`。表示の終わり＋2コマ。尺の未確定は
+  総尺のまま）。総尺を入れていた頃は、上流の尺で blend を含む区間の鍵が変わった（test78 のスナップショットだけが変わった）。
+- **実レンダ（`_render_incremental`）**: 数式・web は全部、チェックポイントは `_plan_checkpoints`（計画して最終状態
+  だけ当てる）→ 鍵 → 欠けた区間に映る Object の分だけ `_ensure_checkpoints(only=[(Object, 計画)])` で実行
+  （`checkpoint._run_checkpoint_plan`。ステップはクロージャに値を固定しているので最終状態の後でも組める）。
+  区間は一時パス → `stillseq._commit_verified`（コマ数を確かめて os.replace）。命中は `_segment_ok`（0 バイトでなく
+  コマ数が合う）で、切り出した列・最後のコマの .mov も同じ判定（`arts` の値 (コマンド, 生成する関数, コマ数)）。
+  命中した区間・書き出した区間が使う切り出した生成物は `cache._touch_hit`（mtime を今に。`cache --gc` 対策）。
+  命中した区間に映る Object のチェックポイントは実行も touch もしない（区間に焼き込まれている。gc で消えたら
+  書き出し直すときに作る）。例外は2つ: `cache='make'` のレイヤーの Object（レイヤーの webm を最後に焼くので
+  区間の命中に依らず実行する）と、音声レグが外れたときの音声つきの Object（音声レグと linear の測定パスは
+  映像入力の添字を保つためにチェックポイントを `-i` に入れるので、gc で消えたまま組むと入力を開けずに落ちた）。
+  **鍵は実レンダでも dry_run の規則で取る**（`_plan` が `project._dry_run` を立てた間に `_segment_cmd` を組む）。
+  `__cache__` の生成物の寸法は dry_run では不明扱い・実レンダでは在れば probe されるので、立てないと live の
+  scale の pad（§4.1）・rotate の expand などで cold / warm の鍵が食い違った。書き出すコマンドは `_render_segment` が
+  生成物を作った後に実レンダの規則で組み直す（寸法は入力で決まるので、鍵が同じなら中身も同じ）。
+  通常のレンダと同じく最後に audit の1行要約とキャッシュの統計を出す（`Project._print_audit_summary`）。
+  音声は `segments._ensure_audio_leg`、結合は `parallel._write_concat_list`・`_build_concat_mux_cmd`（区間結合と同じ）。
+  通しの `stills()` の列そのもの（.mov）はレイヤーの実行で作られるので、項目を直すとその1本も作り直す
+  （区間で書き出すのは直した区間だけ）。区間の同時書き出しは後回し（`configure(parallel=)` は鍵に効かない）。
+- **時刻表**: `wheremap.build` の `segments` は `increment._timetable_segments`（`_plan` の区間 `{f0, f1, id}`）。
+  点検の `_Timetable` は区間を読まないので `build(segments=False)`。
+- **点検（info）**: `_audit_segments` が `_layout` を読む（場面のある Project だけ）: `segment-whole`・
+  `scene-off-grid`（場面ごと）・`segment-straddler`（区間の頭の前から映る "shift" の Object ごと）。
+- 回帰は `tests/test_increment.py`（①〜⑦: 可逆の区間と1本レンダの画素・pts・PCM、上流の尺で後ろの鍵が
+  変わらず ffmpeg が走らない、列の1項目、progress_bar、同時数、cold / warm、残骸の作り直し）とエラーの
+  `check_increment_*`。
+
 ### Cue（後で解ける時刻。`timeline.py`）
 
 - **絶対秒へ解く関数は `timeline._abs_seconds(project, value, *, what, partial, allow_negative)` の1つだけ**。
@@ -1764,7 +1828,9 @@ segments → parallel の一方向で、逆向きにしない）。
 - `wheremap.concat([(接頭辞, 表), …], segments=None)` は dict だけを読み、ID に「接頭辞/」、コマを前の表の総コマ数、
   z を前の表の映像の Object の数だけずらす。章の終わりちょうどまで映る物は、一体の表では次の章の頭のコマにも入る
   （章の書き出しにはそのコマが無い）ので、そこだけ一体の表と違う。
-- `segments` は段階的な書き出し（base M4）が入るまでは空、`source.window` は常に None（全編）。当たり判定
+- `segments` は段階的な書き出しの区間（`increment._timetable_segments`。`render(incremental=True)` を使うかに
+  依らず、いつも計画から埋める。id は区間の鍵）。concat は各表の segments もコマをずらしてつなぐ（`segments=` で
+  差し替えられる）。`source.window` は常に None（全編）。当たり判定
   `wheremap.hit` は review R3 で足す。エラーは `tests/test_errors.py` の `check_timetable_*`。
 
 ### 検査系（viz.py / p.inspect()）は本体の規則を再実装しない

@@ -176,7 +176,10 @@ max(12px × 高さ/1080, 0.5 × 小さい方の size) より狭い（重なり�
 レイヤーキャッシュから再生したレイヤーは中身を点検できないので `layer-cache-uninspected`（info。
 レイヤーごとに1件）。カメラつきの場面で、メンバーが見えている間の寄りの倍率（world 1px が画面の何 px か）×
 メンバー自身の定数の `scale` が 1.5 を超えると `camera-upscale`（warning。カメラが寄っている（倍率 > 1）ときだけ。
-傾いたカメラの倍率は画面の手前の隅の倍率。メンバーごとに1件。`scene(size=)` で world を大きくし、図を world の px で描く）。code ごとの重さと規則の数は
+傾いたカメラの倍率は画面の手前の隅の倍率。メンバーごとに1件。`scene(size=)` で world を大きくし、図を world の px で描く）。
+場面のある Project では、段階的な書き出し（`render(incremental=True)`）の区切りの注意を info で出す:
+全体を1区間にする `segment-whole`、場面の頭がコマの格子に乗っていない `scene-off-grid`、区間の頭を
+またいで映る時間に依る Object の `segment-straddler`（→「段階的な書き出し」節）。code ごとの重さと規則の数は
 `p.configure(audit={"levels": {"text-too-brief": "off"}, "min_show": 1.5, "unread_cps": 8,
 "unread_min_chars": 20, "text_gap": 12})` で変える
 （levels は全 code に効き、strict と render の要約にも効く。`audit=None` で既定へ戻す）。
@@ -1022,7 +1025,7 @@ for o in table["objects"]:
 ```
 
 - 形式名は `scriptvedit.timetable/1`。最上位は `format`・`source`（`width`・`height`・`fps`・`frames`・
-  `window`（常に全編で `None`））・`objects`・`scenes`・`cues`・`markers`・`segments`（今は空）
+  `window`（常に全編で `None`））・`objects`・`scenes`・`cues`・`markers`・`segments`（段階的な書き出しの区間 `{f0, f1, id}`。`id` は区間の鍵）
 - `objects` の行（作った順）: `id`・`auto`・`sig`・`scene`・`screen`（場面の中で画面に固定）・`site`・`info`・
   `kind`・`z`（重ねる順。0 が一番下）・`f0` / `f1`（映る最初と最後のコマ）・`rect`・`moving`・`sound`・`parts`
 - コマは Project の fps のコマ番号。`f0` / `f1` は overlay の enable と同じ丸めで、境目が格子に乗れば
@@ -2657,11 +2660,12 @@ d = testkit.frame_diff("a.png", "b.png", out_png="diff.png")     # mean_abs/max_
 ```python
 p.render(output_path, *, dry_run=False, timeout=None,
          start=None, end=None, draft=False, alpha=False, strict=False,
-         parallel=None, video_segments=None)
+         parallel=None, video_segments=None, incremental=False)
 ```
 
 `parallel=N` は時間分割並列レンダ（→「時間分割並列レンダ」節）。`video_segments=[...]` は
-書き出し済みの映像区間の結合（→「書き出し済みの映像区間を結合する」節）。
+書き出し済みの映像区間の結合（→「書き出し済みの映像区間を結合する」節）。`incremental=True` は
+段階的な書き出し（→「段階的な書き出し」節）。
 
 `start`/`end` は部分レンダの時間窓（秒。フィルタの t 基準を保持）。Web/Canvas Objectは
 交差するフレームだけをscreenshotする。状態依存`renderFrame()`との互換性のため窓より前も
@@ -2733,6 +2737,54 @@ p.render("final.mp4", video_segments=["part1.mp4", "part2.mp4", "part3.mp4"])
   （キャッシュが空なら何を実行するか。音声レグのキャッシュがあっても同じ）。
   concat リストは `__cache__/work/segments_<鍵>/` に置き、mux の後に消す
 
+### 段階的な書き出し（render(incremental=True)）
+
+場面（`scene`）の頭で全編を区間に切り、区間ごとに内容の鍵を取って書き出す。鍵が同じ区間は
+書き出し直さないので、場面を1つ直すと書き出すのはその区間だけになる。区間は
+`__cache__/artifacts/vseg/<鍵>.mp4` に残り、区間結合と同じく `-c copy` でつなぎ、音声は全編1本の
+音声レグ（`__cache__/artifacts/audio_leg/`）を mux する。既定ではなく、`incremental=True` と
+書いたときだけ使う。
+
+```python
+with scene("intro"):
+    ...
+with scene("body"):
+    ...
+p.render("out.mp4", incremental=True)   # 2回目からは直した場面の区間だけ書き出す
+```
+
+- **区切り**: 全レイヤーの場面の頭を最も近いコマへ丸めた所。30 コマ未満の区間は前の区間へ足す。
+  場面が無ければ全編が1区間
+- **区間の中身**: その区間に映る Object を全部入れる（表示の窓は閉区間なので、場面の境目の1枚に
+  映る前の場面の物も入る）。区間の鍵は「区間の頭（か、区間に映る時間に依る Object の開始の早い方）
+  からの時刻で組んだコマンド」なので、前の場面の尺を変えて後ろの場面が丸ごとずれても、後ろの区間の
+  鍵は変わらない
+- **場面の終わりまで出る物は、境目の1枚で次の区間にも入る**: 場面いっぱいに出した物（ふつうの書き方）は、
+  次の場面の頭のコマにも映る（閉区間の窓）。そのため、場面の中身を直すと次の区間も書き出し直しになる
+  ことがある（静止画の差し替えでも）。時間に依る物（フェード・動画など）が境目の1枚だけ次の区間に入ると、
+  次の区間の鍵はその物の開始からの時刻で決まり、前の場面の尺を変えたときも次の区間を書き出し直す
+  （info `segment-straddler`）。後ろの場面の物で境目のコマが覆われていても同じ（覆われているかは見ない）。
+  書き出し直しを直した場面の区間だけに抑えたいときは、場面の物の尺を場面より1コマ短くする
+- **区間へ切り詰める物**: 値が定数の Transform と `move`・`blend_mode` だけの静止画、`stills()` の列
+  （区間に出る項目だけの列に作り直す。章を通した列でも、直した項目の区間しか鍵が変わらない）、
+  最後のコマを保持している間の `frames()`・図。これらは区間をまたいでも原点を引き戻さない
+- **全体を1区間にする**: `progress_bar`（総尺が式に入る）・`time()` の無い映像・カメラつきの場面が
+  あるとき（`p.audit()` の info `segment-whole`）
+- **後ろの区間を書き出し直さない条件**: 場面の頭がコマの格子に乗っていること（`scene` の duration を
+  省くと格子へ詰まる。外れると info `scene-off-grid`）と、区間の頭をまたいで映る時間に依る Object
+  （動画・Effect つき・字）が無いこと（info `segment-straddler`。その区間の鍵は、その Object の開始からの
+  時刻で決まる）
+- **1本レンダとの差**: コマ数・各コマの pts・音声（デコードした PCM）は同じ。映像は可逆に符号化すると
+  画素まで同じで、既定の非可逆（h264）では区間ごとに符号化するので符号化の誤差だけ違う（1本レンダ自身の
+  非可逆と可逆の差と同じ大きさ。平均は1階調未満、最大は数十階調になりうる）
+- 出力は h264 の `.mp4` だけ。`start` / `end`・`parallel`・`video_segments`・`alpha` とは併用できない
+- 区間は一時パスへ書いてコマ数を確かめてから確定する。0 バイト・コマ数の違う区間は使わずに書き出し
+  直し、使った区間とその区間が使う切り出した列・最後のコマの .mov は mtime を更新する
+  （`python -m scriptvedit cache --gc` で消えない。命中した区間に映る物のチェックポイントは使わないので
+  更新せず、gc で消えたら、その区間か音声を書き出し直すときに作り直す）
+- `dry_run` は `{"main": 結合と mux, "cache": {…, 区間: コマンド, 切り出した列: コマンド, 音声レグ: コマンド}}`
+  （区間の有無は見ない）。時刻表（`p.timetable()`）の `segments` は同じ計画の区間（`id` は区間の鍵）
+
 ### レンダの内容鍵（render_key）
 
 ```python
@@ -2759,16 +2811,17 @@ key = p.render_key("final.mp4")     # 16桁。出力が同じになるレンダ�
 
 ### ディレクトリ構成
 
-本体は `src/scriptvedit/` の65モジュール（合計約5.7万行）のパッケージ。
+本体は `src/scriptvedit/` の66モジュール（合計約5.7万行）のパッケージ。
 
 ```
 ScriptVEdit/
-├── src/scriptvedit/     パッケージ本体（65モジュール）
+├── src/scriptvedit/     パッケージ本体（66モジュール）
 │   ├── project.py       Project / render / ffmpegコマンド構築
 │   ├── checkpoint.py    チェックポイント計画・ベイク（project から抽出した自由関数）
 │   ├── layercache.py    レイヤーキャッシュの鮮度判定・生成・再生
 │   ├── parallel.py preview.py  時間分割並列レンダ / thumbnail・storyboard
 │   ├── segments.py      書き出し済みの映像区間の結合（render(video_segments=)）
+│   ├── increment.py     段階的な書き出し（render(incremental=True)。場面で切った区間の鍵と書き出し）
 │   ├── chapters.py params.py   マーカー・チャプター出力 / テンプレート変数
 │   ├── objects.py       Object / Transform / Effect / group・tile（Group）
 │   ├── timeline.py      anchor / pause / scene / Cue / tag（`>>` の連結とアンカー・名札の重複検査も。カメラつきの場面を解く）

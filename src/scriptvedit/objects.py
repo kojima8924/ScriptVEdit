@@ -514,6 +514,11 @@ class Object:
         # 生成物の寸法（偶数へ切り上げた後の実寸 (w, h)。stills / frames / 図・text_image・
         # 生成物の Object 化が置く。T6・T30）。カメラの的の箱が probe せずに読む
         self._generated_dims = None
+        # 絵の列の生成物（stills / frames / 図・puppet_clip。stillseq._finalize_hold_object が置く）の
+        # 控え: {"fps": コマの速さ（Fraction）, "frames": コマ数}。stills() は列の中身
+        # （"paths"・"starts"（各絵の開始コマ）・"size"）も足す。段階的な書き出し（increment.py）が
+        # 区間へ切り詰めるときに読む（鍵には入らない。鍵は生成物のパス）
+        self._hold_seq = None
         # カメラつきの場面で画面に固定するか（sc.screen(obj) が True にする。drawtext 系は
         # 書かなくても固定）。鍵には入らないが、重ねる先（_canvas_dims）が画面になる
         self._on_screen = False

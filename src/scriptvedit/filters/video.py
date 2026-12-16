@@ -314,6 +314,25 @@ def _tpad_first_frame(start, fps):
     return _math.floor(us * _fps_fraction(fps) + Fraction(1, 2))
 
 
+def _enable_last_frame(t, fps):
+    """時刻 t（秒）を終わりとする enable の閉区間 between(t, …, _t_ceil(終わり)) に入る最後のコマ。
+
+    ffmpeg の enable の t は「pts × タイムベースの double 値」（タイムベースは背景の 1/fps）なので、
+    同じ浮動小数の掛け算で比べる（有理数で数えると、10fps の 0.7 秒の終わりは 7 × 0.1 =
+    0.7000000000000001 > 0.7 で窓の外なのに、コマ 7 を入れてしまう）。
+    時刻表（wheremap.py）と段階的な書き出し（increment.py）が共用する。
+    """
+    end = float(_t_ceil(t))
+    fr = _fps_fraction(fps)
+    q = fr.denominator / fr.numerator   # av_q2d(1/fps)
+    f = int(end // q)
+    while f > 0 and f * q > end:
+        f -= 1
+    while (f + 1) * q <= end:
+        f += 1
+    return f
+
+
 def _output_frame_count(duration, fps):
     """出力の ``-t str(duration)`` で ffmpeg が書き出すコマ数（1本レンダの枚数）。
 
@@ -730,12 +749,21 @@ def _build_blend_mode_overlay(parts, blend_eff, input_idx, obj_label, current_ba
     blend=cN_mode=<mode> でベースと合成し、オブジェクトのアルファ領域だけ
     maskedmerge で採用する経路に切り替える。
     （blendはアルファ非考慮のため、透明領域まで合成されるのを防ぐ）
+
+    透明キャンバスの尺は表示の窓の終わり（表示の終わり＋2コマ。_visible_window と同じ余白）。
+    窓の後はキャンバスが尽き、blend・maskedmerge は最後のコマを繰り返すが、maskedmerge の
+    enable の外なのでベースが素通しになる（出力は総尺のキャンバスと同じ）。総尺を入れないのは、
+    段階的な書き出し（increment.py）の区間の鍵が上流の尺（総尺）で変わらないようにするため。
+    尺の未確定（enable が無く全編に映る）だけは総尺。
     """
     proj = current_project()
     cw = proj.width if proj else 1920
     ch = proj.height if proj else 1080
     cfps = proj.fps if proj else 30
-    cdur = (proj.duration if proj and proj.duration else None) or (start + dur)
+    if enable_expr is not None:
+        cdur = _t_ceil(start + dur + 2.0 / cfps)
+    else:
+        cdur = (proj.duration if proj and proj.duration else None) or (start + dur)
     mode = blend_eff.params["mode"]
     q = f"bm{input_idx}"
     # 1) 透明キャンバスへ通常overlay（位置/enableは通常経路と同一）

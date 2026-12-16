@@ -574,6 +574,16 @@ def _process_checkpoints(project, obj):
     plan = project._plan_object_checkpoints(obj)
     if plan is None:
         return
+    _run_checkpoint_plan(project, obj, plan)
+    project._apply_checkpoint_final_state(obj, plan["final"])
+
+
+def _run_checkpoint_plan(project, obj, plan):
+    """計画のステップを実行する（復元点より後だけ）。Object の状態は変えない。
+
+    計画のステップはコマンドを組むのに必要な値をクロージャに固定しているので、
+    最終状態を当てた後（段階的な書き出しの _ensure_checkpoints(only=)）に呼んでもよい。
+    """
     # 統計は実行の前に記録する（実行後だと自分で作った物をヒットと数える）
     for step in plan["steps"]:
         project._note_planned_artifact(step["path"])
@@ -586,7 +596,6 @@ def _process_checkpoints(project, obj):
         if resume_idx is not None and step["sp_idx"] <= resume_idx:
             continue
         project._execute_checkpoint_step(step, obj)
-    project._apply_checkpoint_final_state(obj, plan["final"])
 
 
 def _step_context(step, obj):
@@ -625,11 +634,38 @@ def _find_resume_point(original_source, ops, duration, fps, save_points, canvas=
     return None, None
 
 
-def _ensure_checkpoints(project):
-    """bakeable opsを持つ全Objectのチェックポイント処理（対象判定は計画側）"""
+def _ensure_checkpoints(project, only=None):
+    """bakeable opsを持つ全Objectのチェックポイント処理（対象判定は計画側）。
+
+    only: 段階的な書き出し（increment.py）が渡す (Object, 計画) の列。_plan_checkpoints で
+    最終状態を当てた後、欠けた区間に映る Object の分だけステップを実行する（状態は変えない）。
+    """
+    if only is not None:
+        for obj, plan in only:
+            _run_checkpoint_plan(project, obj, plan)
+        return
     for obj in project.objects:
         if isinstance(obj, Object):
             project._process_checkpoints(obj)
+
+
+def _plan_checkpoints(project):
+    """全 Object のチェックポイントを計画して最終状態だけを当てる（実行しない）。
+
+    段階的な書き出し（increment.py）が、焼いた後の姿で区間の鍵を取るために呼ぶ。
+    戻り値: (Object, 計画) の列。実行は _ensure_checkpoints(only=…) で必要な分だけ行う。
+    計画と最終状態は _process_checkpoints・_collect_checkpoint_cmds と同じ関数を通る。
+    """
+    plans = []
+    for obj in project.objects:
+        if not isinstance(obj, Object):
+            continue
+        plan = project._plan_object_checkpoints(obj)
+        if plan is None:
+            continue
+        project._apply_checkpoint_final_state(obj, plan["final"])
+        plans.append((obj, plan))
+    return plans
 
 
 def _collect_checkpoint_cmds(project):
