@@ -324,6 +324,22 @@ def test_dry_run_holds_last_frame_only_beyond_material(tmp_path):
         assert "stop_mode=clone" not in fc2[fc2.index("-filter_complex") + 1], d
 
 
+def test_total_duration_counts_stills_without_time(tmp_path):
+    """time() を書かない stills() も、合成尺（時間系 Effect を畳んだ値）まで総尺に数える"""
+    _pages(tmp_path, 6)
+    body = _STILLS_LAYER.replace("s.time(3)\n", "").replace("pause.time(0.5)\n", "")
+    p = _project(tmp_path, body)
+    p.render(str(tmp_path / "o.mp4"), dry_run=True)
+    # 1.017 秒の後に 62 コマ（2.0667 秒）
+    assert p.duration == pytest.approx(1.017 + 62 / 30)
+    # speed(2) で半分
+    body2 = body.replace("for i in range(6)])\n", "for i in range(6)])\ns <= speed(2)\n")
+    assert body2 != body
+    p2 = _project(tmp_path, body2, name="l2.py")
+    p2.render(str(tmp_path / "o.mp4"), dry_run=True)
+    assert p2.duration == pytest.approx(1.017 + 31 / 30)
+
+
 def test_tail_hold_follows_time_effects(tmp_path):
     """保持の長さは時間系 Effect を畳んだ素材の尺から決まる（probe しない）"""
     a = _pages(tmp_path, 1)

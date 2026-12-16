@@ -415,6 +415,7 @@ def stills(items, *, total=None, size=None, fps=None):
 
     表示時間は普通の動画と同じく time() で決める（引数なしの time() は総尺ぶん）。
     time(秒) で総尺より長く表示すると、**最後の絵が残る**（普通の動画は背景が見える）。
+    time() を書かなくても、Project の総尺にはこの列の長さまで数える（frames()・図も同じ）。
 
     生成物は __cache__/artifacts/stills/<鍵>.mov（可逆の qtrle・alpha つき。同じ絵が
     続く区間はほぼ 0 バイト）。鍵は各画像の内容指紋・各絵のフレーム数・fps・size

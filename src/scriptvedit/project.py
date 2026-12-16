@@ -21,7 +21,7 @@ from scriptvedit.context import (
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
 from scriptvedit.audiograph import _audio_inputs, _build_audio_graph
-from scriptvedit.cache import _FFP_MEMO, _is_pending_cache_path, _render_cmds_signature, _resolve_layer_cache_quality, _web_cache_path
+from scriptvedit.cache import _FFP_MEMO, _fold_time_effects, _is_pending_cache_path, _render_cmds_signature, _resolve_layer_cache_quality, _web_cache_path
 from scriptvedit.expr import Expr, _UValue, max, min
 from scriptvedit.ffmpeg import FFmpegError, _atomic_write_text, _ffmpeg_available_encoders, _normalize_ffmpeg_cmd, _run_ffmpeg, _run_ffmpeg_to_cache, _unique_tmp_path
 from scriptvedit.filters.video import _DRAFT_SCALE_FILTER, _build_effect_filters, _fps_fraction, _build_input_args, _build_overlay_chain, _canvas_dims, _build_transform_filters, _get_base_dimensions, _optimize_filter_chain, _plan_placement, _unwrap_raw_stream_ref
@@ -93,6 +93,21 @@ def _normalize_extra_cmds(value):
         return _normalize_ffmpeg_cmd(value)
     return value
 
+
+
+def _generated_shown_length(obj):
+    """time() の無い生成物の表示の長さ（合成尺に時間系 Effect を畳んだ値。probe しない）。
+
+    Object.length() の生成物の分岐と同じ畳み方（映像は effects、音声は audio_effects の
+    大きい方）。length() は生成済みなら音声の有無を probe するので、総尺の計算には使わない。
+    """
+    base = obj._generated_length
+    durs = []
+    if obj._has_video is not False and not obj._video_deleted:
+        durs.append(_fold_time_effects(base, obj.effects))
+    if obj._has_audio and not obj._audio_deleted:
+        durs.append(_fold_time_effects(base, obj.audio_effects, audio=True))
+    return _builtins.max(durs) if durs else base
 
 
 class Project:
@@ -900,6 +915,14 @@ class Project:
                 if item.duration is not None:
                     end = item.start_time + item.duration
                     max_dur = max(max_dur, end)
+                elif (isinstance(item, Object)
+                      and item._generated_length is not None
+                      and item._until is None):
+                    # time() の無い生成物（stills()・frames()・図・from_project など）は
+                    # 合成尺が分かっているので、時間系 Effect を畳んだ長さまで総尺に数える
+                    # （probe しないので cold / warm で同じ。length() と同じ畳み方）。
+                    # 素材の動画は probe が要るので従来どおり数えない
+                    max_dur = max(max_dur, item.start_time + _generated_shown_length(item))
         return max_dur if max_dur > 0 else 5
 
     def _layer_structure_signature(self):
