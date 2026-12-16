@@ -1737,6 +1737,60 @@ b.focus("l2", at=1.0, dur=1.5, dim=0, blur=10, shape="band", feather=120)
 - `build()` の尺の既定は最後の印・寄りが終わるまで。`time()` で長く出すと最後のコマが残る。止まっている区間は前のコマを使い回すので軽い（1600×900 で、下線が伸びるコマ 約 35ms・寄りのコマ 約 150ms・focus の blur を掛けて寄るコマ 約 180〜300ms（素材による）。1 秒の寄りの生成に約 5 秒。2 回目からはキャッシュ）
 - 鍵は画像の**内容指紋**（パスは入らない）と、枠・切り出し・印と寄りと札の並び（名前は解いた数値、`land` は解いた始まり、下線の並びは1行ずつに展開した印で入るので、書き方を変えても同じ鍵。札は字の絵の署名と置き方。`hide` は並べ替えた数値）。矢印は持たない
 
+#### 資料の見本（カメラ・framed_text と組む）
+
+平らな紙面に印・照らし・札を付けるのは annotate、傾ける・長く流す・紙面の点に立てた札はカメラ（`scene` の world・`sc.zoom`・`sc.screen(on=)`）、判は `framed_text` と `rotate`、と受け持ちを分けて組む。的は `(図, 図.figure.rect(名前, 0))`（rects の名前を図のキャンバスの px にした矩形）で、着地のコマで矩形の中心が画面の中心に映る（±1px。傾けても同じ）。
+
+```python
+R = {"title": (100, 60, 1000, 150), "l2": (104, 299, 1014, 347), "quote": (103, 485, 994, 533)}
+# ① 原文に線 → 傾けて訳（傾きはカメラ、立った札は screen(on=)）
+with scene("原文", 7, size=(2560, 1440)) as sc:
+    a = annotate(asset("images/page.png"), size=(1600, 1000), rects=R, frame="line")
+    a.underline("quote", at=0.9, dur=0.6)
+    a.focus("quote", at=2.0, dur=1.2, dim=0.45, shape="band", feather=60)  # 傾ける間にまわりを暗く
+    page = a.build().show(7) <= move(x=0.5, y=0.5)
+    q = (page, page.figure.rect("quote", 0))          # 的は (図, 図のキャンバスの px の矩形)
+    sc.zoom(q, at=0.2, dur=0.8, margin=200)
+    mv = sc.zoom(q, at=2.0, dur=1.2, margin=200, tilt=(-22, 8))
+    x0, y0, x1, y1 = q[1]
+    tr = text_image("訳: ……", size=40, background="#1b2333", padding=(26, 14)).show(3.8) @ mv.end
+    sc.screen(tr, on=(page, ((x0 + x1) / 2, y1 + 36)), anchor="top")
+
+# ② 斜めの紙面でピント送り（ぼかしは annotate の focus、傾きはカメラ）
+with scene("ピント", 6, size=(1920, 1080)) as sc:
+    b = annotate(asset("images/page.png"), size=(1600, 1000), rects=R, frame="line")
+    pull = dict(dim=0, blur=10, shape="band", feather=50)
+    b.focus("title", at=0, dur=0, **pull)
+    b.focus("l2", at=1.5, dur=1.2, **pull)
+    page = b.build().show(6) <= move(x=0.5, y=0.5)
+    body = (page, page.figure.rect((90, 50, 1110, 740), 0))
+    sc.zoom(body, dur=0, tilt=(24, 6))
+    sc.zoom(body, at=0, dur=6, tilt=(18, 4), easing=None)   # ゆっくり起こす
+
+# ③ 長い流し（縦に長い資料をカメラで流し、着いた節へ寄る）
+with scene("流し", 12, size=(1600, 4400)) as sc:
+    c = annotate(asset("images/log.png"), size=(1170, 4096), rects={"hit": (70, 2998, 1130, 3268)})
+    c.box("hit", at=9.6, dur=0.3)
+    doc = c.build().show(12) <= move(x=0.5, y=0.5)
+    x0, y0, x1, y1 = doc.figure.area(0)               # 紙が見えている範囲（図のキャンバスの px）
+    h = (x1 - x0) * 9 / 16                            # 紙の幅いっぱいの 16:9
+    hit = doc.figure.rect("hit", 0)
+    sc.zoom((doc, (x0, y0, x1, y0 + h)), dur=0)       # 紙の頭から
+    sc.zoom((doc, (x0, hit[1] - 200, x1, hit[1] - 200 + h)), at=0.8, dur=8, easing=None)
+    sc.zoom((doc, hit), at=9.0, dur=0.6, margin=60)
+
+# ④ 判（framed_text の draw=0・fade=0 を rotate で傾け、押すように縮めて現す）
+stamp = framed_text("承認", size=120, color="#c8102e", line_width=10, gap=(40, 16), draw=0, fade=0)
+stamp.time(2.4) @ 0.5
+stamp <= rotate(deg=-12, expand=True)
+stamp <= scale(keyframes_sec((0, 1.35), (0.18, 1.0))) & fade(ramp(0, 0.12)) & move(x=0.74, y=0.68)
+```
+
+- ①: 図の中の札（label）は紙と一緒に傾く。立ったまま読ませる訳は別の Object を `sc.screen(tr, on=(page, 点))` で、動きの着地 `mv.end` に出す（出た後はカメラに付いて行かないので、着地の後に出す）。帯の照らし（`shape="band"`）は紙と一緒に傾く。カメラで寄る資料は `annotate(size=)` を大きく作る（素材の画素より寄ると `camera-upscale`）
+- ②: ピント送りは focus の矩形を補間するので、帯は途中の行を通って移る（離れた行へ一度に移したいときは `dur` を短くする）。`feather` は行の間隔くらいにする（大きいと隣の行までくっきりする）
+- ③: 長い流しはカメラで書く。図は止まった絵のまま（.mov は印の出る分だけ）で、見る範囲だけが動く（見本の 8 秒の流しで .mov 約 2.5MB。同じ 8 秒の流しを annotate の zoom で書くと約 92MB）。annotate の `size` は各辺 4096 px までなので、それより長い資料は縮めて収める（world は各辺 8192 まで）
+- ④: `draw=0, fade=0` の framed_text は1コマの図で、`time(d)` の間保持される。押す動きは `scale` と `fade` の秒の式（`keyframes_sec`・`ramp`）。縁取りの無い字なので `p.audit()` の `text-no-decoration`（warning）が出る（紙の上の判は読めるので、気になるなら `configure(audit=)` で info にする。levels は code 全体に効くので、ほかの字の `text-no-decoration` も info になる）
+
 ### ロゴに光の帯が一度走る（glint）
 
 企業のロゴなどを基本情報のカードと一緒に出すときの、控えめなライトスイープ。画像の不透明な画素の上だけを、
@@ -2166,7 +2220,7 @@ with scene("年表", 20, size=(5760, 1080)) as sc:          # 横長の world �
   映す止めの絵は、場面なしと各チャンネル 2 階調以内
 - 鍵: カメラは本レンダのフィルタにだけ現れる。world ≠ 画面のメンバーは、重ねる先が world になる
   （`blur_background_fill`・プラグインの `width` / `height`・粒子の expand の上限、チェックポイント・compute の鍵）
-- 数秒を超える流しはカメラで書く（`annotate` の zoom は中間ファイルが大きい）
+- 数秒を超える流しはカメラで書く（`annotate` の zoom は中間ファイルが大きい）。資料（annotate）と組む見本（原文に線 → 傾けて訳・斜めの紙面でピント送り・長い流し・判）は annotate の節の「資料の見本」
 
 ### パスアニメーション・Expr拡張
 
