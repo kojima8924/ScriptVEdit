@@ -193,7 +193,7 @@ def _main(argv=None):
     p_new = sub.add_parser("new", help="動画プロジェクトの雛形を生成する")
     p_new.add_argument("path", help="生成先ディレクトリ")
     p_new.add_argument("--template", choices=list(_SCAFFOLD_TEMPLATES), default="minimal",
-                       help="雛形の種類（既定: minimal / explainer=数式・字幕・BGM入り）")
+                       help="雛形の種類（既定: minimal / explainer=数式・字幕・BGM入り / region3d=Blender の立体の地形）")
     p_new.add_argument("--force", action="store_true",
                        help="生成先が空でなくても生成する")
     p_new.add_argument("--width", type=int, default=1280, help="幅（既定: 1280）")

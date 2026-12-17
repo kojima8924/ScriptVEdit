@@ -1,19 +1,24 @@
 # -*- coding: utf-8 -*-
 """Blender 切り絵の鍵・計画・親子変形・RGBA を検証する。"""
+import importlib
 import json
 import os
 import shutil
 import struct
 import subprocess
+import sys
 import zlib
 
 import pytest
 
 import scriptvedit as sv
-from scriptvedit import blender as backend
 from scriptvedit.blender_runtime import _value
 from scriptvedit.cache import _is_hold_artifact_path
 from scriptvedit.context import activate, current_project, _exec_stack
+
+# scriptvedit.blender は関数 blender() に隠れるので、モジュールは sys.modules から引く
+backend = importlib.import_module("scriptvedit.blender")
+_FAKE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_blender")
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +27,7 @@ def isolated(tmp_path, monkeypatch):
     activate(None)
     _exec_stack[:] = []
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(backend, "_VERSIONS", {})
     yield
     activate(old)
     _exec_stack[:] = stack
@@ -33,6 +39,35 @@ def _rig():
         {"id": "body", "parent": "root", "position": [0, 0], "size": [20, 20], "color": "#f02010"},
         {"id": "hand", "parent": "root", "position": [18, 0], "size": [8, 8], "color": "#10e030", "z": 1},
     ]}
+
+
+@pytest.fixture
+def no_blender(tmp_path, monkeypatch):
+    """Blender の無い環境（PATH に本物があっても拾わない）。"""
+    monkeypatch.setenv("SCRIPTVEDIT_BLENDER", str(tmp_path / "no-such-blender"))
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    """代役の Blender（tests/fake_blender/）を SCRIPTVEDIT_BLENDER で指す。戻り値は記録のファイル。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shutil.copy(os.path.join(_FAKE_DIR, "fake_blender.py"), bin_dir / "fake_blender.py")
+    if os.name == "nt":
+        exe = bin_dir / "blender.cmd"
+        shutil.copy(os.path.join(_FAKE_DIR, "fake_blender.cmd"), exe)
+    else:
+        exe = bin_dir / "blender"
+        with open(os.path.join(_FAKE_DIR, "fake_blender.sh"), encoding="utf-8") as f:
+            exe.write_text(f.read().replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+        exe.chmod(0o755)
+    log = tmp_path / "fake.log"
+    monkeypatch.setenv("SCRIPTVEDIT_BLENDER", str(exe))
+    monkeypatch.setenv("FAKE_BLENDER_PYTHON", sys.executable)
+    monkeypatch.setenv("FAKE_BLENDER_LOG", str(log))
+    monkeypatch.delenv("FAKE_BLENDER_FAIL", raising=False)
+    monkeypatch.delenv("FAKE_BLENDER_VERSION", raising=False)
+    return log
 
 
 def _plan(rig=None, motion=None, **kwargs):
@@ -59,7 +94,7 @@ def test_factory_is_discoverable_without_bpy():
     assert "bpy" not in __import__("sys").modules
 
 
-def test_content_cache_is_portable_and_invalidates_image(tmp_path):
+def test_content_cache_is_portable_and_invalidates_image(tmp_path, no_blender):
     paths = []
     for folder in (tmp_path / "one", tmp_path / "two"):
         folder.mkdir()
@@ -73,27 +108,52 @@ def test_content_cache_is_portable_and_invalidates_image(tmp_path):
     a, b = _plan(paths[0]), _plan(paths[1])
     assert a.source == b.source
     _png(paths[1].parent / "art.png", (50, 100, 200, 128))
+    # 同じ大きさのまま書き直すと mtime の刻みの内で指紋の memo に当たりうるので mtime を離す
+    st = os.stat(paths[1].parent / "art.png")
+    os.utime(paths[1].parent / "art.png", ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
     assert _plan(paths[1]).source != a.source
     assert _plan(paths[0], seed=1).source != a.source
     assert _plan(paths[0], samples=2).source != a.source
     assert _plan(paths[0], timeout=2).source == a.source
-    assert _plan(paths[0], renderer_id="different-ocio").source != a.source
+    assert a._puppet["blender"] == "none"
 
 
-def test_dry_run_has_two_steps_no_generation_and_warm_matches(tmp_path, monkeypatch):
+def test_key_follows_blender_version_xy(fake, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_VERSION", "Blender 5.3.1")
+    a = _plan()
+    assert a._puppet["blender"] == "5.3"
+    monkeypatch.setattr(backend, "_VERSIONS", {})
+    monkeypatch.setenv("FAKE_BLENDER_VERSION", "Blender 5.3.0")
+    assert _plan().source == a.source
+    monkeypatch.setattr(backend, "_VERSIONS", {})
+    monkeypatch.setenv("FAKE_BLENDER_VERSION", "Blender 4.0.2")
+    assert _plan().source != a.source
+
+
+@pytest.mark.parametrize("kwargs", [{"blender": "blender"}, {"renderer_id": "x"}])
+def test_removed_arguments_are_typeerror(kwargs):
+    with pytest.raises(TypeError):
+        _plan(**kwargs)
+
+
+def test_dry_run_has_two_steps_no_generation_and_warm_matches(tmp_path, monkeypatch, no_blender):
     p = sv.Project()
     p.configure(width=64, height=64, fps=8)
     layer = tmp_path / "layer.py"
     layer.write_text("from scriptvedit import *\n" +
-                     f"puppet_clip({repr(_rig())}, duration=.5, blender='absent-blender').time(1)\n")
+                     f"puppet_clip({repr(_rig())}, duration=.5).time(1)\n")
     p.layer(str(layer))
     monkeypatch.setattr(backend, "_render_batch", lambda *a: pytest.fail("dry_run が Blender を起動した"))
     cold = p.render(str(tmp_path / "out.mp4"), dry_run=True)
     commands = cold["cache"]
-    assert sum("--background" in cmd for cmd in commands.values()) == 1
     assert sum("qtrle" in cmd for cmd in commands.values()) == 1
     assert not list(tmp_path.rglob("*.mov"))
     output = next(path for path in commands if path.endswith(".mov"))
+    key = os.path.basename(output)[:-len(".mov")]
+    pattern = os.path.join("__cache__", "work", "blender", key, "frames", "%06d.png")
+    # Blender のコマンドは実行ファイル名・ワーカーのパスを含まない（render_key がマシンで変わらない）
+    assert list(commands)[-2:] == [pattern, output]
+    assert commands[pattern] == ["<BLENDER>", key]
     os.makedirs(os.path.dirname(output), exist_ok=True)
     with open(output, "wb") as stream:
         stream.write(b"warm-cache")
@@ -102,10 +162,10 @@ def test_dry_run_has_two_steps_no_generation_and_warm_matches(tmp_path, monkeypa
     assert "stop_mode=clone" in " ".join(cold["main"])
 
 
-def test_missing_engine_errors_only_for_generation():
-    assert _plan(blender="does-not-exist-blender")._generated_length == .5
-    with pytest.raises(FileNotFoundError, match="Blender"):
-        sv.puppet_clip(_rig(), duration=.5, blender="does-not-exist-blender")
+def test_missing_engine_errors_only_for_generation(no_blender):
+    assert _plan()._generated_length == .5
+    with pytest.raises(RuntimeError, match="SCRIPTVEDIT_BLENDER"):
+        sv.puppet_clip(_rig(), duration=.5)
 
 
 @pytest.mark.parametrize("change", [
@@ -150,8 +210,8 @@ def test_track_boundaries_and_interpolation():
 
 @pytest.mark.realrender
 def test_real_blender_alpha_parent_rotation_and_cache(tmp_path, monkeypatch):
-    if shutil.which("blender") is None:
-        pytest.skip("Blender 実行ファイルが無い環境（通常機能は任意依存）")
+    if backend._blender_identity()[0] is None:
+        pytest.skip("Blender 実行ファイルが無い環境（SCRIPTVEDIT_BLENDER も PATH の blender も無い。通常機能は任意依存）")
     motion = {"tracks": [
         {"node": "root", "property": "rotation", "keys": [[0, 0], [.25, 90]], "interpolation": "step"},
         {"node": "root", "property": "opacity", "keys": [[0, 1], [.375, .5]], "interpolation": "step"},
@@ -178,20 +238,28 @@ def test_real_blender_alpha_parent_rotation_and_cache(tmp_path, monkeypatch):
     assert os.stat(obj.source).st_mtime_ns == before
 
 
-def test_failed_generation_does_not_publish_cache(tmp_path, monkeypatch):
-    class Failure:
-        returncode = 1
-    def fail(cmd, **kwargs):
-        kwargs["stdout"].write(b"worker failed after a partial frame")
-        return Failure()
-    monkeypatch.setattr(backend.subprocess, "run", fail)
+def test_failed_generation_does_not_publish_cache(tmp_path, fake, monkeypatch):
+    monkeypatch.setenv("FAKE_BLENDER_FAIL", "worker failed after a partial frame")
+    exe, version = backend._blender_identity()
     with pytest.raises(RuntimeError, match="worker failed"):
-        backend._render_batch({"n_frames": 2}, "blender", str(tmp_path / "clip.mov"), [], 10)
+        backend._render_batch({"n_frames": 2}, exe, version, str(tmp_path / "clip.mov"), [], 10)
     assert not list(tmp_path.rglob("*.mov"))
     assert not list(tmp_path.glob("puppet_*"))
 
 
+def test_generation_with_fake_blender_and_hit(tmp_path, fake):
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg / ffprobe が無い環境")
+    from scriptvedit.stillseq import _count_video_frames
+    obj = sv.puppet_clip(_rig(), duration=.5, fps=8, samples=1)
+    assert _count_video_frames(obj.source) == 4
+    launches = fake.read_text(encoding="utf-8").splitlines().count("launch")
+    assert launches == 1
+    assert sv.puppet_clip(_rig(), duration=.5, fps=8, samples=1).source == obj.source
+    assert fake.read_text(encoding="utf-8").splitlines().count("launch") == 1
+
+
 @pytest.mark.parametrize("size", [(1, 64), (64, 3), (65537, 64), (64, 65537)])
-def test_blender_resolution_clamping_is_rejected(size):
+def test_blender_resolution_clamping_is_rejected(size, no_blender):
     with pytest.raises(ValueError, match="4〜65536"):
         _plan(size=size)

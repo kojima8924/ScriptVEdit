@@ -532,6 +532,9 @@ class Object:
         # レイヤーキャッシュから再生した Object の印（再生したレイヤーのファイル名。
         # layercache._load_cached_layer が置く。p.audit() の layer-cache-uninspected が読む）
         self._cache_replay = None
+        # blender() の点の画面座標の表（__cache__/artifacts/blender/<鍵>.track.json のパス。
+        # blender.py が置く。ほかは None）。中身はレイヤーの実行中に読まない（Plan では未生成）
+        self._track_path = None
 
     @classmethod
     def _bare(cls, source, media_type, *, has_video, has_audio):

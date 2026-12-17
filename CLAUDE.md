@@ -48,7 +48,7 @@ Python の DSL で動画を構成し、ffmpeg でレンダリングするライ�
   （または `narrate()`）。describe の constraints（`object_registered_at_creation`）にも載せてある。
 - **priority が同じ Object は登録順に重なる**（`sorted(key=priority)` が安定ソートなので、
   `p.layer()` を呼んだ順・レイヤー内は作った順で、後が上）。
-- パッケージ本体は `src/scriptvedit/`（70モジュール。`effects/`・`filters/` の中を含め、`__init__.py`・`__main__.py` を除いた .py の数）。`pip install -e .` で
+- パッケージ本体は `src/scriptvedit/`（70モジュール。`effects/`・`filters/` の中を含め、`__init__.py`・`__main__.py` と、Blender の中で動く `templates/blender/` の .py を除いた .py の数）。`pip install -e .` で
   どのディレクトリからでも `from scriptvedit import *`。
 
 ## 2. 最初に読むもの（最重要）
@@ -70,7 +70,7 @@ plugin / project_method / transform。
 
 - `usage` … 概念・main スクリプト雛形・レイヤー雛形・DSL・Expr・**プラグイン雛形**・CLI
 - `constraints` … 守らないと壊れる制約（severity: error/warning/info）
-- `effects`(40) / `transforms`(8) / `audio_effects`(8) / `factories`(53) /
+- `effects`(40) / `transforms`(8) / `audio_effects`(8) / `factories`(54) /
   `objects`(20) / `object_methods`(12) / `project_methods`(16) / `expr`(101) / `plugins`(3)
   （件数は変動する。正は `describe` の実測で、整合は tests/test_issue17_docs.py が検証する）
 
@@ -229,7 +229,7 @@ pad（SEGVバリア, §4.1）が付かないコマンドになる。**formula + 
 「いま何が未生成か」ではない。だから `__cache__` に何があっても出力コマンドは同じで、
 **実レンダの後にキャッシュを消さずスナップショットを回してよい**。
 
-この契約を守っているのは次の8つの収集経路。**新しい中間生成物を足すときも必ず揃えること**
+この契約を守っているのは次の9つの収集経路。**新しい中間生成物を足すときも必ず揃えること**
 （1つでも「存在すればコマンドを出さない」を入れると、実レンダの有無でスナップショットが落ちる）:
 
 | 経路 | 場所 |
@@ -240,6 +240,7 @@ pad（SEGVバリア, §4.1）が付かないコマンドになる。**formula + 
 | compute / from_project / xfade 生成物 | `objects.py` の `compute` / `from_project`、`media.py` の `_finalize_generated_object` |
 | ラウドネス測定（`normalize_audio()`） | `loudness.py` の `_collect_loudness_cmds`（測定結果 JSON の有無は見ない） |
 | `stills()` / `frames()` の動画（図解アニメの `framekit.build`・Blender の切り絵 `puppet_clip()` も） | `stillseq.py` の `_finalize_hold_object`（dry_run 分岐が存在チェックより前。`frames()` の `draw` は dry_run では呼ばない。`puppet_clip()` は dry_run で Blender を起動せず、連番 PNG を書く Blender のコマンドも cache 側に載せる） |
+| blender() の動画と track | `blender.py` の `blender()` → `_finalize_hold_object(hit=, extra_cmds=)`（dry_run は Blender も ffmpeg も呼ばず存在も見ない。cache 側に `<鍵>.track.json` → `["<BLENDER>", 鍵]` と `<鍵>.mp4`（`.webm`）→ 符号化の ffmpeg をこの順で載せる。`puppet_clip()` の Blender のコマンドも `["<BLENDER>", 鍵]`） |
 | 区間結合（`render(video_segments=)`）の音声レグ | `segments.py` の `_collect_segments_cmds`（音声レグは `__cache__/artifacts/audio_leg/<鍵>.m4a`、concat リストは `__cache__/work/segments_<鍵>/` の決定的な名前。音声レグのキャッシュ・作業ディレクトリの有無は見ない） |
 | 段階的な書き出しの区間（`render(incremental=True)`） | `increment.py` の `_collect_increment_cmds`（ほかの経路の収集の後に、全区間 `__cache__/artifacts/vseg/<鍵>.mp4`・区間で切り出した列（`stills/`）・最後のコマの .mov（`frames/`）・音声レグを載せ、main は結合と mux。concat リストは `__cache__/work/increment_<鍵>/`。区間・生成物の有無は見ない） |
 
@@ -419,7 +420,7 @@ test16 / test17 の実レンダでもデコード後の音声 MD5 が一致）�
   （長い方の stream）までで、`time(d)` で素材より長く伸ばした分は保持しない。
   `__cache__` の生成物・存在しない素材・`loop()` 付きは対象外（probe しない）。
   **例外は `stills()` / `frames()` の生成物**（`cache.py` の `_is_hold_artifact_path`。
-  `__cache__/artifacts/stills/`・`frames/`・`blender/`（`puppet_clip()`））: 絵の列なので `time(d)` で伸ばした分も最後の絵を
+  `__cache__/artifacts/stills/`・`frames/`・`blender/`（`puppet_clip()`・`blender()`））: 絵の列なので `time(d)` で伸ばした分も最後の絵を
   保持する。素材の尺は `Object._generated_length`（生成コマンドを組んだ時点で確定）から取り、
   probe しないので dry_run と実レンダで同じ文字列になる。Effect を焼く経路
   （checkpoint / compute）は一時 Object に尺が届かないので、`_hold_source_filters` が
@@ -888,6 +889,11 @@ project → audiograph の一方向で SCC の外）にあり、`_build_ffmpeg_c
   下流アーティファクト（morph/particle/checkpoint）のパスが `__cache__` の有無で変わり、
   dry_run と実レンダのパスが食い違う（＝実レンダ後にスナップショットが落ちる）。
 - **パラメータは `_op_fingerprint_str`**（`cache.py`）。
+- **例外: Blender の版は X.Y で止める**（`blender()`・`puppet_clip()` の鍵。`blender._blender_identity()` が
+  `--version` の1行目をプロセスにつき実行ファイルごとに1回だけ読む。dry_run でも）。実行ファイルの内容指紋・
+  修正版 X.Y.Z は入れない（修正版の入れ替えで数時間の描画を捨てない）。そのため同じ鍵でも別の機械・別の修正版では
+  画素が違いうる（docstring に明記）。ドライバ・svb・ワーカーの内容指紋も入れないので、描き方を変えたら
+  `_BLENDER_VER` / `_PUPPET_VERSION` を上げる。
 - **生パスを鍵に混ぜないこと**（リポジトリの置き場所でキャッシュ鍵が変わり移植性が壊れる）。
   パスを取るパラメータは `cache.py` の `_OP_PATH_PARAMS` で除外し、代わりに内容指紋
   （`lut_ffp` / `mask_ffp` / `tgt_ffp` / `asm_ffp`）を混ぜる。プラグインは
@@ -1101,8 +1107,8 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   不正確な地図が実データに見え、同梱しないと既定が陸の無い地球・下地の無い地図になるため。ユーザーの承認済み。
   1:50m は docs/plan/README.md §8.2）。県・州の形（admin 1）は同梱せず `fetch naturalearth` で取る。素材ではなくライブラリとして同梱している
   formula() 用の KaTeX（`templates/vendor/katex/`。MIT。同ディレクトリのライセンスに従う）は
-  この原則の外。`data/licenses/` も素材ではなく、同梱のワーカー `blender_runtime.py`
-  （GPL-3.0-or-later。コアは MIT のまま）のライセンス文なので、この原則の外。出典・利用条件・元データの SHA-256 は同じフォルダの `NOTICE.md` と PNG の
+  この原則の外。`data/licenses/` も素材ではなく、同梱のワーカー `blender_runtime.py` と blender() のドライバ・svb
+  （`templates/blender/driver.py`・`svb.py`。GPL-3.0-or-later。純粋な計算の `svb_geo.py` とコアは MIT のまま）のライセンス文なので、この原則の外。出典・利用条件・元データの SHA-256 は同じフォルダの `NOTICE.md` と PNG の
   tEXt（1:50m は .svgeo のヘッダ）。作り直しは `scripts/make_land_mask.py`（1:110m）と `scripts/make_geo_data.py`
   （1:50m。どちらもネットに出る。手元の zip を渡して `--check` で再現の確認）。
   作り直したら `NOTICE.md` の SHA-256 も直す（`tests/test_fx_globe.py`・`tests/test_fx_geomap.py` が突き合わせる）。
@@ -1465,6 +1471,43 @@ Object を1個返す。鍵・描画・時刻・文字・金型テストの規則
   掛かる地物を GeoJSON に書く（形は切らない。座標は小数 6 桁。LF・原子的）。横に `<名前>.source.json`
   （URL・zip の SHA-256・利用条件・出典・範囲）。テストはネットに出ない（手で作った .shp / .dbf を --src で渡す。
   `tests/test_geofetch.py`）。
+
+### Blender のシーン（`blender()`。`blender.py`・`templates/blender/`。map M4）
+
+- **口**: `blender(script, *, duration, args=None, data=(), samples=64, seed=0, alpha=False)`。寸法・fps は Project。
+  script は `build(scene, args, data)` を持つ .py（任意コード）、args は JSON の dict（tuple は list になる）、data は
+  ファイル・フォルダ・op の無い画像か絵の列の生成物の Object（最後のコマを生成時に PNG にして渡す。**data の Object は
+  消費してタイムラインから外す**。video_sequence と同じ）。ドライバへは絶対パスで渡す。formula() の Object は PNG が
+  本レンダの直前に作られ、消費すると `_ensure_formula_objects` が辿らないので、`_generate_blender` が作る。ドライバは
+  **script のフォルダを sys.path に足さない**（隣のモジュールは鍵にもレイヤーの依存にも入らない。使うファイルは data で渡す）。
+- **鍵**: `_sig_key(["blender", _BLENDER_VER, script の内容指紋, data の署名（フォルダは「相対名:内容指紋」の並び、
+  絵の列の生成物の Object は `last:` + `_src_signature`、画像の Object はファイルと同じ `_src_signature`）,
+  args（ドライバへ渡す JSON の値を sort_keys の正規の JSON にした文字列。norm の丸めは使わない）, コマ数, fps, 寸法, samples, seed, alpha, 版 X.Y])`。生のパス・
+  GPU / CPU は入れない。**ドライバ・svb・svb_geo を変えたら `_BLENDER_VER` を上げる**（内容指紋は鍵に入らない）。
+  版は X.Y で止める（§5「キャッシュ鍵」の例外）。
+- **生成物と命中**: `__cache__/artifacts/blender/<鍵>.mp4`（h264 yuv444p crf 10。alpha は VP9 lossless の .webm）と
+  `<鍵>.track.json`（`{"version", "size", "fps", "frames", "points": {名前: {"x", "y", "vis"}}}`。x・y は出力 px の連続座標）。
+  命中は `_finalize_hold_object(hit=)` で「動画が 0 バイトでない ∧ `_read_track` が形・版・寸法・fps・コマ数まで合う」、
+  命中したら両方を `cache._touch_hit`。書く順は track（`_atomic_write_text`）→ 動画（一時パス → `_commit_verified`）。
+- **作業フォルダ** `__cache__/work/blender_<鍵>/`（frames/・track/・data/・tmp/・job.json・blender.log・lock）。lock は OS の
+  ロック（Windows は `msvcrt.locking`、POSIX は `fcntl.flock`。取れなければ RuntimeError。**Windows で `os.kill(pid, 0)` は
+  プロセスを終了させるので使わない**）。成功したときだけ消し、失敗・中断では残して、次回は描き終えたコマ（PNG の署名と
+  IEND）を飛ばして再開する。Blender は1回の起動で全コマを描き（timeout なし）、子の TEMP・TMP・TMPDIR は tmp/ へ向ける
+  （`_run_blender`。puppet_clip と共有）。
+- **track の中身はレイヤーの実行中に読ませない**（Plan pass では未生成。読むのは生成の後の図・点検）。
+- **ドライバ**（`templates/blender/driver.py`）は工場出荷の物を消して build を呼び、build の後で Cycles の CPU・samples・
+  seed・解像度・fps（分子が 32767 を超えれば割る）・コマ範囲・透過・PNG 8bit・Standard の色を上書きする。1コマずつ一時名へ
+  描いて `os.replace`、track の行 `track/<f>.json` を書き、`svb: frame f/N rendered|skipped` を出す。`svb.py`（地形・真上の
+  カメラ・太陽・追従の点）と driver.py は bpy を使うので **GPL-3.0-or-later**（`blender_runtime.py` と同じ扱い）、
+  bpy を使わない `svb_geo.py`（視点・メルカトルの km 座標・GSI の DEM の復号）は MIT。ドライバは 5.3 と Ubuntu の apt の版の
+  両方にある API だけを使う。座標は fx_geomap と同じ式で、`camera_top(view)` の z = 0 の点は geomap(view) の figure.xy と
+  同じ画素に来る（`tests/test_svb_geo.py` が Blender なしで、`tests/test_blender_scene.py` の実レンダが本物で見張る）。
+- 発光の材質（emission_sampling が AUTO）はプロセスごとに画素が最大で百階調を超えて揺れる（5.3.1 の実測 18〜136。
+  再開したコマが通しと揃わない）。揃えるなら
+  `emission_sampling = "NONE"`（svb・blender() の docstring）。
+- 回帰は `tests/test_blender_scene.py`（代役の Blender `tests/fake_blender/` で dry_run の形・cold / warm・鍵・命中・再開・
+  残骸・ロック・data。`--realrender-all` で本物の Blender の動画と track・geomap との 2px・再開の画素）と
+  `tests/test_svb_geo.py`、雛形は `python -m scriptvedit new <path> --template region3d`（自作の起伏。`tests/test_new_project.py`）。
 
 ### 区間結合（`render(video_segments=)`）とレンダの内容鍵（`render_key()`）
 
@@ -2030,7 +2073,7 @@ overlay の中央配置は `(W-pad_size[0])/2` で計算される
   - `here("scene.html")` … 実行中のレイヤーファイルと同じディレクトリ。
   - `p.layer("bg.py")` も cwd 非依存に解決される。
 
-### 環境変数（全7つ。これ以外は無い）
+### 環境変数（全8つ。これ以外は無い）
 
 | 変数 | 効果 |
 |---|---|
@@ -2041,6 +2084,7 @@ overlay の中央配置は `(W-pad_size[0])/2` で計算される
 | `SCRIPTVEDIT_PARAM_*` | `p.param()` の値を環境から与える |
 | `SCRIPTVEDIT_VERBOSE` | **ffmpeg コマンド全文を表示**（`project.py` の `_verbose`） |
 | `SCRIPTVEDIT_REALRENDER` | 実レンダテストの有効化（`tests/conftest.py`） |
+| `SCRIPTVEDIT_BLENDER` | Blender の実行ファイル（`blender()`・`puppet_clip()`。無ければ PATH の `blender`。指した先が無ければ PATH へ落ちず「無し」） |
 
 `SCRIPTVEDIT_VERBOSE=1` はレンダの失敗を調べるとき真っ先に使う（FFmpegError の
 メッセージ自身がこれを案内する）。**ただし印字されるのは実行「直前」の形**で、

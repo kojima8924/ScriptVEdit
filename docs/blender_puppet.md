@@ -4,6 +4,11 @@
 Blender の GUI や MCP は不要。Blender を1素材につき1プロセスで起動し、全フレームを
 CPU Cycles で描画した後、FFmpeg 8 の可逆 `qtrle argb MOV` にまとめる。
 
+Python の script で立体のシーン（地形・カメラの動き・点の画面座標の表）を組むときは
+`blender()` を使う（`python -m scriptvedit describe --name blender`。雛形は
+`python -m scriptvedit new <path> --template region3d`）。実行ファイルの探し方・版の鍵・起動の仕方は
+`puppet_clip()` と共有している。
+
 ## 実装済みの範囲
 
 - PNG 等の画像パーツ、単色の矩形・楕円、画像を持たない親グループ。
@@ -19,7 +24,8 @@ CPU Cycles で描画した後、FFmpeg 8 の可逆 `qtrle argb MOV` にまとめ
 ## 必要なものと最短の実行
 
 通常の Python に `bpy` はインストールしない。Blender 実行ファイルと FFmpeg 8 / ffprobe を
-PATH に置く。Blender 4.3.2 の Linux ヘッドレス / CPU Cycles で実レンダを検証した。
+PATH に置く。Blender 4.3.2 の Linux ヘッドレス / CPU Cycles と、Blender 5.3.1 の Windows で
+実レンダを検証した。
 
 ```bash
 pip install -e .
@@ -28,8 +34,9 @@ python examples/blender_puppet/main.py --dry-run
 python examples/blender_puppet/main.py
 ```
 
-Windows 等で Blender が PATH に無いときは
-`blender=r"C:\Program Files\Blender Foundation\Blender 4.3\blender.exe"` を指定する。
+Windows 等で Blender が PATH に無いときは、環境変数 `SCRIPTVEDIT_BLENDER` に実行ファイルの
+パスを書く（`blender()` と共通。書いた先が無ければ PATH へは落ちず「Blender が無い」扱い）。
+以前の引数 `blender=` と `renderer_id=` は無くなった（渡すと TypeError）。
 Blender がない機械でも、他の ScriptVEdit 機能と `dry_run` は使用できる。
 既に生成された MOV の合成だけなら、`Object("actor.mov")` を使えば Blender は要らない。
 
@@ -125,20 +132,22 @@ position と scale は2要素配列、rotation と opacity は単一の数値で
 ## キャッシュと失敗時の扱い
 
 出力は `__cache__/artifacts/blender/<key>.mov`。
-鍵は正規化したリグ・動き、画像の内容、Blender実行ファイルの内容、レンダラ実装の内容、
-解像度・fps・コマ数・samples・seed を含む。JSONの書式、ファイルの置き場所、timeout は含まない。
-rig JSON、motion JSON、画像、実装ファイルもレイヤー依存へ登録される。
-
-実行ファイルの指紋は Blender を起動せずに取得する。独自のラッパー実行ファイルや
-共有ライブラリ・OCIO設定を入れ替える運用では、`renderer_id="配布版と設定の識別子"` も指定する。
-別の Blender バイナリでは鍵が変わる。GPUレンダは現行APIでは選べず、CPUで固定する。
+鍵は正規化したリグ・動き、画像の内容、解像度・fps・コマ数・samples・seed、ワーカーの版
+（`_PUPPET_VERSION`）と Blender の版（`blender --version` の1行目の X.Y）を含む。
+JSONの書式、ファイルの置き場所、timeout、Blender 実行ファイルの場所と内容、修正版（X.Y.Z）、
+ワーカーの内容は含まない（修正版の入れ替えで描画を捨てない。ワーカーを変えたら `_PUPPET_VERSION` を上げる）。
+そのため別の機械や別の修正版では、同じ鍵でも画素が違いうる。
+版はプロセスにつき実行ファイルごとに1回だけ調べる（dry_run でも。Blender が無ければ版は "none"）。
+rig JSON、motion JSON、画像もレイヤー依存へ登録される。GPUレンダは選べず、CPUで固定する。
 
 生成は一意の一時ディレクトリで行い、全フレームの存在と符号化後のフレーム数を確認してから
 同じボリューム上で原子的に確定する。失敗・タイムアウトで部分MOVを完成キャッシュにしない。
-Blenderの失敗は出力ログの末尾付き例外になる。
+Blenderの失敗は出力ログの末尾付き例外になる。子の TEMP は作業フォルダの中へ向け、
+異常終了時は `blender.crash.txt` も例外の文に付ける（`blender()` と共通の起動）。
 
-`dry_run` は実行ファイルを起動せず、JSON・画像の検査とハッシュ、予定コマンドの生成だけを行う。
-BlenderとFFmpegの2段が計画へ載り、コールド・ウォームで同じ計画になる。
+`dry_run` は描画をせず（版を調べる `--version` だけは呼ぶ）、JSON・画像の検査とハッシュ、
+予定コマンドの生成だけを行う。Blender の段は `["<BLENDER>", 鍵]`（マシンで変わるパスを含まない）、
+FFmpeg の段は符号化のコマンドとして計画へ載り、コールド・ウォームで同じ計画になる。
 Blender用job JSONやPNG連番は実レンダ時だけ一時的に作る。
 
 ## ゲーム・BB素材での使い方
@@ -165,7 +174,8 @@ Blenderのない環境では該当項目だけskipする。親子回転の位置
 ## ライセンスの範囲
 
 既存コア、JSONの検証、外部CLIを呼ぶ `src/scriptvedit/blender.py` は MIT。
-Blender 内で bpy を使う `src/scriptvedit/blender_runtime.py` のみ GPL-3.0-or-later とし、
+Blender 内で bpy を使う `src/scriptvedit/blender_runtime.py` と、`blender()` のドライバ・svb
+（`src/scriptvedit/templates/blender/driver.py`・`svb.py`）のみ GPL-3.0-or-later とし、
 ファイル先頭に SPDX 識別子を付けている。GPL v3の全文は
 `src/scriptvedit/data/licenses/GPL-3.0.txt` に同梱し、wheelにも含める。
 パッケージメタデータもこの範囲を明示する。

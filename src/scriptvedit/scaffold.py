@@ -3,7 +3,9 @@
 
 生成物はそのまま `python main.py` でレンダできる（minimal は素材ゼロ・追加依存ゼロ。
 explainer テンプレートの formula() だけは Playwright + Chromium が必要:
-`pip install "scriptvedit[web]" && playwright install chromium`）。
+`pip install "scriptvedit[web]" && playwright install chromium`。region3d テンプレートの
+blender() は Blender の実行ファイルが要る（環境変数 SCRIPTVEDIT_BLENDER か PATH の blender。
+dry_run は Blender なしで通る）。
 
   <path>/
     main.py            構成定義（configure / layer / render）
@@ -196,7 +198,263 @@ def build_my_glow(params, ctx):
 → レイヤーで `obj <= my_glow(radius=20)`
 '''
 
-TEMPLATES = ("minimal", "explainer")
+TEMPLATES = ("minimal", "explainer", "region3d")
+
+# --- region3d: Blender で描く立体の地形（blender() と svb） ---
+
+_REGION3D_SCRIPT_PY = """# -*- coding: utf-8 -*-
+\"\"\"Blender の中で動く script（blender() が別プロセスの Blender で実行する。普通の Python では動かない）。
+
+build(scene, args, data) でシーンを組む。data[0] は標高の PNG（国土地理院の符号化）、data[1] は地面の
+色の絵（どちらも assets/geo/ の自作の起伏）。import svb で地形・真上のカメラ・太陽・追従の点が使える
+（svb は blender() のドライバが用意する）。座標は 1 = 1km、x は東・y は北・z は上。
+ドライバが build の後で寸法・fps・コマ数・samples・seed・色の設定を上書きする。
+\"\"\"
+import math
+
+from mathutils import Vector
+
+import svb
+
+
+def _orbit(dist, elevation, azimuth):
+    \"\"\"原点を見下ろす点（elevation は仰角の度、azimuth は北から時計回りの度）\"\"\"
+    el, az = math.radians(elevation), math.radians(azimuth)
+    return Vector((math.sin(az) * math.cos(el), math.cos(az) * math.cos(el), math.sin(el))) * dist
+
+
+def _sky(scene, color):
+    world = scene.world
+    tree = getattr(world, "node_tree", None) if world is not None else None
+    node = tree.nodes.get("Background") if tree is not None else None
+    if node is not None:
+        node.inputs["Color"].default_value = color
+        node.inputs["Strength"].default_value = 0.5
+    elif world is not None:
+        world.color = color[:3]
+
+
+def build(scene, args, data):
+    center = tuple(args["center"])
+    view = (center, args["width_km"])
+    svb.use_view(view, z_scale=args["z_scale"])          # 基準の視点（geomap と同じ書き方）
+    svb.terrain(data[0], (center, args["dem_km"]), image=data[1])
+    svb.sun(azimuth=300, elevation=35, strength=3.0)
+    _sky(scene, (0.55, 0.68, 0.85, 1.0))
+
+    # 1コマ目は真上から（geomap(view) の最初のコマと同じ画）。そこから南へ倒しつつ東へ回り込む
+    cam = svb.camera_top(view, frame=1)
+    dist = cam.location.z
+    lat, lon = args["summit"]
+    peak = Vector(svb.xyz(lat, lon, 0.0))
+    last = scene.frame_end
+    prev = cam.rotation_euler.copy()
+    for k in range(1, 9):
+        t = k / 8
+        e = t * t * (3 - 2 * t)
+        frame = 1 + round(t * (last - 1))
+        if frame <= 1:
+            continue
+        target = peak * e                                 # 見る所: 視点の中心 → 山頂の麓
+        cam.location = target + _orbit(dist * (1 - 0.25 * e), 90 - 50 * e, 180 + 60 * e)
+        rot = (target - cam.location).to_track_quat("-Z", "Y").to_euler("XYZ", prev)
+        cam.rotation_euler = rot
+        prev = rot.copy()
+        cam.keyframe_insert("location", frame=frame)
+        cam.keyframe_insert("rotation_euler", frame=frame)
+
+    # 追従の点（track.json に出力の px と見えるか（vis）が入る）
+    svb.track("summit", (lat, lon, svb.terrain_height(lat, lon) + 50), occlude=True)
+    svb.track("center", center)
+"""
+
+_REGION3D_LAYER_PY = """from scriptvedit import *
+# Blender で描く立体の地形（自作の起伏の上を、真上から斜めへカメラが回り込む）。
+#
+# 描くには Blender（5.x）の実行ファイルが要る: 環境変数 SCRIPTVEDIT_BLENDER にパスを書くか、
+# blender を PATH に入れる。無ければ実レンダは RuntimeError（dry_run は Blender なしで通る）。
+# 描いた動画と点の画面座標（track.json）は __cache__/artifacts/blender/ に残り、script・素材・
+# args・尺・寸法・fps・samples・seed・alpha・Blender の版（X.Y）を変えない限り描き直さない
+# （修正版 X.Y.Z の違いでは描き直さない）。中断しても次回は描き終えたコマから続ける。
+# samples を下げると速く・粗くなる（1280x720・16 samples で 1 コマ数秒）。
+
+shot = blender(here("../blender/region.py"), duration=4,
+               args={"center": [@CENTER_LAT@, @CENTER_LON@], "width_km": @WIDTH_KM@,
+                     "dem_km": @DEM_KM@, "z_scale": 3.0,
+                     "summit": [@SUMMIT_LAT@, @SUMMIT_LON@]},
+               data=[asset("geo/dem.png"), asset("geo/ground.png")],
+               samples=16)
+"""
+
+_REGION3D_README = """
+## region3d（Blender の立体の地形）
+
+- `blender/region.py` … Blender の中で動く script（`build(scene, args, data)`。`import svb`）。
+- `layers/shot.py` … `blender(...)` で描いた動画を置くレイヤー。
+- `assets/geo/dem.png` … 自作の起伏の標高 PNG（国土地理院の符号化。0.01 m 単位）。
+  `assets/geo/ground.png` … 同じ範囲の地面の色の絵。
+
+描くには Blender（5.x）が要る（環境変数 `SCRIPTVEDIT_BLENDER` か PATH の `blender`）。
+`p.render(out, dry_run=True)` は Blender なしで通る。
+"""
+
+# 自作の起伏: (東 km, 北 km, 高さ m, 広がり km) のガウスの山の和（＋なだらかなうねり）
+_REGION3D_HILLS = ((3.0, 4.0, 1500.0, 2.4), (-7.0, -3.0, 900.0, 3.0), (9.0, -6.0, 750.0, 2.5),
+                   (-4.0, 8.0, 650.0, 3.5), (-11.0, 6.0, 500.0, 2.5), (6.0, 10.0, 550.0, 3.0),
+                   (12.0, 3.0, 450.0, 2.0), (-2.0, -10.0, 600.0, 3.5))
+_REGION3D_CENTER = (35.0, 138.0)
+_REGION3D_WIDTH_KM = 30
+_REGION3D_DEM_KM = 90
+_REGION3D_DEM_PX = 300
+_REGION3D_GROUND_PX = 900
+
+
+def _png_rgb(path, width, height, rows):
+    """8bit RGB の PNG を書く（標準ライブラリだけ。rows は行ごとの bytes）。"""
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    raw = b"".join(b"\0" + row for row in rows)
+    data = (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def _region3d_grid(n, res):
+    """n×n の画素の中心の標高 m（行は北から。山は x・y に分けた指数の積、うねりも分けて足す）"""
+    import math as _math
+    xs = [(j + 0.5 - n / 2) * res for j in range(n)]
+    ys = [(n / 2 - i - 0.5) * res for i in range(n)]
+    gx = [[h * _math.exp(-(x - cx) ** 2 / (2 * s * s)) for x in xs] for cx, _cy, h, s in _REGION3D_HILLS]
+    gy = [[_math.exp(-(y - cy) ** 2 / (2 * s * s)) for y in ys] for _cx, cy, _h, s in _REGION3D_HILLS]
+    # うねり 30·(sin(0.45x+0.3)·cos(0.35y) + 0.5·sin(0.8x−0.6y)) + 45（0 未満は 0）
+    sa = [_math.sin(0.45 * x + 0.3) for x in xs]
+    s8, c8 = [_math.sin(0.8 * x) for x in xs], [_math.cos(0.8 * x) for x in xs]
+    rows = []
+    for i, y in enumerate(ys):
+        cb, c6, s6 = _math.cos(0.35 * y), _math.cos(0.6 * y), _math.sin(0.6 * y)
+        wy = [g[i] for g in gy]
+        row = []
+        for j in range(n):
+            hill = 0.0
+            for k, w in enumerate(wy):
+                hill += gx[k][j] * w
+            rolling = 30.0 * (sa[j] * cb + 0.5 * (s8[j] * c6 - c8[j] * s6)) + 45.0
+            row.append(hill + max(0.0, rolling))
+        rows.append(row)
+    return rows
+
+
+def _region3d_noise(n, res, cell, seed):
+    """n×n の画素の値のノイズ（-1〜1。格子 cell km の整数のハッシュを双一次で補間。決定的）"""
+    import math as _math
+
+    def h(a, b):
+        v = (a * 374761393 + b * 668265263 + seed * 2246822519) & 0xFFFFFFFF
+        v = ((v ^ (v >> 13)) * 1274126177) & 0xFFFFFFFF
+        return ((v ^ (v >> 16)) & 0xFFFF) / 32767.5 - 1.0
+
+    def axis(values):
+        out = []
+        for v in values:
+            f = v / cell
+            k = _math.floor(f)
+            t = f - k
+            out.append((k, t * t * (3 - 2 * t)))
+        return out
+
+    ax = axis([(j + 0.5 - n / 2) * res for j in range(n)])
+    ay = axis([(n / 2 - i - 0.5) * res for i in range(n)])
+    lattice = {}
+
+    def lat(a, b):
+        key = (a, b)
+        if key not in lattice:
+            lattice[key] = h(a, b)
+        return lattice[key]
+
+    rows = []
+    for iy, ty in ay:
+        row = []
+        for ix, tx in ax:
+            top = lat(ix, iy) * (1 - tx) + lat(ix + 1, iy) * tx
+            bot = lat(ix, iy + 1) * (1 - tx) + lat(ix + 1, iy + 1) * tx
+            row.append(top * (1 - ty) + bot * ty)
+        rows.append(row)
+    return rows
+
+
+def _region3d_assets(root):
+    """自作の起伏の標高 PNG と地面の色の絵を assets/geo/ に書く（決定的。標準ライブラリだけ）。
+
+    どちらも ((中心), 幅km) の同じ範囲を覆い、行は Web メルカトルで等間隔・列は経度で等間隔
+    （svb.terrain の約束）。中心の緯度で縮尺を合わせたメルカトルでは、この格子は km で等間隔になる。
+    標高は _REGION3D_DEM_PX、色は細かい模様を入れるため _REGION3D_GROUND_PX の画素。
+    """
+    n = _REGION3D_DEM_PX
+    rows = []
+    for line in _region3d_grid(n, _REGION3D_DEM_KM / n):
+        row = bytearray()
+        for e in line:
+            v = int(round(e * 100.0))
+            row += bytes(((v >> 16) & 255, (v >> 8) & 255, v & 255))
+        rows.append(bytes(row))
+    _png_rgb(os.path.join(root, "assets", "geo", "dem.png"), n, n, rows)
+
+    g = _REGION3D_GROUND_PX
+    res = _REGION3D_DEM_KM / g
+    elev = _region3d_grid(g, res)
+    coarse = _region3d_noise(g, res, 0.9, 1)
+    fine = _region3d_noise(g, res, 0.3, 2)
+    stops = ((0.0, (78, 118, 62)), (300.0, (106, 136, 76)), (700.0, (136, 128, 86)),
+             (1100.0, (116, 98, 80)), (1380.0, (150, 140, 130)), (1500.0, (238, 238, 238)))
+    lut = []                     # 標高 1 m ごとの色（段の間は線形）
+    for m in range(int(stops[-1][0]) + 1):
+        for (h0, c0), (h1, c1) in zip(stops, stops[1:]):
+            if m <= h1:
+                t = (m - h0) / (h1 - h0)
+                lut.append(tuple(a + (b - a) * t for a, b in zip(c0, c1)))
+                break
+    top = len(lut) - 1
+    k = 1.5 * 0.7071 / (2000 * res)
+    rows = []
+    for i in range(g):
+        up, here_, down = elev[max(i - 1, 0)], elev[i], elev[min(i + 1, g - 1)]
+        cn, fn_ = coarse[i], fine[i]
+        row = bytearray()
+        for j in range(g):
+            r, gg, b = lut[min(top, max(0, int(here_[j])))]
+            # 斜面の陰影（北西からの光）と、畑・林のような細かいまだら
+            shade = 1.0 + k * (here_[max(j - 1, 0)] - here_[min(j + 1, g - 1)] + up[j] - down[j])
+            shade *= 1.0 + 0.10 * cn[j] + 0.06 * fn_[j]
+            shade = 0.6 if shade < 0.6 else (1.25 if shade > 1.25 else shade)
+            row += bytes((min(255, int(r * shade + 0.5)), min(255, int(gg * shade + 0.5)),
+                          min(255, int(b * shade + 0.5))))
+        rows.append(bytes(row))
+    _png_rgb(os.path.join(root, "assets", "geo", "ground.png"), g, g, rows)
+
+
+def _region3d_layer():
+    import math as _math
+    lat0, lon0 = _REGION3D_CENTER
+    peak = max(_REGION3D_HILLS, key=lambda hill: hill[2])
+    c = 6371.0 * _math.cos(_math.radians(lat0))
+    m0 = _math.log(_math.tan(_math.pi / 4 + _math.radians(lat0) / 2))
+    lat = _math.degrees(_math.atan(_math.sinh(m0 + peak[1] / c)))
+    lon = lon0 + _math.degrees(peak[0] / c)
+    return (_REGION3D_LAYER_PY.replace("@CENTER_LAT@", repr(lat0))
+            .replace("@CENTER_LON@", repr(lon0))
+            .replace("@WIDTH_KM@", str(_REGION3D_WIDTH_KM))
+            .replace("@DEM_KM@", str(_REGION3D_DEM_KM))
+            .replace("@SUMMIT_LAT@", f"{lat:.6f}").replace("@SUMMIT_LON@", f"{lon:.6f}"))
+
 
 # 雛形の文字サイズ・縁取りを決めた基準解像度（この比率で実解像度へ合わせる）
 _BASE_WIDTH, _BASE_HEIGHT = 1280, 720
@@ -285,7 +543,8 @@ def new_project(path, *, template="minimal", force=False, width=1280, height=720
     """動画プロジェクトの雛形を生成し、生成したディレクトリの絶対パスを返す。
 
     path: 生成先ディレクトリ（既存で空でなければエラー。force=True で許可）
-    template: "minimal" / "explainer"（数式・字幕・BGM 入り）
+    template: "minimal" / "explainer"（数式・字幕・BGM 入り）/ "region3d"（Blender の立体の地形。
+      自作の起伏の標高 PNG と地面の絵を assets/geo/ に書く。描くには Blender が要る）
     """
     if template not in TEMPLATES:
         raise ValueError(
@@ -326,6 +585,12 @@ def new_project(path, *, template="minimal", force=False, width=1280, height=720
             '    p.layer(os.path.join("layers", "bgm.py"), priority=0)  # 数字が小さいほど奥\n'
             "\n")
         bg = "#0d1b2a"
+    elif template == "region3d":
+        layer_files = {"shot.py": _region3d_layer()}
+        layers_src = (
+            '    p.layer(os.path.join("layers", "shot.py"), priority=1)  # 数字が小さいほど奥\n'
+            "\n")
+        bg = "black"
     else:
         layer_files = {"intro.py": _INTRO_PY.format(name=name, **metrics)}
         layers_src = (
@@ -339,7 +604,12 @@ def new_project(path, *, template="minimal", force=False, width=1280, height=720
                            bg=bg, layers=layers_src), backups)
     for fname, src in layer_files.items():
         _write(os.path.join(root, "layers", fname), src, backups)
-    _write(os.path.join(root, "README.md"), _README.format(name=name), backups)
+    readme = _README.format(name=name)
+    if template == "region3d":
+        readme += _REGION3D_README
+        _write(os.path.join(root, "blender", "region.py"), _REGION3D_SCRIPT_PY, backups)
+        _region3d_assets(root)
+    _write(os.path.join(root, "README.md"), readme, backups)
     _write(os.path.join(root, ".gitignore"), _GITIGNORE, backups)
     _write(os.path.join(root, "plugins", "README.md"), _PLUGINS_README, backups)
     for d in (os.path.join("assets", "images"), os.path.join("assets", "audio"),
@@ -365,4 +635,7 @@ def new_project(path, *, template="minimal", force=False, width=1280, height=720
             print('  ※ formula() には playwright が必要: '
                   'pip install "scriptvedit[web]" && playwright install chromium')
             print("  ※ assets/audio/bgm.mp3 を置くと BGM が乗ります")
+        if template == "region3d":
+            print("  ※ blender() には Blender が必要: 環境変数 SCRIPTVEDIT_BLENDER に実行ファイルの"
+                  "パスを書くか、blender を PATH に入れてください")
     return root

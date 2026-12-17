@@ -49,7 +49,7 @@ __all__ = [
     "perspective_warp", "lens", "drop_shadow", "outline", "tint",
     "slideshow", "transition", "video_sequence",
     # 絵の列を1本の動画（入力1本）にする
-    "stills", "frames", "puppet_clip",
+    "stills", "frames", "puppet_clip", "blender",
     # 合成・コンポジション
     "mask", "mask_wipe", "opacity", "blend_mode", "rounded", "pip",
     "blur_background_fill", "progress_bar",
@@ -248,7 +248,7 @@ from scriptvedit.stillseq import (  # noqa: F401
     frames, stills
 )
 from scriptvedit.blender import (  # noqa: F401
-    puppet_clip
+    blender, puppet_clip
 )
 from scriptvedit.web import (  # noqa: F401
     arrow, bubble, circle, diagram, label, rect, slide, spotlight, subtitle, subtitle_box

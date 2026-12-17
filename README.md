@@ -16,6 +16,7 @@
   実測（2分56秒・87オブジェクトの実プロジェクトを20コアPCで計測）で**逐次 1012 秒 → 並列8 で 106 秒**（→「時間分割並列レンダ」節）
 - **AI が読める機能マニフェスト** — `python -m scriptvedit describe` で全機能のシグネチャ・引数レンジを JSON / Markdown 出力（→「ケイパビリティ・マニフェスト」節）
 - **Blender 切り絵アニメーション** — `puppet_clip()` で画像パーツの親子リグと秒単位のキーを JSON から動かし、透過動画として合成する。通常機能への bpy 依存は追加しない（[使用方法](docs/blender_puppet.md)）
+- **Blender の立体のシーン** — `blender(script, duration=…)` で Python の script（`build(scene, args, data)`）が組んだシーンを別プロセスの Blender（CPU の Cycles）で描き、動画と点の画面座標の表（track.json）を作る。地形（国土地理院の標高 PNG）・真上のカメラ・太陽・追従の点の道具 `svb` 付き。鍵つきで1回だけ描き、中断しても描き終えたコマから続ける（雛形 `python -m scriptvedit new <path> --template region3d`）
 - **図解アニメ** — 正規表現の照合の後戻り（`regex_view`）・番号つきの箱の列（`slots`）・文字列の組み替え（`text_transition` / `odometer`）・線が先に引かれる枠つきの字（`framed_text`）・
   点と線の上を流れるパケット（`flow_graph` / `flow_tree`）・点で描いた地球（`globe`）・スクリーンショットの矩形に
   時刻つきで足す囲み・下線・暗くする・寄り（`annotate`）・ロゴに光の帯が一度走る演出（`glint`）・年表と時刻の帯（`timeline`）・データのグラフ（`chart`。線・階段・面・ローソク足・棒）を、コマごとに Python で描いた透過動画の
@@ -25,7 +26,8 @@
 同じ Object として扱える。出力は mp4 / gif / webp / 連番PNG / 透過webm。
 
 ライセンスはコアと外部CLIのホストラッパーが MIT。
-同梱の Blender 内部ワーカー `src/scriptvedit/blender_runtime.py` のみ GPL-3.0-or-later
+同梱の Blender 内部ワーカー `src/scriptvedit/blender_runtime.py` と `blender()` のドライバ・svb
+（`src/scriptvedit/templates/blender/driver.py`・`svb.py`）のみ GPL-3.0-or-later
 （[範囲と配布物](docs/blender_puppet.md#ライセンスの範囲)）。
 
 後方互換は守らない方針で、書き方の直しが要る変更（改名・削除）は [CHANGES.md](CHANGES.md) の表に載せる。
@@ -50,7 +52,7 @@ FFmpeg 8 の機能を使うため、初回実行時にメジャーバージョ�
   `flow_graph` / `flow_tree` / `globe` / `annotate` / `glint` / `timeline` / `chart` と、その部品 `scriptvedit.framekit`。`pip install "scriptvedit[figures]"`）
 - numpy + scipy + opencv-python + Pillow + tqdm（`morph_to` / `explode_to` / `assemble_from` / `fly_to`。`pip install "scriptvedit[morph]"`）
 - Pillow（`storyboard` 使用時）
-- 外部の Blender 実行ファイル（`puppet_clip` 使用時のみ。pip extras の対象外。Blender 4.3.2 の CPU レンダで検証済み）
+- 外部の Blender 実行ファイル（`puppet_clip` / `blender` 使用時のみ。pip extras の対象外。環境変数 `SCRIPTVEDIT_BLENDER` か PATH の `blender`。CPU レンダで検証済み（`puppet_clip` は Blender 4.3.2・5.3.1、`blender` は 5.3.1）。`svb.terrain` は Blender 同梱の numpy を使う）
 - TTS（`voice` / `narrate` 使用時。`scriptvedit.tts` 経由。いずれか1つ）
   - VOICEVOX エンジン（`backend="voicevox"`。オフライン・キャラボイス。別途起動が必要）
   - edge-tts（`backend="edge"`。`pip install edge-tts` または `pip install scriptvedit[tts]`。導入が楽だがオンライン必須）
@@ -97,6 +99,8 @@ myvideo/
   数式に `formula()` を使うため、レンダには **Playwright + Chromium** が要る
   （`pip install "scriptvedit[web]" && playwright install chromium`）。
   既定の minimal 雛形は追加導入なしでそのままレンダできる
+- `scriptvedit new myvideo --template region3d` … Blender で描く立体の地形の雛形（`blender()`。自作の起伏と地面の絵入り）。
+  レンダには **Blender の実行ファイル**が要る（環境変数 `SCRIPTVEDIT_BLENDER` か PATH の `blender`。dry_run は無くても通る）
 - `scriptvedit new myvideo --force` … 生成先が空でなくても生成する
 
 生成される雛形は、そのまま `p.audit()` の warning がゼロになるよう作ってある
@@ -1752,6 +1756,46 @@ m.build(duration=6).show(6) @ (cue("earth.end") - 0.5) <= fade(alpha=lambda u: c
 - 重さ（1920×1080・同梱の下地・実物の県境つき）: zoom で視点が動くコマは中央値 約 120〜140ms（毎コマ投影から下地・境界の層を作り直す。陸・国境・境界の線は別の thread で並べて求める）、最初のコマは下地の読み込みを含めて 0.2〜0.3 秒。止まった視点で塗りが変わるコマは変わった地域の箱だけを描き直して 20〜50ms、動かないコマは前のコマを使い回す
 - 地図を出すときは「地図: Natural Earth」と添えることを勧める（義務ではない）
 
+### Blender の立体のシーン（blender）
+
+Python の script で組んだ Blender のシーンを Cycles（CPU）で描き、1本の動画 Object にする。点の画面座標の表（track.json）も一緒に書く。描くには **Blender の実行ファイル**が要る（環境変数 `SCRIPTVEDIT_BLENDER` → PATH の `blender`。無ければ実レンダは RuntimeError、dry_run は通る）。雛形は `scriptvedit new <path> --template region3d`。
+
+```python
+# レイヤー .py
+shot = blender(here("../blender/region.py"), duration=4,
+               args={"view": [[35.36, 138.73], 40]},
+               data=[asset("geo/dem.png"), asset("geo/ground.png")], samples=16)
+shot.time(4)
+```
+
+```python
+# blender/region.py（Blender の中で動く。任意コード）
+import svb
+
+def build(scene, args, data):
+    view = (tuple(args["view"][0]), args["view"][1])
+    svb.use_view(view, z_scale=2.0)            # 基準の視点（geo の関数の前に必須）
+    svb.terrain(data[0], view, image=data[1])  # 標高 PNG と地面の絵
+    svb.camera_top(view, frame=1)              # 真下を向くカメラ
+    svb.sun()
+    svb.track("peak", (35.36, 138.73), occlude=True)
+```
+
+- 口: `blender(script, *, duration, args=None, data=(), samples=64, seed=0, alpha=False)`。寸法・fps は Project。`duration` は秒（最も近いコマ数へ丸める。最低1コマ）。`samples` は 1〜4096、`seed` は 0〜2147483647、`alpha=True` は透過の VP9 lossless の .webm、`False` は h264 yuv444p（crf 10）の .mp4
+- `script` は `build(scene, args, data)` を持つ .py。ドライバが工場出荷の物（Cube・Light・Camera）を消してから呼び、build の後でカメラが無ければ失敗する。build の後で Cycles の CPU・samples・seed・解像度・fps・コマ範囲・透過・PNG 8bit・色変換 Standard（表示の装置 sRGB・露出 0・gamma 1）を上書きする。script と同じフォルダのモジュールは import できない（使うファイルは data で渡す）
+- `args` は JSON にできる値の dict（tuple は list で届く）。`data` はファイル・フォルダ・Object の並びで、ドライバの `data[i]` には絶対パスが入る。Object は op の無い画像（formula() も可）か、stills()・frames()・図・blender() の生成物（最後のコマを PNG にして渡す）。**data に渡した Object は描く素材として消費され、タイムラインから外れる**（video_sequence と同じ）
+- 鍵は script と data の内容（フォルダは相対名と内容指紋の並び）・args（JSON の値そのまま。`3` と `3.0` は別の鍵）・コマ数・fps・寸法・samples・seed・alpha・Blender の版（X.Y）。実行ファイルの場所と修正版（X.Y.Z）は入らない。別の機械では同じ鍵でも画素が違いうる
+- 生成物は `__cache__/artifacts/blender/<鍵>.mp4`（.webm）と `<鍵>.track.json`: `{"version": 1, "size": [W, H], "fps": "30", "frames": N, "points": {名前: {"x": […], "y": […], "vis": […]}}}`（x・y は出力 px の連続座標、vis はカメラの後ろ・枠の外・occlude の点は物の陰で 0）。パスは `obj._track_path`。**track の中身はレイヤーの実行中に読まない**（Plan では未生成）
+- 描画は中断しても `__cache__/work/blender_<鍵>/` に残り、次回は描き終えたコマを飛ばして続ける（同じ鍵を2つのプロセスで同時に描くと後の方が RuntimeError）。`time()` で尺より長く表示すると最後のコマを保持する。音声は無い
+- 発光の材質（Emission。`emission_sampling` が既定の AUTO）は、同じ機械でもプロセスごとに画素が最大で百階調を超えて揺れる（5.3.1 の実測 18〜136）ので、再開したコマが通しのコマと揃わない。揃えるなら `mat.cycles.emission_sampling = "NONE"`
+- svb（script から `import svb`。Blender の中だけ）。単位は 1 = 1km、x は東・y は北・z は上。座標は基準の視点の中心で縮尺を合わせた Web メルカトル（`x = R·cosφ0·(λ−λ0)`、`y = R·cosφ0·(M(φ)−M(φ0))`、`M(φ) = ln(tan(π/4+φ/2))`、R = 6371）、`z = 標高 m ÷ 1000 × z_scale`
+  - `svb.use_view(view, *, z_scale=1.0)`: 基準の視点（geomap と同じ `(南, 西, 北, 東)` か `((緯度, 経度), 幅km)`。中心と幅は geomap と同じ式）。幅 1500km を超えると ValueError
+  - `svb.xyz(lat, lon, elev_m=0)`: Blender の座標
+  - `svb.terrain(dem, view, image=None, *, image_view=None, step=None, name="terrain")`: 国土地理院の標高 PNG（`v = R·65536 + G·256 + B`。v < 2^23 は v·0.01 m、v > 2^23 は (v − 2^24)·0.01 m、2^23 は欠けで 0 m。行はメルカトルで等間隔・北が 0 行、列は経度で等間隔）の地形の面。`image` は同じ形の地面の絵。`svb.terrain_height(lat, lon)` で描いた面の標高（m）を引ける
+  - `svb.camera_top(view, frame=1, *, height_km=None)`: 真下を向く透視のカメラ（高さの既定は幅 × 2）。z = 0 の点は `geomap(view)` の `figure.xy` と同じ画素に来る（高い所は画面の外へずれる）
+  - `svb.sun(azimuth=315, elevation=45, strength=3.0)`: 太陽（azimuth は北から時計回りの「光が来る方位」）
+  - `svb.track(name, coord, occlude=False)`: 追従の点（`(緯度, 経度, 標高 m)` か `(緯度, 経度)`。後者は地形の標高）。occlude の点は描画で写る物に遮られると vis 0
+
 ### スクリーンショットの矩形に囲み・下線・照らし・寄り・札・隠す（annotate）
 
 公式ページのスクリーンショットを枠に収めて出し、読み上げに合わせて引用の一文に下線を引く・語を囲む・
@@ -2832,7 +2876,7 @@ key = p.render_key("final.mp4")     # 16桁。出力が同じになるレンダ�
 
 ### ディレクトリ構成
 
-本体は `src/scriptvedit/` の70モジュール（`effects/`・`filters/` の中を含め、`__init__.py`・`__main__.py` を除いた .py の数。合計約6.6万行）のパッケージ。
+本体は `src/scriptvedit/` の70モジュール（`effects/`・`filters/` の中を含め、`__init__.py`・`__main__.py` と、Blender の中で動く `templates/blender/` の .py を除いた .py の数。合計約6.6万行）のパッケージ。
 
 ```
 ScriptVEdit/
@@ -2883,7 +2927,7 @@ ScriptVEdit/
 │   ├── manifest.py manifest_data.py cli.py  describe の導出エンジン / 手書き補助テーブル / CLI
 │   ├── scaffold.py      プロジェクト雛形生成（scriptvedit new）
 │   ├── assets.py        素材パス解決（asset / here / layer、共有ライブラリ取り込み）
-│   ├── templates/       テンプレートHTML + vendor/katex（同梱、CDN参照なし）
+│   ├── templates/       テンプレートHTML + vendor/katex（同梱、CDN参照なし）と blender/（blender() のドライバ・svb。Blender の中で動く）
 │   └── data/            globe の陸地の既定（Natural Earth 1:110m の陸のマスク）と geomap の下地（1:50m の陸と国境）。パブリックドメイン。出典は NOTICE.md
 ├── assets/              素材（images/ video/ audio/）
 ├── tests/               pytest（スナップショット/エラーケース/実レンダ等）

@@ -227,3 +227,63 @@ def test_scaffold_renders(tmp_path):
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert os.path.getsize(out) > 0
+
+
+def test_scaffold_region3d_files_and_dry_run(tmp_path, monkeypatch):
+    """--template region3d: Blender の script・自作の起伏の PNG・blender() のレイヤー。dry_run は Blender なしで通る"""
+    import struct
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SCRIPTVEDIT_BLENDER", str(tmp_path / "no-such-blender"))
+    root = new_project(str(tmp_path / "r3d"), template="region3d", quiet=True)
+    for rel in ("main.py", "layers/shot.py", "blender/region.py", "assets/geo/dem.png",
+                "assets/geo/ground.png", "README.md"):
+        assert os.path.exists(os.path.join(root, *rel.split("/"))), rel
+    script = open(os.path.join(root, "blender", "region.py"), encoding="utf-8").read()
+    for name in ("def build(scene, args, data)", "svb.use_view", "svb.terrain", "svb.sun",
+                 "svb.camera_top", "svb.track", "keyframe_insert"):
+        assert name in script, name
+    compile(script, "region.py", "exec")
+    shot = open(os.path.join(root, "layers", "shot.py"), encoding="utf-8").read()
+    assert "blender(" in shot and 'asset("geo/dem.png")' in shot
+    with open(os.path.join(root, "assets", "geo", "dem.png"), "rb") as f:
+        head = f.read(33)
+    assert head[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", head[16:24]) == (300, 300)
+    # 起伏は決定的（同じ雛形を2回作ると同じバイト）
+    again = new_project(str(tmp_path / "r3d2"), template="region3d", quiet=True)
+    for rel in (("assets", "geo", "dem.png"), ("assets", "geo", "ground.png")):
+        with open(os.path.join(root, *rel), "rb") as a, open(os.path.join(again, *rel), "rb") as b:
+            assert a.read() == b.read()
+    p = _load_scaffold_project(root)
+    dry = p.render(os.path.join("output", "dry.mp4"), dry_run=True)
+    blender_cmds = [cmd for cmd in dry["cache"].values() if cmd[:1] == ["<BLENDER>"]]
+    assert len(blender_cmds) == 1
+    # Blender が無ければ実レンダは RuntimeError
+    with pytest.raises(RuntimeError, match="Blender が見つかりません"):
+        p.render(os.path.join("output", "real.mp4"))
+
+
+@pytest.mark.realrender
+@pytest.mark.skipif(not _has_ffmpeg(), reason="ffmpeg が無い")
+def test_scaffold_region3d_renders_with_blender(tmp_path):
+    """region3d の雛形が本物の Blender で描ける（小さい寸法・短い尺・少ない samples に書き換えて）"""
+    from scriptvedit.blender import _find_blender
+    if _find_blender() is None:
+        pytest.skip("Blender 実行ファイルが無い環境（SCRIPTVEDIT_BLENDER も PATH の blender も無い）")
+    root = new_project(str(tmp_path / "r3dreal"), template="region3d", quiet=True,
+                       width=320, height=180, fps=10)
+    shot = os.path.join(root, "layers", "shot.py")
+    with open(shot, encoding="utf-8") as f:
+        src = f.read()
+    assert "duration=4" in src and "samples=16" in src
+    with open(shot, "w", encoding="utf-8") as f:
+        f.write(src.replace("duration=4", "duration=0.3").replace("samples=16", "samples=2"))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = _SRC + os.pathsep + env.get("PYTHONPATH", "")
+    out = os.path.join(root, "output", "t.mp4")
+    r = subprocess.run([sys.executable, "main.py", out], cwd=root, env=env,
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert os.path.getsize(out) > 0
+    tracks = [f for f in os.listdir(os.path.join(root, "__cache__", "artifacts", "blender"))
+              if f.endswith(".track.json")]
+    assert len(tracks) == 1

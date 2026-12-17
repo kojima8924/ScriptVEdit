@@ -44,7 +44,7 @@ _MANIFEST_CATEGORY_MEMBERS = {
     "オーディオ": ["avolume", "duck_under", "loop", "mute", "audio_sequence",
                    "sfx", "audio_viz", "voice", "narrate", "normalize_audio"],
     "シーケンス生成": ["slideshow", "transition", "video_sequence", "slide",
-                       "stills", "frames", "puppet_clip"],
+                       "stills", "frames", "puppet_clip", "blender"],
     "同期・タイムライン": ["anchor", "pause", "scene", "beat_sync", "marker", "cue", "Cue"],
     # 名札（obj.tag / with tag）と部品（obj.part）。Object.tag・Object.part もこのカテゴリ
     "名札・部品": ["tag", "part"],
@@ -582,6 +582,22 @@ _MANIFEST_PARAM_META = {
                              "desc": "省略時は Project の fps"},
     ("puppet_clip", "samples"): {"type": "int", "default": 8, "min": 1, "max": 4096},
     ("puppet_clip", "seed"): {"type": "int", "default": 0, "min": 0, "max": 2147483647},
+    ("blender", "script"): {"type": "path", "required": True,
+                            "desc": "build(scene, args, data) を持つ .py（任意コード）。中で import svb が使える。"
+                                    "script と同じフォルダのモジュールは import できない（使うファイルは data で渡す）"},
+    ("blender", "duration"): {"type": "number", "required": True, "min": 0, "unit": "秒",
+                              "desc": "0 より大きい秒。最も近いコマ数へ丸める（最低1コマ）"},
+    ("blender", "args"): {"type": "any", "default": None,
+                          "desc": "JSON にできる値の dict（None は {}）。tuple は list で届く"},
+    ("blender", "data"): {"type": "any", "default": (),
+                          "desc": "ファイル・フォルダ・Object（op の無い画像か、stills・frames・図・"
+                                  "blender の生成物。最後のコマを PNG で渡す）の並び。"
+                                  "ドライバの data[i] は絶対パス。渡した Object はタイムラインから外れる"},
+    ("blender", "samples"): {"type": "int", "default": 64, "min": 1, "max": 4096,
+                             "desc": "Cycles（CPU）のサンプル数"},
+    ("blender", "seed"): {"type": "int", "default": 0, "min": 0, "max": 2147483647},
+    ("blender", "alpha"): {"type": "bool", "default": False,
+                           "desc": "True は透過の VP9 lossless .webm、False は h264 yuv444p の .mp4"},
     # 点で描いた地球と世界地図（fx_globe.py）
     ("globe", "size"): {"type": "any", "default": 900,
                         "desc": "ortho は正方形の一辺 px。plate は (幅, 高さ)（2:1）か幅。64〜4096"},
@@ -1455,8 +1471,31 @@ _MANIFEST_NOTES = {
         "Blender は任意の外部依存。通常の Python に bpy は不要。実生成時だけ起動する",
         "rig の JSON に画像の親子構造、motion に秒単位のキーを記述する。詳細は docs/blender_puppet.md",
         "CPU Cycles のバッチ生成 → 可逆 RGBA MOV。time() で伸ばすと最後の絵を保持する",
-        "dry_run は Blender を起動しない。画像の内容・実行ファイル・実装の内容指紋が鍵へ入る",
+        "dry_run は Blender を起動しない。リグ・動き・画像の内容と Blender の版（X.Y）が鍵へ入る"
+        "（実行ファイル・ワーカーの内容指紋は入らない）",
+        "Blender の実行ファイルは環境変数 SCRIPTVEDIT_BLENDER → PATH の blender。無ければ実生成は "
+        "RuntimeError（dry_run は通る）",
         "画像のパーツ分離・隠れた部分の描き足し・口形の準備は素材制作側で行う",
+    ],
+    "blender": [
+        "Blender は任意の外部依存（実行ファイルは環境変数 SCRIPTVEDIT_BLENDER → PATH の blender）。"
+        "無ければ実レンダは RuntimeError、dry_run は通る。script は任意コード",
+        "寸法・fps は Project のもの。Cycles の CPU・色変換 Standard で描く（ドライバが build の後で"
+        "解像度・fps・コマ範囲・samples・seed・色の設定を上書きする）",
+        "生成物は __cache__/artifacts/blender/<鍵>.mp4（alpha=True は .webm）と <鍵>.track.json"
+        "（点の画面座標の表。パスは obj._track_path）。track の中身はレイヤーの実行中に読まない"
+        "（Plan では未生成）",
+        "鍵は script・data の内容・args・コマ数・fps・寸法・samples・seed・alpha・Blender の版（X.Y）。"
+        "実行ファイルの場所と修正版は入らない。別の機械では同じ鍵でも画素が違いうる",
+        "dry_run は Blender も ffmpeg も呼ばず、cache 側に track.json → ['<BLENDER>', 鍵] と"
+        "動画 → 符号化の ffmpeg を載せる",
+        "中断しても描き終えたコマは __cache__/work/blender_<鍵>/ に残り、次回はそこから続ける。"
+        "同じ鍵を2つのプロセスで同時に描くと後の方が RuntimeError",
+        "time() で尺より長く表示すると最後のコマを保持する。音声は無い",
+        "data に渡した Object は描く素材として消費され、タイムラインから外れる（video_sequence と同じ）",
+        "発光の材質（emission_sampling が AUTO）はプロセスごとに画素が最大で百階調を超えて揺れ"
+        "（5.3.1 の実測 18〜136）、再開したコマが通しと揃わない。揃えるなら mat.cycles.emission_sampling = 'NONE'",
+        "雛形: python -m scriptvedit new <path> --template region3d（自作の起伏の地形）",
     ],
     "frames": [
         "draw のコードは鍵に入らない。同じ key なら draw を呼ばずに前回の動画を使うので、"
@@ -1997,6 +2036,9 @@ _MANIFEST_EXAMPLES = {
                "                      dur=2.0)\n"
                "red <= move(x=1520 / 1920, y=800 / 1080, anchor='center')"),
     "slideshow": "slideshow(['a.png', 'b.png', 'c.png'], each=3.0, transition='fade')",
+    "blender": ("shot = blender(here('region.py'), duration=8, args={'view': [34, 133, 36, 136]},\n"
+                "               data=[asset('geo/dem.png')])   # region.py は build(scene, args, data)\n"
+                "shot.time(10)                      # 8 秒より後は最後のコマが残る"),
     "transition": "transition(obj_a, obj_b, kind='wipeleft', duration=1.0)",
     "stills": ("pages = stills([('p1.png', 6.4), ('p2.png', 7.1), ('p3.png', 5.0)])\n"
                "pages.time(20)            # 総尺 18.5 秒より長い分は最後の絵が残る\n"
@@ -2550,6 +2592,7 @@ _MANIFEST_USAGE = {
     "cli": [
         "python -m scriptvedit new myvideo              # 動画プロジェクトの雛形を生成",
         "python -m scriptvedit new myvideo --template explainer  # 数式・字幕・BGM入り",
+        "python -m scriptvedit new myvideo --template region3d   # Blender の立体の地形（blender()。Blender が要る）",
         "python -m scriptvedit describe                 # 全マニフェスト（JSON）",
         "python -m scriptvedit describe --format md     # 人間可読 Markdown",
         "python -m scriptvedit describe --kind effect   # 種別で絞る",

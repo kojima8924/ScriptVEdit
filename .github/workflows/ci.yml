@@ -38,7 +38,8 @@ jobs:
       - name: コアだけをインストールして実レンダを検証
         run: |
           python -m pip install -e . pytest
-          python -m pytest tests/test_blender_puppet.py -q -rs --realrender-all
+          python -m pytest tests/test_blender_puppet.py tests/test_blender_scene.py tests/test_svb_geo.py -q -rs --realrender-all
+          python -m pytest tests/test_new_project.py -q -rs --realrender-all -k region3d
           python examples/blender_puppet/main.py
       - name: wheel のワーカーとライセンス境界を検証
         run: |
@@ -51,9 +52,13 @@ jobs:
               assert 'scriptvedit/blender.py' in z.namelist()
               assert 'scriptvedit/data/licenses/GPL-3.0.txt' in z.namelist()
               assert b'SPDX-License-Identifier: GPL-3.0-or-later' in z.read('scriptvedit/blender_runtime.py')
+              for name in ('driver.py', 'svb.py', 'svb_geo.py'):
+                  assert f'scriptvedit/templates/blender/{name}' in z.namelist(), name
+              for name in ('driver.py', 'svb.py'):
+                  assert b'SPDX-License-Identifier: GPL-3.0-or-later' in z.read(f'scriptvedit/templates/blender/{name}'), name
               meta = z.read(next(p for p in z.namelist() if p.endswith('.dist-info/METADATA')))
               assert b'MIT (core); GPL-3.0-or-later (bundled Blender worker only)' in meta
-          print('Blender worker / GPL license / package metadata verified')
+          print('Blender worker / driver / svb / GPL license / package metadata verified')
           EOF
       - name: パペットの検証映像を保存
         if: github.event_name != 'pull_request'
@@ -161,7 +166,7 @@ jobs:
           allowed = [
               r"素材 .* が無い環境", r"ffmpeg", r"ffprobe", r"edge-tts",
               r"VOICEVOX", r"Chromium", r"chromium", r"Playwright",
-              r"playwright", r"Pillow", r"scipy", r"numpy", r"フォント",
+              r"playwright", r"Pillow", r"scipy", r"numpy", r"フォント", r"Blender",
           ]
           # スナップショット再生成モードで CI が回っていないこと(検証の空洞化)
           if "スナップショットを再生成しました" in log:

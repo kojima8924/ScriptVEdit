@@ -74,7 +74,7 @@ from scriptvedit.cache import _is_hold_artifact_path, _sig_key, _src_signature, 
 from scriptvedit.chapters import _chapters_metadata_path, _write_chapters_metadata
 from scriptvedit.context import activate, current_project
 from scriptvedit.expr import Const, Expr
-from scriptvedit.ffmpeg import _run_ffmpeg, _unique_tmp_path
+from scriptvedit.ffmpeg import _decoder_input_args, _run_ffmpeg, _unique_tmp_path
 from scriptvedit.filters.video import (
     _DRAFT_SCALE_FILTER, _build_input_args, _build_overlay_chain, _enable_last_frame,
     _fps_fraction, _output_frame_count, _tpad_first_frame, _unwrap_raw_stream_ref)
@@ -361,7 +361,9 @@ def _last_frame_artifact(obj, fr):
     key = _sig_key(["vseg_last", _src_signature(obj.source), f"n={n}", f"fps={fps_text}",
                     f"sv={_SEGMENT_VER}", f"ev={_ENGINE_VER}"])
     path = os.path.join(_ARTIFACT_DIR, _FRAMES_KIND, f"{key}.mov")
-    cmd = ["ffmpeg", "-y", "-i", obj.source,
+    # 入力は全経路と同じ _decoder_input_args（blender() の .webm は libvpx-vp9 で読む。§4.5。
+    # .mov・.mp4 は "-i パス" だけで、前と同じコマンド）
+    cmd = ["ffmpeg", "-y", *_decoder_input_args(obj.source, "video", fps_text),
            "-vf", f"trim=start_frame={n - 1},setpts=PTS-STARTPTS,format=argb",
            "-frames:v", "1"]
     cmd.extend(_ENCODE_ARGS)

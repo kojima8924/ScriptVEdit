@@ -62,4 +62,6 @@ scriptvedit = [
     "data/NOTICE.md",
     # bpy を使う別プロセス用ワーカーのライセンス。コア本体は MIT のまま。
     "data/licenses/*.txt",
+    # blender() のドライバと svb（bpy を使う別プロセスで読む。パッケージではないフォルダの .py）
+    "templates/blender/*.py",
 ]

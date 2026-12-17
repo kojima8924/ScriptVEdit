@@ -55,7 +55,9 @@ from fractions import Fraction
 from scriptvedit.context import current_project
 
 # --- scriptvedit 内モジュール（循環しないので先頭で import する）---
-from scriptvedit.cache import _HOLD_ARTIFACT_KINDS, _file_fingerprint, _sig_key
+# 生成物のディレクトリ名（_STILLS_KIND・_FRAMES_KIND）は最後のコマを保持する対象で、cache.py の
+# _HOLD_ARTIFACT_KINDS と同じ名前を使う
+from scriptvedit.cache import _FRAMES_KIND, _STILLS_KIND, _file_fingerprint, _sig_key
 from scriptvedit.ffmpeg import (
     FFmpegError, _atomic_write_text, _check_ffmpeg_version, _format_ffmpeg_failure,
     _normalize_ffmpeg_cmd, _run_ffmpeg, _signed_exit_code, _tee_stderr,
@@ -64,9 +66,6 @@ from scriptvedit.filters.video import _fps_fraction, _get_media_dimensions
 from scriptvedit.objects import Object
 from scriptvedit.state import _ARTIFACT_DIR, _ENGINE_VER, _GEN_COUNTER, _GEN_COUNTER_LOCK, _detect_media_type
 from scriptvedit.validate import _require_number
-
-# 生成物のディレクトリ名（最後のコマを保持する対象。cache.py と同じ集合を見る）
-_STILLS_KIND, _FRAMES_KIND = _HOLD_ARTIFACT_KINDS[:2]
 
 # 生成コマンドの世代。符号化やフィルタの組み方を変えたら上げる（鍵に入る）。
 # 2: stills に -reinit_filter 0（画素形式の混在で絵が消える不具合の修正）。
@@ -340,14 +339,19 @@ def _ffconcat_text(paths, starts, n_total, fps_frac):
 
 
 def _finalize_hold_object(cache_path, cmd, origin_sources, n_frames, fps_frac, generate,
-                          dims=None):
+                          dims=None, *, hit=None, extra_cmds=None):
     """生成物の Object 化（plan / dry_run / 実生成の分岐）。
 
     dims: 生成物の寸法 (w, h)（Object._generated_dims。カメラの的の箱が probe せずに読む）。
+    hit: 命中の判定（引数なしの関数。真なら生成しない）。None は「cache_path が在って
+      0 バイトでない」（stills / frames / 図）。blender() は動画と track の両方を確かめる。
+    extra_cmds: dry_run で cmd より先に cache 側へ載せる {パス: コマンド}（blender() の
+      track・puppet_clip() の連番。生成の前段）。
 
     media.py の _finalize_generated_object と同じ分岐。dry_run は存在チェックより
     **先**に置く（「キャッシュが空の状態で何を実行するか」を返す契約。CLAUDE.md §3）。
-    generate は実際に生成する関数（引数なし）で、cache_path へ原子的に書く。
+    dry_run では hit を呼ばない。generate は実際に生成する関数（引数なし）で、
+    cache_path へ原子的に書く。
     """
     proj = current_project()
     if proj is not None and proj._current_layer_file and origin_sources:
@@ -357,7 +361,13 @@ def _finalize_hold_object(cache_path, cmd, origin_sources, n_frames, fps_frac, g
     if proj is not None and getattr(proj, "_mode", None) == "plan":
         pass  # plan pass: 生成しない
     elif proj is not None and getattr(proj, "_dry_run", False):
+        for path, extra in (extra_cmds or {}).items():
+            proj._pending_compute_cmds[path] = extra
         proj._pending_compute_cmds[cache_path] = cmd
+    elif hit is not None:
+        if not hit():
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            generate()
     elif os.path.exists(cache_path) and os.path.getsize(cache_path) > 0:
         # 命中。再生成には全コマの描画が要る（タダではない）ので命中ガードを置く。
         # 書き込みは原子的で、0 バイトの残骸は命中扱いにしない。

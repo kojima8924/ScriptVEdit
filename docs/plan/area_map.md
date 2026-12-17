@@ -59,14 +59,14 @@ lb.build().show(8) @ shot.start
 - `fx_geomap.py`（framekit だけに依存）: `_project`・`_clip_hemi`（3D の半空間で切る）・`_simplify`・`_Renderer`（`fk.renderer_draw`）。読み込みと単純化は `fk.memo`。
 - **`fk.place_callouts(points, sprites, obstacles, bounds, *, gap=14)`**（新。標準ライブラリだけ・決定的）: points は画面 px の点、sprites は同じ数の札（寸法だけ読む）、obstacles は避ける矩形と折れ線の列、bounds は収める矩形。点ごとに `{"side", "box", "leader"}` を返す。先の点が優先で、後の札は先の札の箱も避ける。側は 右・右上・上・左上・左・左下・下・右下 の順に試し、（はみ出す 0/1、ほかの点・札に重なる数、obstacles に触れる数、順番）の辞書順の最小（全部 0 で打ち切り）。引き出し線は点から箱の最も近い辺の中点まで。置き方を変えたら `_FRAMEKIT_VER` を上げる。
 - 字: 申告は `text=fk.text_meta(…)`、表示秒は `fk.build(parts=[dict(name=, at=, until=, text=, rect=)])`（T4・T10・T21。parts= は base M2 が入れる。rect は zoom の無い geomap の札だけ）。秒の検証は `fk.sec`・`fk.dur`。
-- `fx_labels.py`。`blender.py`（SCC の外）: `blender()`・`_blender_identity()`・`_read_track()`・`_hit()`。新しい属性 `_track_path` は map M4 が `Object._init_fields` に足す。
+- `fx_labels.py`。`blender.py`（SCC の外）: `blender()`・`_blender_identity()`・`_read_track()`・命中の判定（blender() の中の閉包 hit。`_finalize_hold_object(hit=)` へ渡す）。新しい属性 `_track_path` は map M4 が `Object._init_fields` に足す。
 - **`stillseq._finalize_hold_object(…, *, hit=None, extra_cmds=None)`**（T11・T30）: `hit` は引数なしの関数（None は今の判定）。順は今のまま plan → dry_run（`cmd` と `extra_cmds` の「パス → コマンド」を `_pending_compute_cmds` へ。hit は呼ばない）→ `hit()` が真なら生成しない → `generate()`。stills / frames は渡さず不変。`_generated_dims`（T6。属性は scene M1 が置く、T30）は Project の寸法。
 - `cache.py`: `_STILLS_KIND`・`_FRAMES_KIND` を名前つきの定数にし、`_HOLD_ARTIFACT_KINDS` に `"blender"` を足す（`stillseq.py` は組の分解をやめる）。
 - `templates/blender/driver.py`・`svb.py`: 1コマずつ一時名へ描いて `os.replace`、座標を1行ずつ書く。
 - `geofetch.py` と CLI `fetch <種類> --bbox … --out …`: `naturalearth`（.shp と .dbf を標準ライブラリで読む。dbf は新しく書く）・`gsi-dem`・`gsi-photo`。横に `<名前>.source.json`（URL・SHA-256・利用条件・出典）。
 
 ## 5. 鍵・dry_run・キャッシュ・版定数
-- blender の鍵: `_BLENDER_VER`（ドライバ・svb を変えたら上げる。内容指紋は入れない）・script と data の `_src_signature`（フォルダは相対名と内容指紋の並び）・`fk.norm(args)`・コマ数・fps・寸法・samples・seed・alpha・Blender の版（X.Y）。生のパス・GPU/CPU の別は入れない。
+- blender の鍵: `_BLENDER_VER`（ドライバ・svb を変えたら上げる。内容指紋は入れない）・script と data の `_src_signature`（フォルダは相対名と内容指紋の並び）・args（ドライバへ渡す JSON の値を sort_keys の正規の JSON にした文字列。M4 で `fk.norm` から変えた: norm の丸めは 1e-07 と 2e-07、3 と 3.0 を同じ鍵にして誤命中する）・コマ数・fps・寸法・samples・seed・alpha・Blender の版（X.Y）。生のパス・GPU/CPU の別は入れない。
 - 版は `blender --version` をプロセスに1回だけ調べる（dry_run でも。無ければ none）。X.Y で止めるのは約束の例外（修正版で数時間を捨てない）。CLAUDE.md に書く。
 - dry_run（T14。CLAUDE.md §3 の表に「blender() の動画と track」の名前で1行）: Blender も draw も呼ばず、存在も見ない。cache 側に `track.json → ["<BLENDER>", 鍵]` と `動画 → 符号化の ffmpeg`（入力は `__cache__/work/blender_<鍵>/` の連番）を載せる。尺は `_generated_length`。
 - 命中ガードを置く側: 動画は `_unique_tmp_path` → `_commit_verified`、track は `_atomic_write_text`。命中は「動画が 0 バイトでない ∧ track の形とコマ数が合う」で、両方の mtime を `cache._touch_hit`（T14・T28。base M4 が作る）で更新する。作業フォルダは鍵つきで、描き終えたコマは飛ばして再開する（ロックつき）。
@@ -80,7 +80,7 @@ lb.build().show(8) @ shot.start
 - geomap: 幅 6000km の最初のコマで、同じ地点が globe の枠と 2px 以内。trace の先端 ±0.5px。`land=` のコマ以降は同じ絵。順に描いたコマ＝単独のコマ。県境つきの zoom が 1080p で 1 コマ 150ms 以内（目標）。金型。
 - place_callouts（`tests/test_framekit.py`）: 同じ入力で同じ出力。空いた側を選ぶ。全部ふさがれば重なりの最小。bounds に収まる側が先。先の点が優先。
 - `_finalize_hold_object`: 既存のスナップショットとテストが不変。`hit` が偽なら作り直し、dry_run では hit を呼ばない。
-- blender（CI。Blender 無し）: dry_run の形と cold / warm 一致。data の置き場所で鍵が変わらない。エラーケース。代役の Blender（PNG と座標を書く小さな Python）で、cold の実レンダの Plan / Render の一致・中断からの再開・残骸と片方の欠けの作り直し・2回目は起動しない。
+- blender（通常の CI のジョブ。Blender 無し・代役）: dry_run の形と cold / warm 一致。data の置き場所で鍵が変わらない。エラーケース。代役の Blender（PNG と座標を書く小さな Python）で、cold の実レンダの Plan / Render の一致・中断からの再開・残骸と片方の欠けの作り直し・2回目は起動しない。
 - labels: 手書きの track で点が端数まで合う。vis の薄れ。片方だけ動かすと `labels-misplaced`。金型。
 - 実物（手元。skip の理由に「Blender」。ci.yml の許可リストに足す）: 札の点が track ±1px。cold / warm の dry_run が一致。地図の最後のコマと立体の1コマ目で、平らな3地点が 2px 以内。
 - describe に載り、SCC は 7 のまま。
@@ -89,7 +89,7 @@ lb.build().show(8) @ shot.start
 - **M1（P3。中〜大）** geomap（zoom 以外）・`fk.place_callouts`・`fetch naturalearth`。到達点: 県の塗りが広がり、経路2本と札・凡例が出る地図。**実装済み**（下の「M1 で決めた細部」）。
 - **M2（P3。中）** zoom・広い所の正射・`globe.figure.frame`。到達点: 地球 → 地図。**実装済み**（下の「M2 で決めた細部」。M1 で控えた凡例の板の高さと塗りの層の速さも入れた）。
 - **M3（P5。小）** Blender の実測: `-b` の Cycles、world_to_camera_view の向き、2回描いた差、1コマの秒数、色変換、メモリ不足の終わり方、器（h264 4:4:4・FFV1・VP9）。**実測済み**（下の「M3 で決めた細部」）。
-- **M4（P5。中）** blender()・track・`_finalize_hold_object(hit=, extra_cmds=)`・ドライバ・svb・代役のテスト・雛形 `region3d`（`scaffold.py`。自作の起伏）。
+- **M4（P5。中）** blender()・track・`_finalize_hold_object(hit=, extra_cmds=)`・ドライバ・svb・代役のテスト・雛形 `region3d`（`scaffold.py`。自作の起伏）。**実装済み**（下の「M4 で決めた細部」）。
 - **M5（P5。中）** labels()・`labels-misplaced`。
 - **M6（P5。中）** `fetch gsi-dem / gsi-photo`、地図 → 立体のつなぎ。到達点: 実在の山を回り込み、札が山頂に付く。
 - **M7（P5。中×2）** 建物（`svb.buildings`）: OSM の高さつきの輪郭の押し出し → PLATEAU は変換済みの OBJ。屋根に写真の色（低層だけ）。
@@ -203,8 +203,53 @@ lb.build().show(8) @ shot.start
   `--log render --log-level info` で `Fra: N | … | Sample k/64` が出る（既定は `Saved:` の行だけ）。版は `--version` の1行目（0.2 秒）。
   CI の `blender-puppet` ジョブは Ubuntu の apt の Blender なので、ドライバは 5.3 と apt の版の両方で動く API だけを使う（M4 で確かめる）。
 
+### M4 で決めた細部（実装済み）
+- **§12 の食い違い①〜⑥の決着**（`puppet_clip()` は §5 へ寄せる所と、短い2D の素材なので今のまま残す所に分けた）:
+  ① 鍵: puppet も実行ファイル・`blender.py`・`blender_runtime.py` の内容指紋をやめ、`_PUPPET_VERSION` を "2" に上げて
+  版 X.Y を入れる（ワーカーを変えたら上げる）。② 実行ファイル: 両方とも環境変数 `SCRIPTVEDIT_BLENDER` → PATH の `blender`
+  （`_blender_identity()`。puppet の `blender=`・`renderer_id=` は削除。CHANGES.md）。`SCRIPTVEDIT_BLENDER` があればそれだけを見る
+  （指した先が無ければ PATH へ落ちず「無し」。書いた実行ファイルと違う Blender で黙って描かない）。版が読めない実行ファイルも
+  実レンダは RuntimeError。③ dry_run の Blender のコマンド: 両方とも `["<BLENDER>", 鍵]`（puppet のパスは連番の型のまま）。
+  ④ 作業フォルダ: blender() は鍵つき（`__cache__/work/blender_<鍵>/`）・OS のロック・コマ単位の再開。puppet は一時フォルダのまま
+  （数秒の素材なので再開は要らない）。Blender の起動（TEMP の向け先・ログ・異常終了の文）は `_run_blender` で共有する。
+  ⑤ 器: blender() は M3 の実測どおり h264 yuv444p crf 10 の .mp4 / VP9 lossless の .webm、寸法は Project。puppet は qtrle の
+  .mov と rig の寸法のまま（2D の切り絵は前のコマとの差を省けるので小さい）。⑥ 命中: blender() は `hit=` で track まで確かめる。
+  puppet は「0 バイトでない」のまま（track が無い）。
+- **data の Object は消費する**（video_sequence と同じくタイムラインから外す。§2 の例の `ground` が画面に重ならない）。
+  op の付いた Object は ValueError（加工した絵は compute() などで別に作る）。画像の Object はそのファイル、絵の列の生成物は
+  最後のコマ（`_hold_seq["frames"] − 1`）を生成時に `data/<i>.png` へ書いて渡す。鍵の署名は `last:` + `_src_signature`。
+- **job.json と track.json の版は 1**（`_TRACK_VER`。ドライバの `JOB_VERSION` と同じ数）。行は `track/<f>.json`
+  （`{"frame", "points": {名前: [x, y, vis]}}`）、親が全コマの行を確かめて組む（名前の集合が違えば RuntimeError）。
+- **ドライバは build の前にも設定を当てる**（build の中で寸法・fps・コマ数を読める）。build の後でもう一度上書きする。
+  ほかに `use_curve_mapping=False`・`use_stamp=False`・`cycles.use_animated_seed=False`・PNG の compression 15・
+  `display_settings.display_device='sRGB'`・`view_settings.use_white_balance=False`（4.3 以降。hasattr で守る）を上書きする
+  （表示の装置を 'Display P3' にしたままだと Standard・露出 0 でも PNG の色が変わる。5.3.1 の実測 [185,88,77] → [173,93,81]）。
+- **occlude の判定は描画の可視性に揃える**: `scene.ray_cast` はビューポートの依存グラフで評価するので、ドライバがコマごとに
+  hide_viewport・目の印・コレクションの表示・モディファイアの show_viewport と levels を描画の値（hide_render・show_render・
+  render_levels）へ揃え（ビューポートだけの設定なので出力は変わらない）、visible_camera=False の物は通り抜ける。
+- **script のフォルダは sys.path に足さない**（隣のモジュールは鍵にもレイヤーの依存にも入らない。使うファイルは data で渡す）。
+  data の formula() の Object は、消費すると本レンダの直前の数式の生成が辿らないので、生成時に `_generate_blender` が PNG を作る。
+  `render.fps` の分子が 32767 を超えるときは分子を割り切る最小の k で割る（60000/1001 → 30000 / 500.5）。
+- **svb**: `camera_top(view)` の基準の視点と撮る視点が違うとき、地面の見える幅は 幅km × cosφ0 ÷ cosφV（svb の単位が km に
+  なるのは基準の視点の中心の緯度だけ。これで figure.xy と厳密に一致する）。`terrain_height` は描いた面（間引いた格子）の双一次。
+  `sun` の azimuth は北から時計回りの「光が来る方位」。lens が Blender の下限 1mm を下回る低いカメラ（height_km < 見える幅/36）は
+  lens を 1mm に止めてセンサー幅を広げる（黙って切り詰めると見える幅がずれた）。occlude の点は点に置いた印の物にも遮られる（docstring）。
+- **発光の材質**（Emission。`emission_sampling` が既定の AUTO）があると、同じ機械・同じ設定でもプロセスごとに画素が 18〜136 階調
+  揺れる（5.3.1。`-t 1` か `NONE` で一致。点光源・太陽だけなら一致）。M3 の「2回描いた画素が一致」の例外で、再開したコマが
+  通しと揃わない。ドライバでは強制せず（照らし方が変わる）、svb・blender() の docstring と CLAUDE.md に書いた。
+- **実測**（Blender 5.3.1・Windows・CPU の Cycles）: 1280×720・samples 16 の雛形 region3d（9 万頂点の起伏と 900px の地面の絵）が
+  1 コマ約 3.5 秒（起動と地形の組み立てで約 4 秒）、320×180・samples 2 は 1 コマ 0.5 秒未満。平らな3地点の1コマ目の track と
+  geomap(view) の figure.xy の差は最大 0.0004px（`tests/test_blender_scene.py` の実レンダ）。発光の球の重心と track の px は
+  止めで 0.06〜0.29px、動くカメラで最大 0.41px（x・y とも +0.1〜0.3px 片寄る。原因は未特定。許容 1px の内）。
+- **雛形 region3d**（`scaffold.py`）: 標準ライブラリだけで、ガウスの山の和となだらかなうねりの標高 PNG（300px・90km）と、高さの色・
+  陰影・まだらの地面の絵（900px）を決定的に書く。`blender/region.py`（use_view・terrain・sun・camera_top・回り込むカメラのキー・
+  track）と `layers/shot.py`（`blender(…, duration=4, samples=16)`）。生成は約 4 秒。
+- **CI**: blender-puppet ジョブ（Ubuntu の apt の Blender）で `test_blender_scene.py`・`test_svb_geo.py`・雛形の実レンダも走らせ、
+  wheel に driver.py・svb.py・svb_geo.py と SPDX があることを確かめる。apt の版（4.0 系）でドライバが動くかは手元で未確認で、
+  CI が初めての確認になる（4.0 の材質にノードが無い場合・`image_settings.media_type` の有無は書き方で吸収してある）。
+
 ## 9. やらないこと・後回し・決めてもらうこと
-- やらない: `.blend` だけを渡す形、sprite の追従、geomap の note（text_image で足りる）、アドオンへの依存、壁の色の推定、CI への Blender 導入、draft での samples の引き下げ。
+- やらない: `.blend` だけを渡す形、sprite の追従、geomap の note（text_image で足りる）、アドオンへの依存、壁の色の推定、通常の CI のジョブへの Blender 導入（Blender は blender-puppet ジョブだけ。Ubuntu の apt の版）、draft での samples の引き下げ。
 - 後回し: CityGML を直に読む、Copernicus・GlobalBuildingAtlas、係争地の線を選ぶ fetch。
 - **決まったこと**（README §8.2）: Natural Earth 1:50m の陸と国境を同梱する（約1〜2MB。M1 で入れる）。立体はスマホ連携の前（P5）。
 - **決まったこと**（2026-12-17）: Blender は 5.3（公式のポータブル版。M3 の実測はこの版）。

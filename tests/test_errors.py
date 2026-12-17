@@ -8287,6 +8287,103 @@ ALL_TESTS += [
 ]
 
 
+# --- map M4: blender()（script で組む Blender のシーン）と puppet_clip の口 ---
+
+def _blender_tiny_png(path):
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 6, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress((b"\0" + bytes((1, 2, 3, 255)) * 4) * 4))
+                + chunk(b"IEND", b""))
+
+
+def check_blender_argument_errors():
+    """blender(): script・duration・samples・seed・alpha・args の型と範囲（Blender を探す前に止める）"""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        script = os.path.join(tmpdir, "scene.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write("def build(scene, args, data):\n    pass\n")
+        cases = [
+            (dict(script=os.path.join(tmpdir, "missing.py"), duration=1), FileNotFoundError, ("script",)),
+            (dict(script=3, duration=1), TypeError, ("script",)),
+            (dict(script=script), TypeError, ("duration",)),
+        ]
+        for bad in (0, -1, float("nan"), float("inf"), True, "1"):
+            cases.append((dict(script=script, duration=bad), ValueError, ("duration",)))
+        for bad in (0, 4097, 1.5, True):
+            cases.append((dict(script=script, duration=1, samples=bad), ValueError, ("samples",)))
+        for bad in (-1, 2147483648, False):
+            cases.append((dict(script=script, duration=1, seed=bad), ValueError, ("seed",)))
+        for bad in (1, "yes", None):
+            cases.append((dict(script=script, duration=1, alpha=bad), ValueError, ("alpha",)))
+        for bad in ([1], "x", {"a": float("nan")}, {1: 2}, {"f": object()}):
+            cases.append((dict(script=script, duration=1, args=bad), ValueError, ("args",)))
+        with patch.dict(os.environ, {"SCRIPTVEDIT_BLENDER": os.path.join(tmpdir, "no-blender")}):
+            for kwargs, exc, words in cases:
+                ok, msg = _expect_raise(lambda: sv.blender(**kwargs), exc, words)
+                if not ok:
+                    return False, f"{kwargs}: {msg}"
+        return True, "script・duration・samples・seed・alpha・args の誤りを拒否"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        activate(None)
+
+
+def check_blender_data_errors():
+    """blender(data=): 並びでない・無いファイル・型違い・op 付きの Object・画像でも生成物でもない Object"""
+    tmpdir = tempfile.mkdtemp()
+    try:
+        script = os.path.join(tmpdir, "scene.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write("def build(scene, args, data):\n    pass\n")
+        img = os.path.join(tmpdir, "img.png")
+        _blender_tiny_png(img)
+        p = Project()
+        p._mode = "plan"
+        with_op = Object(img) <= fade(0.5)
+        cases = [
+            (img, ValueError, ("data", "並び")),
+            (Object(img), ValueError, ("data", "並び")),
+            ([os.path.join(tmpdir, "missing.bin")], FileNotFoundError, ("data[0]",)),
+            ([img, 3], TypeError, ("data[1]",)),
+            ([with_op], ValueError, ("data[0]", "Effect")),
+            ([text("x")], ValueError, ("data[0]", "text")),
+        ]
+        with patch.dict(os.environ, {"SCRIPTVEDIT_BLENDER": os.path.join(tmpdir, "no-blender")}):
+            for data, exc, words in cases:
+                ok, msg = _expect_raise(lambda: sv.blender(script, duration=1, data=data), exc, words)
+                if not ok:
+                    return False, f"{data!r}: {msg}"
+            # __cache__ の生成物のパスは構築時に実在を求めない
+            sv.blender(script, duration=1, data=[os.path.join("__cache__", "artifacts", "x.png")])
+        return True, "data の誤りを拒否"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        activate(None)
+
+
+def check_blender_puppet_removed_arguments():
+    """puppet_clip の blender= / renderer_id= は消した（TypeError。実行ファイルは SCRIPTVEDIT_BLENDER → PATH）"""
+    rig = {"schema": 1, "canvas": [16, 16], "nodes": [{"id": "root"}]}
+    for kwargs in ({"blender": "blender"}, {"renderer_id": "x"}):
+        ok, msg = _expect_raise(lambda: sv.puppet_clip(rig, duration=1, **kwargs), TypeError,
+                                (next(iter(kwargs)),))
+        if not ok:
+            return False, f"{kwargs}: {msg}"
+    return True, "消した引数は TypeError"
+
+
+ALL_TESTS += [
+    ("blender 引数エラー", check_blender_argument_errors),
+    ("blender data の誤り", check_blender_data_errors),
+    ("puppet_clip の blender=・renderer_id= は消した", check_blender_puppet_removed_arguments),
+]
+
 @pytest.mark.parametrize("name,check", ALL_TESTS, ids=[n for n, _ in ALL_TESTS])
 def test_error_case(name, check):
     """各エラーケースを pytest 経由で検証する（失敗時はメッセージを表示）
