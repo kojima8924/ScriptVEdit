@@ -245,8 +245,8 @@ lb.build().show(8) @ shot.start
   陰影・まだらの地面の絵（900px）を決定的に書く。`blender/region.py`（use_view・terrain・sun・camera_top・回り込むカメラのキー・
   track）と `layers/shot.py`（`blender(…, duration=4, samples=16)`）。生成は約 4 秒。
 - **CI**: blender-puppet ジョブ（Ubuntu の apt の Blender）で `test_blender_scene.py`・`test_svb_geo.py`・雛形の実レンダも走らせ、
-  wheel に driver.py・svb.py・svb_geo.py と SPDX があることを確かめる。apt の版（4.0 系）でドライバが動くかは手元で未確認で、
-  CI が初めての確認になる（4.0 の材質にノードが無い場合・`image_settings.media_type` の有無は書き方で吸収してある）。
+  wheel に driver.py・svb.py・svb_geo.py と SPDX があることを確かめる。CI の apt の版は 5.0.1（2026-12-17 の実行）で、OS の Python を使うので numpy が無く、
+  `svb.terrain` が落ちた。ジョブで `python3-numpy` を入れ、svb は numpy が無ければ分かる文の RuntimeError にした。
 
 ## 9. やらないこと・後回し・決めてもらうこと
 - やらない: `.blend` だけを渡す形、sprite の追従、geomap の note（text_image で足りる）、アドオンへの依存、壁の色の推定、通常の CI のジョブへの Blender 導入（Blender は blender-puppet ジョブだけ。Ubuntu の apt の版）、draft での samples の引き下げ。

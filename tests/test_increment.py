@@ -63,6 +63,16 @@ def _asset(rel):
     return os.path.join(_ASSETS, rel).replace("\\", "/")
 
 
+def _clip(tmp):
+    """音声の無い短い動画（lavfi の testsrc2 から作る自作の素材。リポジトリに入れない大きな素材に頼らない）"""
+    path = os.path.join(str(tmp), "clip_noaudio.mp4")
+    if not os.path.exists(path):
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                        "-i", f"testsrc2=size=320x180:rate={_FPS}:duration=6",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", path], check=True)
+    return path.replace("\\", "/")
+
+
 def _pages(tmp, n=5, edit=None):
     """字幕ページの代わりの透過 PNG（Pillow で描く）。edit の番号のページだけ描き変える"""
     pytest.importorskip("PIL", reason="Pillow が無い環境")
@@ -105,7 +115,7 @@ with scene("s1", duration={d1!r}):
 with scene("s2"):
     b = Object({_asset('images/shape_badge.png')!r})
     b.time(2.0) <= fade(lambda u: u)
-    c = Object({_asset('video/flowerbg_noaudio.mp4')!r})
+    c = Object({_clip(tmp)!r})
     c.time(1.0) <= resize(sx=0.3, sy=0.3)
 with scene("s3"):
     e = Object({_asset('images/shape_dots.png')!r})
@@ -485,10 +495,10 @@ def test_audit_reports_off_grid_and_straddler(work):
     codes = {f["code"]: f for f in _build(work).audit(quiet=True)}
     assert "scene-off-grid" not in codes
     straddler = codes["segment-straddler"]
-    assert straddler["severity"] == "info" and "flowerbg_noaudio.mp4" in straddler["message"]
+    assert straddler["severity"] == "info" and "clip_noaudio.mp4" in straddler["message"]
     plain = os.path.join(str(work), "plain.py")
     _write(plain, "from scriptvedit import *\n"
-                  f"Object({_asset('video/flowerbg_noaudio.mp4')!r}).time(2)\n")
+                  f"Object({_clip(work)!r}).time(2)\n")
     q = sv.Project()
     q.configure(width=_W, height=_H, fps=_FPS)
     q.layer(plain)

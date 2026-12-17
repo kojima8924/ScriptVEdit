@@ -25,7 +25,7 @@ jobs:
       - name: Blender と固定版 FFmpeg を導入
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends blender
+          sudo apt-get install -y --no-install-recommends blender python3-numpy
           FF_URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-14-12-45/ffmpeg-n8.1.4-24-ge1b5b997de-linux64-gpl-8.1.tar.xz"
           FF_SHA256="fd500452350a000e3cea0f35b15f0a65e0a25461fb83d5e2392a2c42ad444997"
           curl -fsSL -o /tmp/ffmpeg.tar.xz "$FF_URL"

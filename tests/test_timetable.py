@@ -364,7 +364,9 @@ def test_no_absolute_paths_and_written_json(work):
     assert b"\r\n" not in raw
     assert json.loads(raw.decode("utf-8")) == table
     text = raw.decode("utf-8")
-    for needle in (str(work), str(work).replace("\\", "/"), os.path.abspath(os.sep)):
+    # POSIX の根「/」は形式名（"scriptvedit.timetable/1"）にも含まれるので、根を探すのは Windows のドライブだけ
+    roots = (os.path.abspath(os.sep),) if os.name == "nt" else ()
+    for needle in (str(work), str(work).replace("\\", "/"), *roots):
         assert needle not in text
     assert [o["site"] for o in table["objects"]] == ["abs.py:2", "abs.py:3"]
 
@@ -381,7 +383,8 @@ def test_keyframes_128_points_3600_sec_is_fast(work):
     elapsed = time.perf_counter() - t0
     row = _by_id(table)["k"]
     assert row["rect"]["q"] == "approx" and len(row["rect"]["keys"]) > 100
-    assert elapsed < 1.0, elapsed
+    # 手元は約 0.3 秒。共有の CI の機械は揺れる（1.02 秒で落ちた）ので上限に余裕を持たせる
+    assert elapsed < 3.0, elapsed
 
 
 def test_audio_sound_spans_and_no_rect(work):

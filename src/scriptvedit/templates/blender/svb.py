@@ -164,7 +164,11 @@ def terrain(dem, view, image=None, *, image_view=None, step=None, name="terrain"
     （UV はメルカトルで線形）。DEM は Non-Color で読んでから復号する（色の変換で値が変わらないように）。
     材質は image があれば Principled BSDF の Base Color、無ければ灰緑の単色。戻り値は Blender の Object。
     """
-    import numpy as np
+    try:
+        import numpy as np
+    except ImportError as exc:  # 配布版の Linux の Blender は OS の Python を使い、numpy が入っていないことがある
+        raise RuntimeError(f"{_FN_TERRAIN}: Blender の Python に numpy がありません（公式の Blender は同梱。"
+                           "OS のパッケージの Blender なら python3-numpy などを入れてください）") from exc
     geo = _geo(_FN_TERRAIN)
     img = _load_image(dem, _FN_TERRAIN, True)
     wi, hi = img.size
